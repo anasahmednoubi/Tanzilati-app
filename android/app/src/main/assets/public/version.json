@@ -1,24 +1,24 @@
 {
-  "version": "1.2.8",
-  "build": 11,
-  "date": "2026-11-23",
-  "title": "إعادة ترتيب تبويب حالات الواتساب في الشريط السفلي",
-  "title_ar": "إعادة ترتيب تبويب حالات الواتساب في الشريط السفلي",
-  "title_en": "Reordered WhatsApp Statuses Tab in Bottom Dock",
+  "version": "1.2.9",
+  "build": 12,
+  "date": "2026-11-29",
+  "title": "إعادة تسمية الفيديو قبل التنزيل وإصلاحات فيسبوك وحالات واتساب",
+  "title_ar": "إعادة تسمية الفيديو قبل التنزيل وإصلاحات فيسبوك وحالات واتساب",
+  "title_en": "Pre-Download File Renaming, Facebook & WhatsApp Statuses Fixes",
   "features": [
-    "نقل تبويب حالات الواتساب (الحالات) ليصبح بعد تبويب التنزيلات على اليسار في الشريط السفلي",
-    "تحديث ترتيب حركات الانتقال واتجاهات السحب بالإصبع (Swipe) لتطابق الترتيب الجديد في الواجهتين العربية والإنجليزية",
-    "تضمين كافة إصلاحات تحميل فيديوهات فيسبوك والريلز واستخراج الصوت M4A"
+    "إضافة إمكانية إعادة تسمية الفيديو أو الملف الصوتي قبل تنزيله من شاشة التحميل أو نافذة الروابط الملتقطة",
+    "إصلاح قراءة وحفظ حالات واتساب وواتساب للأعمال من مجلد .Statuses مع زر مباشر لإظهار الفيديوهات المخفية",
+    "إصلاح تحميل فيديوهات فيسبوك والريلز والروابط المختصرة (share/r و fb.watch) وتحسين دمج الصوت والفيديو على أندرويد"
   ],
   "features_ar": [
-    "نقل تبويب حالات الواتساب (الحالات) ليصبح بعد تبويب التنزيلات على اليسار في الشريط السفلي",
-    "تحديث ترتيب حركات الانتقال واتجاهات السحب بالإصبع (Swipe) لتطابق الترتيب الجديد في الواجهتين العربية والإنجليزية",
-    "تضمين كافة إصلاحات تحميل فيديوهات فيسبوك والريلز واستخراج الصوت M4A"
+    "إضافة إمكانية إعادة تسمية الفيديو أو الملف الصوتي قبل تنزيله من شاشة التحميل أو نافذة الروابط الملتقطة",
+    "إصلاح قراءة وحفظ حالات واتساب وواتساب للأعمال من مجلد .Statuses مع زر مباشر لإظهار الفيديوهات المخفية",
+    "إصلاح تحميل فيديوهات فيسبوك والريلز والروابط المختصرة (share/r و fb.watch) وتحسين دمج الصوت والفيديو على أندرويد"
   ],
   "features_en": [
-    "Moved the WhatsApp Statuses tab after the Downloads tab on the left in the bottom navigation dock",
-    "Updated tab transition animations and touch-swipe navigation order to match the new layout in Arabic and English",
-    "Includes all Facebook video, Reels, and native M4A audio extraction improvements"
+    "Added pre-download file renaming in both the main Download screen and the Clipboard/Share bottom sheet",
+    "Fixed reading and saving WhatsApp & WhatsApp Business statuses from .Statuses folders with a one-tap button to show hidden videos",
+    "Fixed Facebook Video, Reels, and share link (share/r & fb.watch) extraction plus Android audio/video muxing reliability"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/Tanzeelati-Debug.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

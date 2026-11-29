@@ -50117,6 +50117,8 @@ var UI_TEXT = {
 		waEmptyTitle: "لا توجد حالات مقروءة حالياً",
 		waEmptyDesc: "شاهد الحالات داخل تطبيق واتساب أولاً ثم اضغط «تحديث الحالات» لقراءتها هنا.",
 		waVideosHiddenHint: "خيار تحميل الفيديوهات متوقف حالياً. فعّل زر «تحميل ستوريهات الفيديو» بالأعلى لعرضها وتحميلها.",
+		waShowVideosNowBtn: "إظهار وتحميل الفيديوهات",
+		waEmptyWrongFolderHint: "تأكد من اختيار مجلد الحالات الصحيح (WhatsApp / Media / .Statuses) أو جرّب «واتساب للأعمال».",
 		waBatchDialogTitle: "تأكيد تحميل حالات الفيديو",
 		waBatchDialogDesc: (photos, videos) => `يوجد ${videos} فيديو و ${photos} صورة جاهزة للحفظ. هل تريد تحميل الفيديوهات أيضاً أم الصور فقط؟`,
 		waBatchWithVideos: (total) => `تحميل الكل مع الفيديوهات (${total})`,
@@ -50131,6 +50133,11 @@ var UI_TEXT = {
 		waScanningLabel: "جارٍ قراءة حالات واتساب…",
 		waSavingBatchProgress: (done, total) => `جارٍ الحفظ (${done} / ${total})…`,
 		waWebHint: "على المتصفح، اختر مجلد الحالات (.Statuses) لقراءة الصور والفيديوهات الموجودة على جهازك.",
+		renameBtn: "تسمية",
+		renameDoneBtn: "تم",
+		renameResetBtn: "الأصلي",
+		renamePlaceholder: "اكتب اسم الملف قبل التنزيل…",
+		renameInputAria: "إعادة تسمية الملف قبل التنزيل",
 		updateAvailableAria: "تحديث متاح",
 		caughtTitle: "رابط مكتشف في الحافظة",
 		sharedTitle: "رابط مشترك للتحميل",
@@ -50370,6 +50377,8 @@ var UI_TEXT = {
 		waEmptyTitle: "No Statuses Found Yet",
 		waEmptyDesc: "View statuses in WhatsApp first, then tap Refresh to load them here.",
 		waVideosHiddenHint: "Video downloads are currently switched off. Turn on \"Download Video Statuses\" above to show and save them.",
+		waShowVideosNowBtn: "Show & Enable Videos",
+		waEmptyWrongFolderHint: "Make sure you selected the statuses folder (WhatsApp / Media / .Statuses) or try WhatsApp Business.",
 		waBatchDialogTitle: "Include Video Statuses?",
 		waBatchDialogDesc: (photos, videos) => `There are ${videos} videos and ${photos} photos ready. Do you want to download videos too or photos only?`,
 		waBatchWithVideos: (total) => `Download All incl. Videos (${total})`,
@@ -50384,6 +50393,11 @@ var UI_TEXT = {
 		waScanningLabel: "Reading WhatsApp statuses…",
 		waSavingBatchProgress: (done, total) => `Saving (${done} / ${total})…`,
 		waWebHint: "In a browser, pick your local .Statuses folder to load photos and videos directly.",
+		renameBtn: "Rename",
+		renameDoneBtn: "Done",
+		renameResetBtn: "Reset",
+		renamePlaceholder: "Type file name before download…",
+		renameInputAria: "Rename file before download",
 		updateAvailableAria: "Update available",
 		caughtTitle: "Link Detected in Clipboard",
 		sharedTitle: "Shared Link Ready",
@@ -50698,8 +50712,8 @@ var renderFileName = (rawName) => {
 		})]
 	});
 };
-var APP_VERSION = "1.2.8";
-var APP_BUILD = 11;
+var APP_VERSION = "1.2.9";
+var APP_BUILD = 12;
 var GITHUB_REPO = "anasahmednoubi/Tanzilati-app";
 var compareSemver = (a, b) => {
 	const pa = a.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -51054,16 +51068,20 @@ var resolvePreviewSrc = (raw) => {
 	if (!raw) return void 0;
 	return raw.startsWith("/api/") ? apiUrl(raw) : raw;
 };
-var buildPredictedFilename = (rawTitle, isAudio, formatKey, directUrl) => {
-	const safe = rawTitle.replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "tanzeelati-media";
-	if (!isAudio) return `${safe}.mp4`;
-	if (formatKey === "m4a") return `${safe}.m4a`;
-	if (formatKey === "opus") return `${safe}.opus`;
+var stripMediaExt = (name) => name.replace(/\.(mp4|m4a|mp3|opus|webm|mkv|avi|mov)$/i, "").trim();
+var sanitizeBaseFilename = (rawTitle, fallback = "tanzeelati-media") => stripMediaExt(rawTitle).replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || fallback;
+var getPredictedExt = (isAudio, formatKey, directUrl) => {
+	if (!isAudio) return "mp4";
+	if (formatKey === "m4a") return "m4a";
+	if (formatKey === "opus") return "opus";
 	if (Capacitor.isNativePlatform() && directUrl) {
 		const lower = directUrl.toLowerCase();
-		if (/mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(lower)) return `${safe}.m4a`;
+		if (/mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(lower)) return "m4a";
 	}
-	return `${safe}.mp3`;
+	return "mp3";
+};
+var buildPredictedFilename = (rawTitle, isAudio, formatKey, directUrl) => {
+	return `${sanitizeBaseFilename(rawTitle)}.${getPredictedExt(isAudio, formatKey, directUrl)}`;
 };
 function App() {
 	const [lang, setLang] = (0, import_react.useState)(() => {
@@ -51153,6 +51171,8 @@ function App() {
 	const [mode, setMode] = (0, import_react.useState)("video");
 	const [qv, setQv] = (0, import_react.useState)(OPTIONS_I18N.ar.video[0][0]);
 	const [ddOpen, setDdOpen] = (0, import_react.useState)(false);
+	const [customFilenameStem, setCustomFilenameStem] = (0, import_react.useState)("");
+	const [isEditingFilename, setIsEditingFilename] = (0, import_react.useState)(false);
 	const [customVideoMeta, setCustomVideoMeta] = (0, import_react.useState)(null);
 	const [mainPreviewActive, setMainPreviewActive] = (0, import_react.useState)(false);
 	const [mainPreviewMode, setMainPreviewMode] = (0, import_react.useState)("video");
@@ -51324,6 +51344,8 @@ function App() {
 	const [caughtQuality, setCaughtQuality] = (0, import_react.useState)(OPTIONS_I18N.ar.video[0][0]);
 	const [caughtPreviewActive, setCaughtPreviewActive] = (0, import_react.useState)(false);
 	const [caughtPreviewMode, setCaughtPreviewMode] = (0, import_react.useState)("video");
+	const [caughtFilenameStem, setCaughtFilenameStem] = (0, import_react.useState)("");
+	const [isEditingCaughtFilename, setIsEditingCaughtFilename] = (0, import_react.useState)(false);
 	const [isResolvingCaught, setIsResolvingCaught] = (0, import_react.useState)(false);
 	const lastClipboardRef = (0, import_react.useRef)("");
 	const lastShareHandledAtRef = (0, import_react.useRef)(0);
@@ -51585,6 +51607,8 @@ function App() {
 		setCaughtQuality(OPTIONS_I18N[langRef.current].video[0][0]);
 		setCaughtPreviewActive(false);
 		setCaughtPreviewMode("video");
+		setCaughtFilenameStem("");
+		setIsEditingCaughtFilename(false);
 		setIsResolvingCaught(true);
 		fetchServerInfo(cleanTarget).then((real) => {
 			if (!real) return;
@@ -51808,14 +51832,32 @@ function App() {
 	};
 	const handlePickWebWhatsAppFolder = async () => {
 		const win = window;
+		const isStatusFolder = (name) => {
+			const n = name.trim().toLowerCase();
+			return n === ".statuses" || n === "statuses";
+		};
+		const shouldDescendDir = (name) => {
+			const n = name.trim().toLowerCase();
+			return n === "android" || n === "media" || n === "com.whatsapp" || n === "com.whatsapp.w4b" || n === "com.gbwhatsapp" || n === "whatsapp" || n === "whatsapp business" || n === "gbwhatsapp" || n === ".statuses" || n === "statuses";
+		};
 		if (typeof win.showDirectoryPicker === "function") try {
 			setWaLoading(true);
 			const dirHandle = await win.showDirectoryPicker({ mode: "read" });
 			const collected = [];
-			for await (const entry of dirHandle.values()) if (entry.kind === "file") {
-				const f = await entry.getFile();
-				collected.push(f);
-			}
+			const walk = async (handle, insideStatuses, depth) => {
+				if (depth > 5) return;
+				for await (const entry of handle.values()) if (entry.kind === "file") {
+					if (insideStatuses || depth === 0) {
+						const f = await entry.getFile();
+						collected.push(f);
+					}
+				} else if (entry.kind === "directory") {
+					const name = String(entry.name || "");
+					const nextIsStatus = insideStatuses || isStatusFolder(name);
+					if (nextIsStatus || shouldDescendDir(name)) await walk(entry, nextIsStatus, depth + 1);
+				}
+			};
+			await walk(dirHandle, isStatusFolder(String(dirHandle?.name || "")), 0);
 			processSelectedWebStatusFiles(collected);
 			return;
 		} catch (err) {
@@ -52081,6 +52123,8 @@ function App() {
 			videoOptions: info.videoOptions,
 			audioOptions: info.audioOptions
 		});
+		setCustomFilenameStem("");
+		setIsEditingFilename(false);
 		setMainPreviewMode(info.previewUrl ? "video" : info.embedUrl ? "embed" : "none");
 		const list = mode === "video" ? info.videoOptions : info.audioOptions;
 		if (list && list.length > 0) setQv(list[0].key);
@@ -52097,7 +52141,7 @@ function App() {
 		a.click();
 		document.body.removeChild(a);
 	};
-	const startDirectClientDownload = async (targetUrl, isAudio, formatKey) => {
+	const startDirectClientDownload = async (targetUrl, isAudio, formatKey, customStem) => {
 		const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
 		let meta = customVideoMeta;
 		if (!meta || meta.resolvedUrl !== cleanTarget) {
@@ -52115,9 +52159,9 @@ function App() {
 				setCustomVideoMeta(meta);
 			}
 		}
-		const title = meta?.title || (isAudio ? "audio" : "video");
-		const cleanExt = isAudio ? formatKey === "m4a" ? "m4a" : "mp3" : "mp4";
-		const filename = `${title.replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "tanzeelati-media"}.${cleanExt}`;
+		const effectiveTitle = (customStem || "").trim() || meta?.title || (isAudio ? "audio" : "video");
+		const cleanExt = isAudio ? formatKey === "m4a" ? "m4a" : formatKey === "opus" ? "opus" : "mp3" : "mp4";
+		const filename = `${sanitizeBaseFilename(effectiveTitle)}.${cleanExt}`;
 		const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
 		const selectedOption = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
 		const directMediaUrl = selectedOption?.directUrl;
@@ -52136,7 +52180,7 @@ function App() {
 			const curLang = langRef.current;
 			const optLabel = (curLang === "ar" ? selectedOption?.labelAr : selectedOption?.labelEn) || OPTIONS_I18N[curLang][isAudio ? "audio" : "video"].find((o) => o[0] === formatKey)?.[1] || formatKey;
 			setActiveDlMeta({
-				title,
+				title: effectiveTitle,
 				thumbnail: meta?.thumbnail,
 				platform: inferPlatformLabel(cleanTarget),
 				qualityLabel: optLabel,
@@ -52227,25 +52271,27 @@ function App() {
 			triggerToast(curT.warningTitle, curT.downloadErrorBody, "bell");
 		}
 	};
-	const startRealDownload = async (targetUrl, isAudio, formatKey, overrideMeta) => {
+	const startRealDownload = async (targetUrl, isAudio, formatKey, overrideMeta, customStem) => {
 		if (timerRef.current) {
 			clearInterval(timerRef.current);
 			timerRef.current = null;
 		}
 		const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
+		const trimmedCustomStem = stripMediaExt(customStem || "");
 		const initialMeta = overrideMeta || customVideoMeta;
 		const initialOptList = isAudio ? initialMeta?.audioOptions : initialMeta?.videoOptions;
 		const initialOpt = initialOptList?.find((o) => o.key === formatKey) || initialOptList?.[0];
 		const curLangNow = langRef.current;
 		const fallbackQualLabel = (curLangNow === "ar" ? initialOpt?.labelAr : initialOpt?.labelEn) || OPTIONS_I18N[curLangNow][isAudio ? "audio" : "video"].find((o) => o[0] === formatKey)?.[1] || formatKey;
+		const previewBaseTitle = trimmedCustomStem || initialMeta?.title || (isAudio ? UI_TEXT[curLangNow].audioTab : UI_TEXT[curLangNow].videoTab);
 		setActiveDlMeta({
-			title: initialMeta?.title || (isAudio ? UI_TEXT[curLangNow].audioTab : UI_TEXT[curLangNow].videoTab),
+			title: previewBaseTitle,
 			thumbnail: initialMeta?.thumbnail,
 			platform: inferPlatformLabel(cleanTarget),
 			qualityLabel: fallbackQualLabel,
 			sizeText: initialOpt?.sizeText && initialOpt.sizeText !== "—" ? initialOpt.sizeText : void 0,
 			isAudio,
-			filename: initialMeta ? buildPredictedFilename(initialMeta.title, isAudio, formatKey, initialOpt?.directUrl) : void 0
+			filename: trimmedCustomStem || initialMeta ? buildPredictedFilename(trimmedCustomStem || initialMeta?.title || "tanzeelati-media", isAudio, formatKey, initialOpt?.directUrl) : void 0
 		});
 		setShowRes(false);
 		setProgress(2);
@@ -52281,7 +52327,7 @@ function App() {
 				const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
 				const chosen = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
 				if (chosen?.directUrl) {
-					const safeTitle = (meta?.title || (isAudio ? "audio" : "video")).replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "tanzeelati-media";
+					const safeTitle = sanitizeBaseFilename(trimmedCustomStem || meta?.title || (isAudio ? "audio" : "video"));
 					const streamUrlLower = (chosen?.directUrl || "").toLowerCase();
 					const isM4aStream = formatKey === "m4a" || /mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(streamUrlLower);
 					const ext = isAudio ? isM4aStream ? "m4a" : "mp3" : "mp4";
@@ -52354,7 +52400,8 @@ function App() {
 				body: JSON.stringify({
 					url: cleanTarget,
 					mode: isAudio ? "audio" : "video",
-					quality: formatKey
+					quality: formatKey,
+					...trimmedCustomStem ? { customName: trimmedCustomStem } : {}
 				}),
 				signal: controller.signal
 			});
@@ -52433,12 +52480,12 @@ function App() {
 						setIsDownloading(false);
 						setSpeedVal(null);
 						setEtaSec(null);
-						if (st.status === "error") startDirectClientDownload(cleanTarget, isAudio, formatKey);
+						if (st.status === "error") startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem);
 					}
 				} catch {}
 			}, 280);
 		} catch {
-			startDirectClientDownload(cleanTarget, isAudio, formatKey);
+			startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem);
 		}
 	};
 	const handleDownloadToggle = () => {
@@ -52465,7 +52512,8 @@ function App() {
 			document.getElementById("url")?.focus();
 			return;
 		}
-		startRealDownload(targetUrl, mode === "audio", qv);
+		setIsEditingFilename(false);
+		startRealDownload(targetUrl, mode === "audio", qv, void 0, customFilenameStem);
 	};
 	const handleDownloadFromCaught = () => {
 		if (!caughtVideo) return;
@@ -52480,17 +52528,21 @@ function App() {
 			videoOptions: caughtVideo.videoOptions,
 			audioOptions: caughtVideo.audioOptions
 		};
+		const chosenRename = caughtFilenameStem;
 		setUrl(caughtVideo.url);
 		setCustomVideoMeta(nextMeta);
+		setCustomFilenameStem(chosenRename);
+		setIsEditingFilename(false);
 		setMainPreviewActive(false);
 		setMainPreviewMode(caughtVideo.previewUrl ? "video" : caughtVideo.embedUrl ? "embed" : "none");
 		setIsRevealed(true);
 		setMode(caughtMode);
 		setQv(caughtQuality);
 		setCaughtPreviewActive(false);
+		setIsEditingCaughtFilename(false);
 		setCaughtVideo(null);
 		switchTab("D");
-		startRealDownload(caughtVideo.url, caughtMode === "audio", caughtQuality, nextMeta);
+		startRealDownload(caughtVideo.url, caughtMode === "audio", caughtQuality, nextMeta, chosenRename);
 	};
 	const handleOpenCaughtInApp = () => {
 		if (!caughtVideo) return;
@@ -52506,12 +52558,15 @@ function App() {
 			videoOptions: caughtVideo.videoOptions,
 			audioOptions: caughtVideo.audioOptions
 		});
+		setCustomFilenameStem(caughtFilenameStem);
+		setIsEditingFilename(false);
 		setMainPreviewActive(false);
 		setMainPreviewMode(caughtVideo.previewUrl ? "video" : caughtVideo.embedUrl ? "embed" : "none");
 		setIsRevealed(true);
 		setMode(caughtMode);
 		setQv(caughtQuality);
 		setCaughtPreviewActive(false);
+		setIsEditingCaughtFilename(false);
 		setCaughtVideo(null);
 		switchTab("D");
 	};
@@ -52783,6 +52838,8 @@ function App() {
 											onClick: () => {
 												setUrl("");
 												setCustomVideoMeta(null);
+												setCustomFilenameStem("");
+												setIsEditingFilename(false);
 												setMainPreviewActive(false);
 												setMainPreviewMode("video");
 												setIsRevealed(false);
@@ -53048,7 +53105,9 @@ function App() {
 									const selectedTuple = getQualityTuple(qv);
 									const rawOpts = mode === "video" ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
 									const matchedOpt = rawOpts?.find((o) => o.key === qv) || rawOpts?.[0];
-									const predictedName = customVideoMeta ? buildPredictedFilename(customVideoMeta.title, mode === "audio", qv, matchedOpt?.directUrl) : mode === "audio" ? `tanzeelati-audio.${qv === "m4a" ? "m4a" : qv === "opus" ? "opus" : "mp3"}` : "tanzeelati-video.mp4";
+									const predictedExt = getPredictedExt(mode === "audio", qv, matchedOpt?.directUrl);
+									const defaultStem = customVideoMeta?.title ? sanitizeBaseFilename(customVideoMeta.title) : mode === "audio" ? "tanzeelati-audio" : "tanzeelati-video";
+									const predictedName = `${sanitizeBaseFilename(stripMediaExt(customFilenameStem) || defaultStem)}.${predictedExt}`;
 									const realSize = customVideoMeta && selectedTuple[3] && selectedTuple[3] !== "—" ? selectedTuple[3] : customVideoMeta ? "—" : t.sizeAfterFetch;
 									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "file-summary",
@@ -53066,10 +53125,66 @@ function App() {
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 													className: "k",
 													children: t.outputFileNameLabel
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "v",
-													title: predictedName,
-													children: renderFileName(predictedName)
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "file-name-inline",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "v",
+														title: predictedName,
+														children: renderFileName(predictedName)
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+														type: "button",
+														className: "file-rename-btn",
+														"aria-label": t.renameInputAria,
+														onClick: () => {
+															if (!isEditingFilename && !customFilenameStem) setCustomFilenameStem(defaultStem);
+															setIsEditingFilename((v) => !v);
+														},
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+															width: "12",
+															height: "12",
+															viewBox: "0 0 24 24",
+															fill: "none",
+															stroke: "currentColor",
+															strokeWidth: "2.4",
+															strokeLinecap: "round",
+															strokeLinejoin: "round",
+															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M12 20h9" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" })]
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isEditingFilename ? t.renameDoneBtn : t.renameBtn })]
+													})]
+												})]
+											}),
+											isEditingFilename && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "file-rename-box",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "file-rename-field",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+														type: "text",
+														className: "file-rename-input",
+														dir: "auto",
+														autoFocus: true,
+														"aria-label": t.renameInputAria,
+														placeholder: t.renamePlaceholder,
+														value: customFilenameStem,
+														onChange: (e) => setCustomFilenameStem(e.target.value),
+														onKeyDown: (e) => {
+															if (e.key === "Enter") setIsEditingFilename(false);
+														}
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "file-rename-ext",
+														children: [".", predictedExt]
+													})]
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "file-rename-actions",
+													children: [customFilenameStem.trim() !== "" && customFilenameStem.trim() !== defaultStem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														className: "ghost",
+														onClick: () => setCustomFilenameStem(""),
+														children: t.renameResetBtn
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														onClick: () => setIsEditingFilename(false),
+														children: t.renameDoneBtn
+													})]
 												})]
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -53535,20 +53650,91 @@ function App() {
 										})]
 									}, item.id);
 								})
+							}) : videoCount > 0 && !waIncludeVideos ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+								className: "card",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+										style: {
+											display: "block",
+											textAlign: "center",
+											marginBottom: "6px"
+										},
+										children: t.waIncludeVideosTitle
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "empty",
+										style: { padding: "8px 0 12px" },
+										children: t.waVideosHiddenHint
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										className: "wa-action-btn",
+										style: { width: "100%" },
+										onClick: () => {
+											setWaIncludeVideos(true);
+											setWaFilter("all");
+										},
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmojiIcon, {
+											name: "video",
+											size: 18
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+											t.waShowVideosNowBtn,
+											" (",
+											videoCount,
+											")"
+										] })]
+									})
+								]
 							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 								className: "card",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
-									style: {
-										display: "block",
-										textAlign: "center",
-										marginBottom: "6px"
-									},
-									children: t.waEmptyTitle
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "empty",
-									style: { padding: "10px 0" },
-									children: t.waEmptyDesc
-								})]
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+										style: {
+											display: "block",
+											textAlign: "center",
+											marginBottom: "6px"
+										},
+										children: t.waEmptyTitle
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "empty",
+										style: { padding: "8px 0" },
+										children: t.waEmptyDesc
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "hint",
+										style: {
+											textAlign: "center",
+											margin: "0 0 12px",
+											fontSize: "12.5px"
+										},
+										children: t.waEmptyWrongFolderHint
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "wa-head-actions",
+										children: Capacitor.isNativePlatform() ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "wa-action-btn",
+											style: { flex: 1 },
+											disabled: waLoading,
+											onClick: () => void handleConnectWhatsAppNative("whatsapp"),
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.waChangeFolderBtn })
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "ghost wa-action-btn",
+											disabled: waLoading,
+											onClick: () => void handleConnectWhatsAppNative("business"),
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.waConnectBusinessBtn })
+										})] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "wa-action-btn",
+											style: { width: "100%" },
+											disabled: waLoading,
+											onClick: () => void handlePickWebWhatsAppFolder(),
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.waPickWebFolderBtn })
+										})
+									})
+								]
 							})] });
 						})()
 					]
@@ -55251,7 +55437,9 @@ function App() {
 							const fallbackTuple = OPTIONS[caughtMode].find((o) => o[0] === caughtQuality) || OPTIONS[caughtMode][0];
 							const chosenLabel = chosenServer ? lang === "ar" ? chosenServer.labelAr : chosenServer.labelEn : fallbackTuple[1];
 							const chosenSize = chosenServer ? chosenServer.sizeText : isResolvingCaught ? "…" : "—";
-							const predictedName = buildPredictedFilename(caughtVideo.title, caughtMode === "audio", caughtQuality, chosenServer?.directUrl);
+							const predictedExt = getPredictedExt(caughtMode === "audio", caughtQuality, chosenServer?.directUrl);
+							const defaultStem = sanitizeBaseFilename(caughtVideo.title);
+							const predictedName = `${sanitizeBaseFilename(stripMediaExt(caughtFilenameStem) || defaultStem)}.${predictedExt}`;
 							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "file-summary",
 								"aria-label": t.outputPreviewTitle,
@@ -55268,10 +55456,66 @@ function App() {
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 											className: "k",
 											children: t.outputFileNameLabel
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "v",
-											title: predictedName,
-											children: renderFileName(predictedName)
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "file-name-inline",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "v",
+												title: predictedName,
+												children: renderFileName(predictedName)
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												className: "file-rename-btn",
+												"aria-label": t.renameInputAria,
+												onClick: () => {
+													if (!isEditingCaughtFilename && !caughtFilenameStem) setCaughtFilenameStem(defaultStem);
+													setIsEditingCaughtFilename((v) => !v);
+												},
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+													width: "12",
+													height: "12",
+													viewBox: "0 0 24 24",
+													fill: "none",
+													stroke: "currentColor",
+													strokeWidth: "2.4",
+													strokeLinecap: "round",
+													strokeLinejoin: "round",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M12 20h9" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" })]
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isEditingCaughtFilename ? t.renameDoneBtn : t.renameBtn })]
+											})]
+										})]
+									}),
+									isEditingCaughtFilename && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "file-rename-box",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "file-rename-field",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "text",
+												className: "file-rename-input",
+												dir: "auto",
+												autoFocus: true,
+												"aria-label": t.renameInputAria,
+												placeholder: t.renamePlaceholder,
+												value: caughtFilenameStem,
+												onChange: (e) => setCaughtFilenameStem(e.target.value),
+												onKeyDown: (e) => {
+													if (e.key === "Enter") setIsEditingCaughtFilename(false);
+												}
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "file-rename-ext",
+												children: [".", predictedExt]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "file-rename-actions",
+											children: [caughtFilenameStem.trim() !== "" && caughtFilenameStem.trim() !== defaultStem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												className: "ghost",
+												onClick: () => setCaughtFilenameStem(""),
+												children: t.renameResetBtn
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => setIsEditingCaughtFilename(false),
+												children: t.renameDoneBtn
+											})]
 										})]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {

@@ -190,8 +190,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.2.8';
-const APP_BUILD = 11;
+const APP_VERSION = '1.2.9';
+const APP_BUILD = 12;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 
 const compareSemver = (a: string, b: string): number => {
@@ -821,28 +821,38 @@ const resolvePreviewSrc = (raw?: string): string | undefined => {
   return raw.startsWith('/api/') ? apiUrl(raw) : raw;
 };
 
+const stripMediaExt = (name: string) =>
+  name.replace(/\.(mp4|m4a|mp3|opus|webm|mkv|avi|mov)$/i, '').trim();
+
+const sanitizeBaseFilename = (rawTitle: string, fallback = 'tanzeelati-media') =>
+  stripMediaExt(rawTitle)
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80) || fallback;
+
+const getPredictedExt = (isAudio: boolean, formatKey: string, directUrl?: string) => {
+  if (!isAudio) return 'mp4';
+  if (formatKey === 'm4a') return 'm4a';
+  if (formatKey === 'opus') return 'opus';
+  if (Capacitor.isNativePlatform() && directUrl) {
+    const lower = directUrl.toLowerCase();
+    if (/mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(lower)) {
+      return 'm4a';
+    }
+  }
+  return 'mp3';
+};
+
 const buildPredictedFilename = (
   rawTitle: string,
   isAudio: boolean,
   formatKey: string,
   directUrl?: string
-): string => {
-  const safe =
-    rawTitle
-      .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 60) || 'tanzeelati-media';
-  if (!isAudio) return `${safe}.mp4`;
-  if (formatKey === 'm4a') return `${safe}.m4a`;
-  if (formatKey === 'opus') return `${safe}.opus`;
-  if (Capacitor.isNativePlatform() && directUrl) {
-    const lower = directUrl.toLowerCase();
-    if (/mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(lower)) {
-      return `${safe}.m4a`;
-    }
-  }
-  return `${safe}.mp3`;
+) => {
+  const safe = sanitizeBaseFilename(rawTitle);
+  const ext = getPredictedExt(isAudio, formatKey, directUrl);
+  return `${safe}.${ext}`;
 };
 
 export default function App() {
@@ -953,6 +963,8 @@ export default function App() {
   const [mode, setMode] = useState<'video' | 'audio'>('video');
   const [qv, setQv] = useState<string>(OPTIONS_I18N.ar.video[0][0]);
   const [ddOpen, setDdOpen] = useState(false);
+  const [customFilenameStem, setCustomFilenameStem] = useState('');
+  const [isEditingFilename, setIsEditingFilename] = useState(false);
 
   // Video Details in Main Card (null means prompt/default)
   const [customVideoMeta, setCustomVideoMeta] = useState<{
@@ -1200,6 +1212,8 @@ export default function App() {
   const [caughtQuality, setCaughtQuality] = useState<string>(OPTIONS_I18N.ar.video[0][0]);
   const [caughtPreviewActive, setCaughtPreviewActive] = useState(false);
   const [caughtPreviewMode, setCaughtPreviewMode] = useState<'video' | 'embed' | 'none'>('video');
+  const [caughtFilenameStem, setCaughtFilenameStem] = useState('');
+  const [isEditingCaughtFilename, setIsEditingCaughtFilename] = useState(false);
   const [isResolvingCaught, setIsResolvingCaught] = useState(false);
   const lastClipboardRef = useRef<string>('');
   const lastShareHandledAtRef = useRef<number>(0);
@@ -1597,6 +1611,8 @@ export default function App() {
     setCaughtQuality(OPTIONS_I18N[langRef.current].video[0][0]);
     setCaughtPreviewActive(false);
     setCaughtPreviewMode('video');
+    setCaughtFilenameStem('');
+    setIsEditingCaughtFilename(false);
     setIsResolvingCaught(true);
 
     fetchServerInfo(cleanTarget)
@@ -1886,17 +1902,49 @@ export default function App() {
 
   const handlePickWebWhatsAppFolder = async () => {
     const win = window as any;
+    const isStatusFolder = (name: string) => {
+      const n = name.trim().toLowerCase();
+      return n === '.statuses' || n === 'statuses';
+    };
+    const shouldDescendDir = (name: string) => {
+      const n = name.trim().toLowerCase();
+      return (
+        n === 'android' ||
+        n === 'media' ||
+        n === 'com.whatsapp' ||
+        n === 'com.whatsapp.w4b' ||
+        n === 'com.gbwhatsapp' ||
+        n === 'whatsapp' ||
+        n === 'whatsapp business' ||
+        n === 'gbwhatsapp' ||
+        n === '.statuses' ||
+        n === 'statuses'
+      );
+    };
+
     if (typeof win.showDirectoryPicker === 'function') {
       try {
         setWaLoading(true);
         const dirHandle = await win.showDirectoryPicker({ mode: 'read' });
         const collected: File[] = [];
-        for await (const entry of dirHandle.values()) {
-          if (entry.kind === 'file') {
-            const f = await entry.getFile();
-            collected.push(f);
+        const walk = async (handle: any, insideStatuses: boolean, depth: number) => {
+          if (depth > 5) return;
+          for await (const entry of handle.values()) {
+            if (entry.kind === 'file') {
+              if (insideStatuses || depth === 0) {
+                const f = await entry.getFile();
+                collected.push(f);
+              }
+            } else if (entry.kind === 'directory') {
+              const name = String(entry.name || '');
+              const nextIsStatus = insideStatuses || isStatusFolder(name);
+              if (nextIsStatus || shouldDescendDir(name)) {
+                await walk(entry, nextIsStatus, depth + 1);
+              }
+            }
           }
-        }
+        };
+        await walk(dirHandle, isStatusFolder(String(dirHandle?.name || '')), 0);
         processSelectedWebStatusFiles(collected);
         return;
       } catch (err: any) {
@@ -2188,6 +2236,8 @@ export default function App() {
       videoOptions: info.videoOptions,
       audioOptions: info.audioOptions,
     });
+    setCustomFilenameStem('');
+    setIsEditingFilename(false);
     setMainPreviewMode(info.previewUrl ? 'video' : info.embedUrl ? 'embed' : 'none');
     const list = mode === 'video' ? info.videoOptions : info.audioOptions;
     if (list && list.length > 0) {
@@ -2213,7 +2263,8 @@ export default function App() {
   const startDirectClientDownload = async (
     targetUrl: string,
     isAudio: boolean,
-    formatKey: string
+    formatKey: string,
+    customStem?: string
   ) => {
     const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
     let meta = customVideoMeta;
@@ -2233,14 +2284,9 @@ export default function App() {
       }
     }
 
-    const title = meta?.title || (isAudio ? 'audio' : 'video');
-    const cleanExt = isAudio ? (formatKey === 'm4a' ? 'm4a' : 'mp3') : 'mp4';
-    const safeTitle =
-      title
-        .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 60) || 'tanzeelati-media';
+    const effectiveTitle = (customStem || '').trim() || meta?.title || (isAudio ? 'audio' : 'video');
+    const cleanExt = isAudio ? (formatKey === 'm4a' ? 'm4a' : formatKey === 'opus' ? 'opus' : 'mp3') : 'mp4';
+    const safeTitle = sanitizeBaseFilename(effectiveTitle);
     const filename = `${safeTitle}.${cleanExt}`;
 
     const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
@@ -2266,7 +2312,7 @@ export default function App() {
         OPTIONS_I18N[curLang][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
         formatKey;
       setActiveDlMeta({
-        title,
+        title: effectiveTitle,
         thumbnail: meta?.thumbnail,
         platform: inferPlatformLabel(cleanTarget),
         qualityLabel: optLabel,
@@ -2380,13 +2426,15 @@ export default function App() {
       resolvedUrl?: string;
       videoOptions?: ServerFormatOption[];
       audioOptions?: ServerFormatOption[];
-    }
+    },
+    customStem?: string
   ) => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
     const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
+    const trimmedCustomStem = stripMediaExt(customStem || '');
     const initialMeta = overrideMeta || customVideoMeta;
     const initialOptList = isAudio ? initialMeta?.audioOptions : initialMeta?.videoOptions;
     const initialOpt = initialOptList?.find((o) => o.key === formatKey) || initialOptList?.[0];
@@ -2395,15 +2443,16 @@ export default function App() {
       (curLangNow === 'ar' ? initialOpt?.labelAr : initialOpt?.labelEn) ||
       OPTIONS_I18N[curLangNow][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
       formatKey;
+    const previewBaseTitle = trimmedCustomStem || initialMeta?.title || (isAudio ? UI_TEXT[curLangNow].audioTab : UI_TEXT[curLangNow].videoTab);
     setActiveDlMeta({
-      title: initialMeta?.title || (isAudio ? UI_TEXT[curLangNow].audioTab : UI_TEXT[curLangNow].videoTab),
+      title: previewBaseTitle,
       thumbnail: initialMeta?.thumbnail,
       platform: inferPlatformLabel(cleanTarget),
       qualityLabel: fallbackQualLabel,
       sizeText: initialOpt?.sizeText && initialOpt.sizeText !== '—' ? initialOpt.sizeText : undefined,
       isAudio,
-      filename: initialMeta
-        ? buildPredictedFilename(initialMeta.title, isAudio, formatKey, initialOpt?.directUrl)
+      filename: trimmedCustomStem || initialMeta
+        ? buildPredictedFilename(trimmedCustomStem || initialMeta?.title || 'tanzeelati-media', isAudio, formatKey, initialOpt?.directUrl)
         : undefined,
     });
     setShowRes(false);
@@ -2453,12 +2502,9 @@ export default function App() {
         const chosen = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
 
         if (chosen?.directUrl) {
-          const safeTitle =
-            (meta?.title || (isAudio ? 'audio' : 'video'))
-              .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, 60) || 'tanzeelati-media';
+          const safeTitle = sanitizeBaseFilename(
+            trimmedCustomStem || meta?.title || (isAudio ? 'audio' : 'video')
+          );
           const streamUrlLower = (chosen?.directUrl || '').toLowerCase();
           const isM4aStream =
             formatKey === 'm4a' ||
@@ -2542,6 +2588,7 @@ export default function App() {
           url: cleanTarget,
           mode: isAudio ? 'audio' : 'video',
           quality: formatKey,
+          ...(trimmedCustomStem ? { customName: trimmedCustomStem } : {}),
         }),
         signal: controller.signal,
       });
@@ -2651,13 +2698,13 @@ export default function App() {
             setSpeedVal(null);
             setEtaSec(null);
             if (st.status === 'error') {
-              startDirectClientDownload(cleanTarget, isAudio, formatKey);
+              startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem);
             }
           }
         } catch {}
       }, 280);
     } catch {
-      startDirectClientDownload(cleanTarget, isAudio, formatKey);
+      startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem);
     }
   };
 
@@ -2689,7 +2736,8 @@ export default function App() {
       document.getElementById('url')?.focus();
       return;
     }
-    startRealDownload(targetUrl, mode === 'audio', qv);
+    setIsEditingFilename(false);
+    startRealDownload(targetUrl, mode === 'audio', qv, undefined, customFilenameStem);
   };
 
   // Apply and start download directly from Share / Caught Video Sheet
@@ -2706,17 +2754,21 @@ export default function App() {
       videoOptions: caughtVideo.videoOptions,
       audioOptions: caughtVideo.audioOptions,
     };
+    const chosenRename = caughtFilenameStem;
     setUrl(caughtVideo.url);
     setCustomVideoMeta(nextMeta);
+    setCustomFilenameStem(chosenRename);
+    setIsEditingFilename(false);
     setMainPreviewActive(false);
     setMainPreviewMode(caughtVideo.previewUrl ? 'video' : caughtVideo.embedUrl ? 'embed' : 'none');
     setIsRevealed(true);
     setMode(caughtMode);
     setQv(caughtQuality);
     setCaughtPreviewActive(false);
+    setIsEditingCaughtFilename(false);
     setCaughtVideo(null);
     switchTab('D');
-    startRealDownload(caughtVideo.url, caughtMode === 'audio', caughtQuality, nextMeta);
+    startRealDownload(caughtVideo.url, caughtMode === 'audio', caughtQuality, nextMeta, chosenRename);
   };
 
   // Just load the caught video into the input
@@ -2734,12 +2786,15 @@ export default function App() {
       videoOptions: caughtVideo.videoOptions,
       audioOptions: caughtVideo.audioOptions,
     });
+    setCustomFilenameStem(caughtFilenameStem);
+    setIsEditingFilename(false);
     setMainPreviewActive(false);
     setMainPreviewMode(caughtVideo.previewUrl ? 'video' : caughtVideo.embedUrl ? 'embed' : 'none');
     setIsRevealed(true);
     setMode(caughtMode);
     setQv(caughtQuality);
     setCaughtPreviewActive(false);
+    setIsEditingCaughtFilename(false);
     setCaughtVideo(null);
     switchTab('D');
   };
@@ -3014,6 +3069,8 @@ export default function App() {
                     onClick={() => {
                       setUrl('');
                       setCustomVideoMeta(null);
+                      setCustomFilenameStem('');
+                      setIsEditingFilename(false);
                       setMainPreviewActive(false);
                       setMainPreviewMode('video');
                       setIsRevealed(false);
@@ -3264,16 +3321,14 @@ export default function App() {
               const selectedTuple = getQualityTuple(qv);
               const rawOpts = mode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
               const matchedOpt = rawOpts?.find((o) => o.key === qv) || rawOpts?.[0];
-              const predictedName = customVideoMeta
-                ? buildPredictedFilename(
-                    customVideoMeta.title,
-                    mode === 'audio',
-                    qv,
-                    matchedOpt?.directUrl
-                  )
+              const predictedExt = getPredictedExt(mode === 'audio', qv, matchedOpt?.directUrl);
+              const defaultStem = customVideoMeta?.title
+                ? sanitizeBaseFilename(customVideoMeta.title)
                 : mode === 'audio'
-                  ? `tanzeelati-audio.${qv === 'm4a' ? 'm4a' : qv === 'opus' ? 'opus' : 'mp3'}`
-                  : 'tanzeelati-video.mp4';
+                  ? 'tanzeelati-audio'
+                  : 'tanzeelati-video';
+              const activeStem = stripMediaExt(customFilenameStem) || defaultStem;
+              const predictedName = `${sanitizeBaseFilename(activeStem)}.${predictedExt}`;
               const realSize =
                 customVideoMeta && selectedTuple[3] && selectedTuple[3] !== '—'
                   ? selectedTuple[3]
@@ -3289,10 +3344,66 @@ export default function App() {
                   </div>
                   <div className="file-summary-row">
                     <span className="k">{t.outputFileNameLabel}</span>
-                    <span className="v" title={predictedName}>
-                      {renderFileName(predictedName)}
-                    </span>
+                    <div className="file-name-inline">
+                      <span className="v" title={predictedName}>
+                        {renderFileName(predictedName)}
+                      </span>
+                      <button
+                        type="button"
+                        className="file-rename-btn"
+                        aria-label={t.renameInputAria}
+                        onClick={() => {
+                          if (!isEditingFilename && !customFilenameStem) {
+                            setCustomFilenameStem(defaultStem);
+                          }
+                          setIsEditingFilename((v) => !v);
+                        }}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M12 20h9" />
+                          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                        </svg>
+                        <span>{isEditingFilename ? t.renameDoneBtn : t.renameBtn}</span>
+                      </button>
+                    </div>
                   </div>
+                  {isEditingFilename && (
+                    <div className="file-rename-box">
+                      <div className="file-rename-field">
+                        <input
+                          type="text"
+                          className="file-rename-input"
+                          dir="auto"
+                          autoFocus
+                          aria-label={t.renameInputAria}
+                          placeholder={t.renamePlaceholder}
+                          value={customFilenameStem}
+                          onChange={(e) => setCustomFilenameStem(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') setIsEditingFilename(false);
+                          }}
+                        />
+                        <span className="file-rename-ext">.{predictedExt}</span>
+                      </div>
+                      <div className="file-rename-actions">
+                        {customFilenameStem.trim() !== '' && customFilenameStem.trim() !== defaultStem && (
+                          <button
+                            type="button"
+                            className="ghost"
+                            onClick={() => setCustomFilenameStem('')}
+                          >
+                            {t.renameResetBtn}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingFilename(false)}
+                        >
+                          {t.renameDoneBtn}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="file-summary-row">
                     <span className="k">{t.outputFormatLabel}</span>
                     <span className="v">{selectedTuple[1]}</span>
@@ -3661,11 +3772,66 @@ export default function App() {
                       );
                     })}
                   </div>
+                ) : videoCount > 0 && !waIncludeVideos ? (
+                  <section className="card">
+                    <b style={{ display: 'block', textAlign: 'center', marginBottom: '6px' }}>{t.waIncludeVideosTitle}</b>
+                    <div className="empty" style={{ padding: '8px 0 12px' }}>
+                      {t.waVideosHiddenHint}
+                    </div>
+                    <button
+                      type="button"
+                      className="wa-action-btn"
+                      style={{ width: '100%' }}
+                      onClick={() => {
+                        setWaIncludeVideos(true);
+                        setWaFilter('all');
+                      }}
+                    >
+                      <EmojiIcon name="video" size={18} />
+                      <span>{t.waShowVideosNowBtn} ({videoCount})</span>
+                    </button>
+                  </section>
                 ) : (
                   <section className="card">
                     <b style={{ display: 'block', textAlign: 'center', marginBottom: '6px' }}>{t.waEmptyTitle}</b>
-                    <div className="empty" style={{ padding: '10px 0' }}>
+                    <div className="empty" style={{ padding: '8px 0' }}>
                       {t.waEmptyDesc}
+                    </div>
+                    <p className="hint" style={{ textAlign: 'center', margin: '0 0 12px', fontSize: '12.5px' }}>
+                      {t.waEmptyWrongFolderHint}
+                    </p>
+                    <div className="wa-head-actions">
+                      {Capacitor.isNativePlatform() ? (
+                        <>
+                          <button
+                            type="button"
+                            className="wa-action-btn"
+                            style={{ flex: 1 }}
+                            disabled={waLoading}
+                            onClick={() => void handleConnectWhatsAppNative('whatsapp')}
+                          >
+                            <span>{t.waChangeFolderBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost wa-action-btn"
+                            disabled={waLoading}
+                            onClick={() => void handleConnectWhatsAppNative('business')}
+                          >
+                            <span>{t.waConnectBusinessBtn}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="wa-action-btn"
+                          style={{ width: '100%' }}
+                          disabled={waLoading}
+                          onClick={() => void handlePickWebWhatsAppFolder()}
+                        >
+                          <span>{t.waPickWebFolderBtn}</span>
+                        </button>
+                      )}
                     </div>
                   </section>
                 )}
@@ -4958,12 +5124,10 @@ export default function App() {
                   : chosenServer.labelEn
                 : fallbackTuple[1];
               const chosenSize = chosenServer ? chosenServer.sizeText : isResolvingCaught ? '…' : '—';
-              const predictedName = buildPredictedFilename(
-                caughtVideo.title,
-                caughtMode === 'audio',
-                caughtQuality,
-                chosenServer?.directUrl
-              );
+              const predictedExt = getPredictedExt(caughtMode === 'audio', caughtQuality, chosenServer?.directUrl);
+              const defaultStem = sanitizeBaseFilename(caughtVideo.title);
+              const activeStem = stripMediaExt(caughtFilenameStem) || defaultStem;
+              const predictedName = `${sanitizeBaseFilename(activeStem)}.${predictedExt}`;
 
               return (
                 <div className="file-summary" aria-label={t.outputPreviewTitle}>
@@ -4973,10 +5137,66 @@ export default function App() {
                   </div>
                   <div className="file-summary-row">
                     <span className="k">{t.outputFileNameLabel}</span>
-                    <span className="v" title={predictedName}>
-                      {renderFileName(predictedName)}
-                    </span>
+                    <div className="file-name-inline">
+                      <span className="v" title={predictedName}>
+                        {renderFileName(predictedName)}
+                      </span>
+                      <button
+                        type="button"
+                        className="file-rename-btn"
+                        aria-label={t.renameInputAria}
+                        onClick={() => {
+                          if (!isEditingCaughtFilename && !caughtFilenameStem) {
+                            setCaughtFilenameStem(defaultStem);
+                          }
+                          setIsEditingCaughtFilename((v) => !v);
+                        }}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M12 20h9" />
+                          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                        </svg>
+                        <span>{isEditingCaughtFilename ? t.renameDoneBtn : t.renameBtn}</span>
+                      </button>
+                    </div>
                   </div>
+                  {isEditingCaughtFilename && (
+                    <div className="file-rename-box">
+                      <div className="file-rename-field">
+                        <input
+                          type="text"
+                          className="file-rename-input"
+                          dir="auto"
+                          autoFocus
+                          aria-label={t.renameInputAria}
+                          placeholder={t.renamePlaceholder}
+                          value={caughtFilenameStem}
+                          onChange={(e) => setCaughtFilenameStem(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') setIsEditingCaughtFilename(false);
+                          }}
+                        />
+                        <span className="file-rename-ext">.{predictedExt}</span>
+                      </div>
+                      <div className="file-rename-actions">
+                        {caughtFilenameStem.trim() !== '' && caughtFilenameStem.trim() !== defaultStem && (
+                          <button
+                            type="button"
+                            className="ghost"
+                            onClick={() => setCaughtFilenameStem('')}
+                          >
+                            {t.renameResetBtn}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingCaughtFilename(false)}
+                        >
+                          {t.renameDoneBtn}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="file-summary-row">
                     <span className="k">{t.outputFormatLabel}</span>
                     <span className="v">{chosenLabel}</span>

@@ -1155,68 +1155,140 @@ async function fetchHtmlWithCookies(
   return loginNextUrl ? { html: '', finalUrl: current, loginNextUrl } : null;
 }
 
+function extractJsonStringValueByKey(src: string, keys: string[]): string {
+  for (const key of keys) {
+    const idx = src.indexOf(`"${key}"`);
+    if (idx < 0) continue;
+    let p = src.indexOf(':', idx + key.length + 2);
+    if (p < 0) continue;
+    p++;
+    while (p < src.length && /\s/.test(src[p])) p++;
+    if (p >= src.length || src[p] !== '"') continue;
+    p++;
+    let end = p;
+    let escaped = false;
+    while (end < src.length) {
+      const ch = src[end];
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        break;
+      }
+      end++;
+    }
+    if (end > p) {
+      const raw = src.slice(p, end);
+      try {
+        return JSON.parse(`"${raw}"`);
+      } catch {
+        return unescapeSocialUrl(raw);
+      }
+    }
+  }
+  return '';
+}
+
 function parseFacebookDashManifest(html: string): {
   videoUrl?: string;
   audioUrl?: string;
   durationSec?: number;
+  dashManifestUrl?: string;
 } {
-  let xml = '';
-  const manifestMatch = html.match(/"dash_manifest(?:_xml_string)?"\s*:\s*"((?:[^"\\]|\\.)*)"/i);
-  if (manifestMatch?.[1]) {
-    try {
-      xml = JSON.parse(`"${manifestMatch[1]}"`);
-    } catch {
-      xml = unescapeSocialUrl(manifestMatch[1]);
+  let xml = extractJsonStringValueByKey(html, [
+    'dash_manifest',
+    'dash_manifest_xml_string',
+    'manifest_xml',
+  ]);
+  if (!xml) {
+    if ((html.includes('<MPD') || html.includes('\\u003CMPD') || html.includes('\\u003cMPD')) &&
+      (html.includes('<BaseURL>') || html.includes('\\u003CBaseURL\\u003E') || html.includes('\\u003cBaseURL\\u003e'))) {
+      xml = unescapeSocialUrl(html);
     }
-  } else if (html.includes('<MPD') && html.includes('<BaseURL>')) {
-    xml = unescapeSocialUrl(html);
-  }
-  if (!xml || !xml.includes('<BaseURL>')) return {};
-
-  let durationSec = 0;
-  const durM = xml.match(/mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?([\d.]+)S"/i);
-  if (durM) {
-    durationSec = Math.round(
-      (Number(durM[1] || 0) * 3600) +
-      (Number(durM[2] || 0) * 60) +
-      (Number(durM[3] || 0))
-    );
   }
 
   let bestAvcVideo: { url: string; score: number } | null = null;
   let bestAnyVideo: { url: string; score: number } | null = null;
   let bestAudio: { url: string; score: number } | null = null;
+  let durationSec = 0;
 
-  const adaptSets = Array.from(xml.matchAll(/<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/gi));
-  for (const aset of adaptSets) {
-    const asetAttrs = aset[1] || '';
-    const asetBody = aset[2] || '';
-    const isAudioSet = /contentType=["']audio["']|mimeType=["']audio\//i.test(asetAttrs);
-    const isVideoSet = /contentType=["']video["']|mimeType=["']video\//i.test(asetAttrs);
+  if (xml && xml.includes('<BaseURL>')) {
+    const durM = xml.match(/mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?([\d.]+)S"/i);
+    if (durM) {
+      durationSec = Math.round(
+        (Number(durM[1] || 0) * 3600) +
+        (Number(durM[2] || 0) * 60) +
+        (Number(durM[3] || 0))
+      );
+    }
 
-    const reps = Array.from(asetBody.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi));
-    for (const rep of reps) {
-      const repAttrs = rep[1] || '';
-      const repBody = rep[2] || '';
-      const baseMatch = repBody.match(/<BaseURL>([^<]+)<\/BaseURL>/i);
-      if (!baseMatch?.[1]) continue;
-      const baseUrl = decodeHtmlEntities(unescapeSocialUrl(baseMatch[1]));
+    const adaptSets = Array.from(xml.matchAll(/<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/gi));
+    for (const aset of adaptSets) {
+      const asetAttrs = aset[1] || '';
+      const asetBody = aset[2] || '';
+      const isAudioSet = /contentType=["']audio["']|mimeType=["']audio\//i.test(asetAttrs);
+      const isVideoSet = /contentType=["']video["']|mimeType=["']video\//i.test(asetAttrs);
+
+      const reps = Array.from(asetBody.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi));
+      for (const rep of reps) {
+        const repAttrs = rep[1] || '';
+        const repBody = rep[2] || '';
+        const baseMatch = repBody.match(/<BaseURL>([^<]+)<\/BaseURL>/i);
+        if (!baseMatch?.[1]) continue;
+        const baseUrl = decodeHtmlEntities(unescapeSocialUrl(baseMatch[1]));
+        if (!baseUrl.startsWith('http')) continue;
+
+        const bw = Number(repAttrs.match(/bandwidth=["'](\d+)["']/i)?.[1] || 0);
+        const height = Number(repAttrs.match(/height=["'](\d+)["']/i)?.[1] || 0);
+        const codecs = repAttrs.match(/codecs=["']([^"']+)["']/i)?.[1] || '';
+        const mime = repAttrs.match(/mimeType=["']([^"']+)["']/i)?.[1] || '';
+
+        const repIsAudio = isAudioSet || /audio\//i.test(mime) || /mp4a|opus/i.test(codecs);
+        const repIsVideo = isVideoSet || /video\//i.test(mime) || /avc1|av01|vp0?9|hev1|hvc1/i.test(codecs);
+
+        if (repIsAudio && !repIsVideo) {
+          const audioScore = (/mp4a/i.test(codecs) ? 10_000_000 : 0) + bw;
+          if (!bestAudio || audioScore > bestAudio.score) {
+            bestAudio = { url: baseUrl, score: audioScore };
+          }
+        } else if (repIsVideo) {
+          const score = height * 100_000 + bw;
+          if (/avc1/i.test(codecs)) {
+            if (!bestAvcVideo || score > bestAvcVideo.score) {
+              bestAvcVideo = { url: baseUrl, score };
+            }
+          }
+          if (!bestAnyVideo || score > bestAnyVideo.score) {
+            bestAnyVideo = { url: baseUrl, score };
+          }
+        }
+      }
+    }
+  }
+
+  // Fallback for newer Facebook Relay JSON "representations": [{"base_url": "...", "mime_type": "...", ...}]
+  if (!bestAvcVideo && !bestAnyVideo && html.includes('"base_url"')) {
+    const baseMatches = Array.from(html.matchAll(/"base_url"\s*:\s*"([^"]+)"/gi));
+    for (const bm of baseMatches) {
+      const baseUrl = decodeHtmlEntities(unescapeSocialUrl(bm[1] || ''));
       if (!baseUrl.startsWith('http')) continue;
+      const start = Math.max(0, (bm.index || 0) - 220);
+      const end = Math.min(html.length, (bm.index || 0) + bm[0].length + 220);
+      const ctx = html.slice(start, end);
+      const mime = ctx.match(/"mime_type"\s*:\s*"([^"]+)"/i)?.[1] || '';
+      const codecs = ctx.match(/"codecs"\s*:\s*"([^"]+)"/i)?.[1] || '';
+      const bw = Number(ctx.match(/"bandwidth"\s*:\s*(\d+)/i)?.[1] || 0);
+      const height = Number(ctx.match(/"height"\s*:\s*(\d+)/i)?.[1] || 0);
 
-      const bw = Number(repAttrs.match(/bandwidth=["'](\d+)["']/i)?.[1] || 0);
-      const height = Number(repAttrs.match(/height=["'](\d+)["']/i)?.[1] || 0);
-      const codecs = repAttrs.match(/codecs=["']([^"']+)["']/i)?.[1] || '';
-      const mime = repAttrs.match(/mimeType=["']([^"']+)["']/i)?.[1] || '';
-
-      const repIsAudio = isAudioSet || /audio\//i.test(mime) || /mp4a|opus/i.test(codecs);
-      const repIsVideo = isVideoSet || /video\//i.test(mime) || /avc1|av01|vp0?9|hev1|hvc1/i.test(codecs);
-
+      const repIsAudio = /audio\//i.test(mime) || /mp4a|opus/i.test(codecs);
+      const repIsVideo = /video\//i.test(mime) || /avc1|av01|vp0?9|hev1|hvc1/i.test(codecs);
       if (repIsAudio && !repIsVideo) {
         const audioScore = (/mp4a/i.test(codecs) ? 10_000_000 : 0) + bw;
         if (!bestAudio || audioScore > bestAudio.score) {
           bestAudio = { url: baseUrl, score: audioScore };
         }
-      } else if (repIsVideo) {
+      } else if (repIsVideo || (!mime && !codecs && /\.mp4/i.test(baseUrl))) {
         const score = height * 100_000 + bw;
         if (/avc1/i.test(codecs)) {
           if (!bestAvcVideo || score > bestAvcVideo.score) {
@@ -1230,11 +1302,15 @@ function parseFacebookDashManifest(html: string): {
     }
   }
 
+  const manifestUrlRaw = html.match(/"dash_manifest_url"\s*:\s*"([^"]+)"/i)?.[1];
+  const dashManifestUrl = manifestUrlRaw ? decodeHtmlEntities(unescapeSocialUrl(manifestUrlRaw)) : undefined;
+
   const pickedVideo = bestAvcVideo || bestAnyVideo;
   return {
     videoUrl: pickedVideo?.url,
     audioUrl: bestAudio?.url,
     durationSec: durationSec > 0 ? durationSec : undefined,
+    dashManifestUrl: dashManifestUrl?.startsWith('http') ? dashManifestUrl : undefined,
   };
 }
 
@@ -1242,6 +1318,7 @@ function extractFacebookMediaFromHtml(html: string): {
   hdUrl?: string;
   sdUrl?: string;
   audioUrl?: string;
+  dashManifestUrl?: string;
   title?: string;
   thumbnail?: string;
   durationSec?: number;
@@ -1292,10 +1369,10 @@ function extractFacebookMediaFromHtml(html: string): {
       const rawCand = pm[1];
       const cand = unescapeSocialUrl(rawCand);
       if (!cand.startsWith('http')) continue;
-      const start = Math.max(0, (pm.index || 0) - 180);
-      const end = Math.min(html.length, (pm.index || 0) + pm[0].length + 180);
+      const start = Math.max(0, (pm.index || 0) - 260);
+      const end = Math.min(html.length, (pm.index || 0) + pm[0].length + 260);
       const ctx = html.slice(start, end);
-      if (/"quality"\s*:\s*"HD"/i.test(ctx)) {
+      if (/"quality"\s*:\s*"HD"/i.test(ctx) || /"height"\s*:\s*(?:720|1080|1440|2160)/i.test(ctx)) {
         if (!hdUrl) hdUrl = cand;
       } else if (!sdUrl) {
         sdUrl = cand;
@@ -1348,10 +1425,31 @@ function extractFacebookMediaFromHtml(html: string): {
     hdUrl: hdUrl || undefined,
     sdUrl: sdUrl || undefined,
     audioUrl: audioUrl || undefined,
+    dashManifestUrl: dash.dashManifestUrl,
     title: cleanTitle && !/^facebook$/i.test(cleanTitle) ? cleanTitle.slice(0, 90) : undefined,
     thumbnail: cleanThumb.startsWith('http') ? cleanThumb : undefined,
     durationSec: durationSec > 0 ? durationSec : undefined,
   };
+}
+
+async function resolveFacebookDashUrl(extracted: ReturnType<typeof extractFacebookMediaFromHtml>): Promise<boolean> {
+  if ((extracted.hdUrl || extracted.sdUrl) || !extracted.dashManifestUrl) return false;
+  try {
+    const mpdRes = await fetch(extracted.dashManifestUrl, {
+      headers: { 'User-Agent': DESKTOP_CHROME_UA, Accept: 'application/dash+xml,application/xml,text/xml,*/*' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!mpdRes.ok) return false;
+    const mpdXml = await mpdRes.text();
+    const dash = parseFacebookDashManifest(mpdXml);
+    if (dash.videoUrl) {
+      extracted.sdUrl = dash.videoUrl;
+      if (dash.audioUrl) extracted.audioUrl = dash.audioUrl;
+      if (dash.durationSec && !extracted.durationSec) extracted.durationSec = dash.durationSec;
+      return true;
+    }
+  } catch {}
+  return false;
 }
 
 async function resolveFacebook(targetUrl: string): Promise<MediaInfoResult | null> {
@@ -1365,46 +1463,68 @@ async function resolveFacebook(targetUrl: string): Promise<MediaInfoResult | nul
     }
   };
 
+  const enqueueDiscoveredUrl = (discovered: string) => {
+    if (!discovered || !discovered.startsWith('http') || discovered.includes('/login')) return;
+    if (!discoveredUrls.includes(discovered)) discoveredUrls.push(discovered);
+    if (!discovered.includes('plugins/video.php')) {
+      const plug = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(discovered)}&show_text=0&width=560`;
+      pushCandidate(plug, DESKTOP_CHROME_UA);
+      pushCandidate(plug, FB_EXTERNAL_HIT_UA);
+    }
+    const idM = discovered.match(/(?:\/(?:videos?|reel|reels|stories)\/|story_fbid=|watch\/?\?v=)(\d{8,})/i);
+    if (idM?.[1]) {
+      const vid = idM[1];
+      const watchPlug = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(`https://www.facebook.com/watch/?v=${vid}`)}&show_text=0&width=560`;
+      pushCandidate(watchPlug, DESKTOP_CHROME_UA);
+      pushCandidate(`https://www.facebook.com/watch/?v=${vid}`, FB_EXTERNAL_HIT_UA);
+      pushCandidate(`https://www.facebook.com/watch/?v=${vid}`, DESKTOP_CHROME_UA);
+      pushCandidate(`https://www.facebook.com/reel/${vid}`, FB_EXTERNAL_HIT_UA);
+      pushCandidate(`https://mbasic.facebook.com/watch/?v=${vid}`, MOBILE_CHROME_UA);
+    }
+  };
+
+  const harvestHtmlHints = (html: string) => {
+    if (!html) return;
+    const ogUrl = html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)?.[1];
+    const canonicalTag = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1];
+    const metaRefresh = html.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)/i)?.[1];
+    for (const rawCanon of [ogUrl, canonicalTag, metaRefresh]) {
+      const cleanCanon = unescapeSocialUrl(decodeHtmlEntities(rawCanon));
+      if (cleanCanon.startsWith('http') && !cleanCanon.includes('/login')) {
+        enqueueDiscoveredUrl(cleanCanon);
+        if (resolvedCanonical === targetUrl || resolvedCanonical.includes('/share/') || resolvedCanonical.includes('/login')) {
+          resolvedCanonical = cleanCanon;
+        }
+      }
+    }
+    const bodyIdMatch = html.match(
+      /"(?:video_id|story_fbid|shareable_id)"\s*:\s*"(\d{8,})"|facebook\.com(?:\\)?\/(?:reel|videos)(?:\\)?\/(\d{8,})/i
+    );
+    const bodyVidId = bodyIdMatch?.[1] || bodyIdMatch?.[2];
+    if (bodyVidId) {
+      enqueueDiscoveredUrl(`https://www.facebook.com/watch/?v=${bodyVidId}`);
+      enqueueDiscoveredUrl(`https://www.facebook.com/reel/${bodyVidId}`);
+    }
+  };
+
   // Tier 1: Try target URL with Desktop Chrome UA
   try {
     const page1 = await fetchHtmlWithCookies(targetUrl, DESKTOP_CHROME_UA);
     if (page1) {
       if (page1.loginNextUrl) {
-        discoveredUrls.push(page1.loginNextUrl);
+        enqueueDiscoveredUrl(page1.loginNextUrl);
         resolvedCanonical = page1.loginNextUrl;
       } else if (page1.finalUrl) {
-        discoveredUrls.push(page1.finalUrl);
+        enqueueDiscoveredUrl(page1.finalUrl);
         resolvedCanonical = page1.finalUrl;
       }
 
       if (page1.html) {
         const direct = extractFacebookMediaFromHtml(page1.html);
-        if (direct.hdUrl || direct.sdUrl) {
+        if (direct.hdUrl || direct.sdUrl || (await resolveFacebookDashUrl(direct))) {
           return await buildFacebookResult(targetUrl, direct);
         }
-
-        const ogUrl = page1.html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)?.[1];
-        const canonicalTag = page1.html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1];
-        const metaRefresh = page1.html.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"'\s>]+)/i)?.[1];
-        for (const rawCanon of [ogUrl, canonicalTag, metaRefresh]) {
-          const cleanCanon = unescapeSocialUrl(decodeHtmlEntities(rawCanon));
-          if (cleanCanon.startsWith('http') && !cleanCanon.includes('/login')) {
-            discoveredUrls.push(cleanCanon);
-            if (resolvedCanonical === targetUrl || resolvedCanonical.includes('/share/') || resolvedCanonical.includes('/login')) {
-              resolvedCanonical = cleanCanon;
-            }
-          }
-        }
-
-        // Extract embedded reel/video IDs or URLs from share interstitial HTML JSON
-        const bodyIdMatch = page1.html.match(
-          /"(?:video_id|story_fbid|shareable_id)"\s*:\s*"(\d{8,})"|facebook\.com(?:\\)?\/(?:reel|videos)(?:\\)?\/(\d{8,})/i
-        );
-        const bodyVidId = bodyIdMatch?.[1] || bodyIdMatch?.[2];
-        if (bodyVidId) {
-          discoveredUrls.push(`https://www.facebook.com/watch/?v=${bodyVidId}`);
-          discoveredUrls.push(`https://www.facebook.com/reel/${bodyVidId}`);
-        }
+        harvestHtmlHints(page1.html);
       }
     }
   } catch {}
@@ -1414,29 +1534,11 @@ async function resolveFacebook(targetUrl: string): Promise<MediaInfoResult | nul
     discoveredUrls.find((u) => /\/(?:reel|videos|watch)/i.test(u) && !u.includes('/login')) ||
     (resolvedCanonical.includes('/login') ? targetUrl : resolvedCanonical);
 
-  if (!bestNonLoginUrl.includes('plugins/video.php')) {
-    const plugUrl = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(bestNonLoginUrl)}&show_text=0&width=560`;
-    pushCandidate(plugUrl, DESKTOP_CHROME_UA);
-    pushCandidate(plugUrl, FB_EXTERNAL_HIT_UA);
-  }
-
+  enqueueDiscoveredUrl(bestNonLoginUrl);
   pushCandidate(bestNonLoginUrl, FB_EXTERNAL_HIT_UA);
   if (bestNonLoginUrl !== targetUrl) {
     pushCandidate(targetUrl, FB_EXTERNAL_HIT_UA);
     pushCandidate(bestNonLoginUrl, DESKTOP_CHROME_UA);
-  }
-
-  const idMatch = discoveredUrls
-    .join(' ')
-    .match(/(?:\/(?:videos?|reel|reels|stories)\/|story_fbid=|watch\/?\?v=)(\d{8,})/i);
-  if (idMatch?.[1]) {
-    const vid = idMatch[1];
-    const watchPlug = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(`https://www.facebook.com/watch/?v=${vid}`)}&show_text=0&width=560`;
-    pushCandidate(watchPlug, DESKTOP_CHROME_UA);
-    pushCandidate(`https://www.facebook.com/watch/?v=${vid}`, FB_EXTERNAL_HIT_UA);
-    pushCandidate(`https://www.facebook.com/watch/?v=${vid}`, DESKTOP_CHROME_UA);
-    pushCandidate(`https://www.facebook.com/reel/${vid}`, FB_EXTERNAL_HIT_UA);
-    pushCandidate(`https://mbasic.facebook.com/watch/?v=${vid}`, MOBILE_CHROME_UA);
   }
 
   try {
@@ -1448,17 +1550,23 @@ async function resolveFacebook(targetUrl: string): Promise<MediaInfoResult | nul
   } catch {}
 
   const seen = new Set<string>();
-  for (const cand of candidates) {
+  for (let i = 0; i < candidates.length && i < 24; i++) {
+    const cand = candidates[i];
     const key = `${cand.ua}::${cand.url}`;
     if (seen.has(key)) continue;
     seen.add(key);
     try {
       const res = await fetchHtmlWithCookies(cand.url, cand.ua, 'https://www.facebook.com/');
-      if (!res?.html) continue;
+      if (!res) continue;
+      if (res.loginNextUrl) enqueueDiscoveredUrl(res.loginNextUrl);
+      if (res.finalUrl) enqueueDiscoveredUrl(res.finalUrl);
+      if (!res.html) continue;
+
       const extracted = extractFacebookMediaFromHtml(res.html);
-      if (extracted.hdUrl || extracted.sdUrl) {
+      if (extracted.hdUrl || extracted.sdUrl || (await resolveFacebookDashUrl(extracted))) {
         return await buildFacebookResult(targetUrl, extracted);
       }
+      harvestHtmlHints(res.html);
     } catch {}
   }
 
@@ -1730,8 +1838,18 @@ async function resolveMediaInfo(rawUrl: string): Promise<MediaInfoResult> {
         const hopped = await fetchHtmlWithCookies(targetUrl, FB_EXTERNAL_HIT_UA);
         if (hopped?.loginNextUrl) {
           ytdlpUrl = hopped.loginNextUrl;
-        } else if (hopped?.finalUrl && !hopped.finalUrl.includes('/login')) {
+        } else if (hopped?.finalUrl && !hopped.finalUrl.includes('/login') && !hopped.finalUrl.includes('/share/')) {
           ytdlpUrl = hopped.finalUrl;
+        } else if (hopped?.html) {
+          const ogUrl = hopped.html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)?.[1];
+          const canon = hopped.html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)?.[1];
+          const cleanCanon = unescapeSocialUrl(decodeHtmlEntities(ogUrl || canon));
+          if (cleanCanon.startsWith('http') && !cleanCanon.includes('/login') && !cleanCanon.includes('/share/')) {
+            ytdlpUrl = cleanCanon;
+          } else {
+            const vidM = hopped.html.match(/"(?:video_id|story_fbid|shareable_id)"\s*:\s*"(\d{8,})"/i);
+            if (vidM?.[1]) ytdlpUrl = `https://www.facebook.com/watch/?v=${vidM[1]}`;
+          }
         }
       } catch {}
     }
@@ -2265,8 +2383,12 @@ async function startServer() {
         opus: 'audio/ogg',
       };
 
+      const rawCustomName = String(req.body?.customName || req.body?.filename || '')
+        .replace(/\.(mp4|m4a|mp3|opus|webm|mkv|avi|mov)$/i, '')
+        .trim();
+
       const jobId = `dl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const filename = sanitizeFilename(info.title, ext);
+      const filename = sanitizeFilename(rawCustomName || info.title, ext);
 
       const job: DownloadJob = {
         id: jobId,

@@ -20,6 +20,7 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 
@@ -75,7 +76,10 @@ import java.util.regex.Pattern;
     permissions = {
         @Permission(
             alias = "storage",
-            strings = { Manifest.permission.READ_EXTERNAL_STORAGE }
+            strings = {
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }
         )
     }
 )
@@ -100,6 +104,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<String, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
+    private final List<String> sessionWaTreeUris = new ArrayList<>();
 
     @Override
     public void load() {
@@ -195,7 +200,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 } else {
                     call.resolve(info);
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject(e.getMessage() != null ? e.getMessage() : "EXTRACTION_FAILED");
             }
         });
@@ -1028,15 +1033,81 @@ public class TanzeelatiMediaPlugin extends Plugin {
         int durationSec = 0;
     }
 
+    private static String extractJsonStringAfterKeys(String text, String... keys) {
+        if (text == null || text.isEmpty()) return "";
+        for (String key : keys) {
+            String token = "\"" + key + "\"";
+            int fromIdx = 0;
+            while (fromIdx < text.length()) {
+                int idx = text.indexOf(token, fromIdx);
+                if (idx < 0) break;
+                int pos = idx + token.length();
+                while (pos < text.length() && Character.isWhitespace(text.charAt(pos))) pos++;
+                if (pos < text.length() && text.charAt(pos) == ':') {
+                    pos++;
+                    while (pos < text.length() && Character.isWhitespace(text.charAt(pos))) pos++;
+                    if (pos < text.length() && text.charAt(pos) == '"') {
+                        pos++;
+                        StringBuilder out = new StringBuilder();
+                        boolean escaped = false;
+                        while (pos < text.length()) {
+                            char c = text.charAt(pos++);
+                            if (escaped) {
+                                if (c == 'n') out.append('\n');
+                                else if (c == 'r') out.append('\r');
+                                else if (c == 't') out.append('\t');
+                                else if (c == 'u' && pos + 4 <= text.length()) {
+                                    String hex = text.substring(pos, pos + 4);
+                                    try {
+                                        out.append((char) Integer.parseInt(hex, 16));
+                                        pos += 4;
+                                    } catch (Exception ex) {
+                                        out.append("\\u");
+                                    }
+                                } else {
+                                    out.append(c);
+                                }
+                                escaped = false;
+                            } else if (c == '\\') {
+                                escaped = true;
+                            } else if (c == '"') {
+                                String val = out.toString();
+                                if (!val.isEmpty()) return val;
+                                break;
+                            } else {
+                                out.append(c);
+                            }
+                        }
+                    }
+                }
+                fromIdx = idx + token.length();
+            }
+        }
+        return "";
+    }
+
     private DashParsed parseFacebookDashManifest(String html) {
         DashParsed result = new DashParsed();
-        String xml = "";
-        Matcher dm = Pattern.compile("\"dash_manifest(?:_xml_string)?\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"", Pattern.CASE_INSENSITIVE).matcher(html);
-        if (dm.find()) {
-            xml = unescapeHtmlAndJson(dm.group(1)).replace("\\n", "\n");
-        } else if (html.contains("<MPD") && html.contains("<BaseURL>")) {
+        String xml = extractJsonStringAfterKeys(html, "dash_manifest", "dash_manifest_xml_string", "manifest_xml");
+        if (!xml.isEmpty()) {
+            xml = unescapeHtmlAndJson(xml).replace("\\n", "\n");
+        } else if ((html.contains("<MPD") || html.contains("\\u003CMPD")) && (html.contains("<BaseURL>") || html.contains("BaseURL"))) {
             xml = unescapeHtmlAndJson(html);
         }
+
+        if (xml.isEmpty() || !xml.contains("<BaseURL>")) {
+            String dashUrlRaw = firstMatch(html, "\"dash_manifest_url\"\\s*:\\s*\"([^\"]+)\"");
+            if (dashUrlRaw != null && !dashUrlRaw.isEmpty()) {
+                String dashUrl = unescapeHtmlAndJson(dashUrlRaw);
+                if (dashUrl.startsWith("http")) {
+                    PageFetchResult mpdRes = fetchHtmlWithCookies(dashUrl, DESKTOP_CHROME_UA, "https://www.facebook.com/");
+                    if (mpdRes != null && mpdRes.html != null && mpdRes.html.contains("<BaseURL>")) {
+                        xml = unescapeHtmlAndJson(mpdRes.html);
+                    }
+                }
+            }
+        }
+
         if (xml.isEmpty() || !xml.contains("<BaseURL>")) return result;
 
         Matcher durM = Pattern.compile("mediaPresentationDuration=\"PT(?:(\\d+)H)?(?:(\\d+)M)?([\\d.]+)S\"", Pattern.CASE_INSENSITIVE).matcher(xml);
@@ -1135,8 +1206,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
             while (pm.find()) {
                 String cand = unescapeHtmlAndJson(pm.group(1));
                 if (!cand.startsWith("http")) continue;
-                int s = Math.max(0, pm.start() - 180);
-                int e = Math.min(html.length(), pm.end() + 180);
+                int s = Math.max(0, pm.start() - 260);
+                int e = Math.min(html.length(), pm.end() + 260);
                 String ctx = html.substring(s, e);
                 if (Pattern.compile("\"quality\"\\s*:\\s*\"HD\"", Pattern.CASE_INSENSITIVE).matcher(ctx).find()) {
                     if (hdUrl.isEmpty()) hdUrl = cand;
@@ -1161,6 +1232,41 @@ public class TanzeelatiMediaPlugin extends Plugin {
         if (hdUrl.isEmpty() && sdUrl.isEmpty() && !dash.videoUrl.isEmpty()) {
             sdUrl = dash.videoUrl;
             audioUrl = dash.audioUrl;
+        }
+
+        // JSON DASH representations fallback when neither progressive nor MPD XML matched
+        if (hdUrl.isEmpty() && sdUrl.isEmpty() && html.contains("\"base_url\"")) {
+            Matcher rm = Pattern.compile("\"base_url\"\\s*:\\s*\"([^\"]+)\"", Pattern.CASE_INSENSITIVE).matcher(html);
+            String bestJVid = "";
+            long bestJVScore = -1;
+            String bestJAud = "";
+            long bestJAScore = -1;
+            while (rm.find()) {
+                String base = unescapeHtmlAndJson(rm.group(1));
+                if (!base.startsWith("http")) continue;
+                int s = Math.max(0, rm.start() - 280);
+                int e = Math.min(html.length(), rm.end() + 280);
+                String ctx = html.substring(s, e).toLowerCase(Locale.US);
+                long bw = parseLongSafe(firstMatch(ctx, "\"bandwidth\"\\s*:\\s*(\\d+)"));
+                long h = parseLongSafe(firstMatch(ctx, "\"height\"\\s*:\\s*(\\d+)"));
+                if (ctx.contains("audio/")) {
+                    long score = (ctx.contains("mp4a") ? 10_000_000L : 0L) + bw;
+                    if (score > bestJAScore) {
+                        bestJAScore = score;
+                        bestJAud = base;
+                    }
+                } else if (ctx.contains("video/") || h > 0) {
+                    long score = h * 100_000L + (ctx.contains("avc1") ? 1_000_000_000L : 0L) + bw;
+                    if (score > bestJVScore) {
+                        bestJVScore = score;
+                        bestJVid = base;
+                    }
+                }
+            }
+            if (!bestJVid.isEmpty()) {
+                sdUrl = bestJVid;
+                audioUrl = bestJAud;
+            }
         }
 
         if (hdUrl.isEmpty() && sdUrl.isEmpty()) return null;
@@ -1245,10 +1351,39 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return out;
     }
 
+    private void enqueueFacebookDiscoveredUrl(
+        String rawUrl,
+        List<String[]> queue,
+        Set<String> discoveredIds
+    ) {
+        if (rawUrl == null || rawUrl.isEmpty() || rawUrl.contains("/login")) return;
+        try {
+            if (!rawUrl.contains("plugins/video.php") &&
+                Pattern.compile("/(?:reel|videos|watch)", Pattern.CASE_INSENSITIVE).matcher(rawUrl).find()) {
+                String plug = "https://www.facebook.com/plugins/video.php?href=" + URLEncoder.encode(rawUrl, "UTF-8") + "&show_text=0&width=560";
+                queue.add(new String[] { plug, DESKTOP_CHROME_UA });
+                queue.add(new String[] { plug, FB_EXTERNAL_HIT_UA });
+            }
+            Matcher idM = Pattern.compile("(?:\\/(?:videos?|reel|reels|stories)\\/|story_fbid=|watch\\/?\\?v=)(\\d{8,})", Pattern.CASE_INSENSITIVE).matcher(rawUrl);
+            if (idM.find()) {
+                String vidId = idM.group(1);
+                if (discoveredIds.add(vidId)) {
+                    String watchPlug = "https://www.facebook.com/plugins/video.php?href=" + URLEncoder.encode("https://www.facebook.com/watch/?v=" + vidId, "UTF-8") + "&show_text=0&width=560";
+                    queue.add(new String[] { watchPlug, DESKTOP_CHROME_UA });
+                    queue.add(new String[] { "https://www.facebook.com/watch/?v=" + vidId, FB_EXTERNAL_HIT_UA });
+                    queue.add(new String[] { "https://www.facebook.com/watch/?v=" + vidId, DESKTOP_CHROME_UA });
+                    queue.add(new String[] { "https://www.facebook.com/reel/" + vidId, FB_EXTERNAL_HIT_UA });
+                    queue.add(new String[] { "https://mbasic.facebook.com/watch/?v=" + vidId, MOBILE_CHROME_UA });
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
     private JSObject resolveFacebook(String targetUrl) {
         try {
             List<String[]> candidates = new ArrayList<>();
             List<String> discoveredUrls = new ArrayList<>();
+            Set<String> discoveredIds = new HashSet<>();
             discoveredUrls.add(targetUrl);
             String canonical = targetUrl;
 
@@ -1303,28 +1438,14 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 bestNonLogin = canonical.contains("/login") ? targetUrl : canonical;
             }
 
-            if (!bestNonLogin.contains("plugins/video.php")) {
-                String plugUrl = "https://www.facebook.com/plugins/video.php?href=" + URLEncoder.encode(bestNonLogin, "UTF-8") + "&show_text=0&width=560";
-                candidates.add(new String[] { plugUrl, DESKTOP_CHROME_UA });
-                candidates.add(new String[] { plugUrl, FB_EXTERNAL_HIT_UA });
+            for (String u : new ArrayList<>(discoveredUrls)) {
+                enqueueFacebookDiscoveredUrl(u, candidates, discoveredIds);
             }
 
             candidates.add(new String[] { bestNonLogin, FB_EXTERNAL_HIT_UA });
             if (!bestNonLogin.equals(targetUrl)) {
                 candidates.add(new String[] { targetUrl, FB_EXTERNAL_HIT_UA });
                 candidates.add(new String[] { bestNonLogin, DESKTOP_CHROME_UA });
-            }
-
-            String idHaystack = String.join(" ", discoveredUrls);
-            Matcher idM = Pattern.compile("(?:\\/(?:videos?|reel|reels|stories)\\/|story_fbid=|watch\\/?\\?v=)(\\d{8,})", Pattern.CASE_INSENSITIVE).matcher(idHaystack);
-            if (idM.find()) {
-                String vidId = idM.group(1);
-                String watchPlug = "https://www.facebook.com/plugins/video.php?href=" + URLEncoder.encode("https://www.facebook.com/watch/?v=" + vidId, "UTF-8") + "&show_text=0&width=560";
-                candidates.add(new String[] { watchPlug, DESKTOP_CHROME_UA });
-                candidates.add(new String[] { "https://www.facebook.com/watch/?v=" + vidId, FB_EXTERNAL_HIT_UA });
-                candidates.add(new String[] { "https://www.facebook.com/watch/?v=" + vidId, DESKTOP_CHROME_UA });
-                candidates.add(new String[] { "https://www.facebook.com/reel/" + vidId, FB_EXTERNAL_HIT_UA });
-                candidates.add(new String[] { "https://mbasic.facebook.com/watch/?v=" + vidId, MOBILE_CHROME_UA });
             }
 
             try {
@@ -1335,17 +1456,34 @@ public class TanzeelatiMediaPlugin extends Plugin {
             } catch (Exception ignored) {}
 
             Set<String> visited = new HashSet<>();
-            for (String[] cand : candidates) {
+            for (int idx = 0; idx < candidates.size() && idx < 20; idx++) {
+                String[] cand = candidates.get(idx);
                 String key = cand[1] + "::" + cand[0];
                 if (visited.contains(key)) continue;
                 visited.add(key);
                 PageFetchResult res = fetchHtmlWithCookies(cand[0], cand[1], "https://www.facebook.com/");
-                if (res != null && res.html != null && !res.html.isEmpty()) {
-                    JSObject found = extractFacebookMedia(res.html, targetUrl);
-                    if (found != null) return found;
+                if (res != null) {
+                    if (res.loginNextUrl != null && !res.loginNextUrl.isEmpty()) {
+                        enqueueFacebookDiscoveredUrl(res.loginNextUrl, candidates, discoveredIds);
+                    }
+                    if (res.finalUrl != null && !res.finalUrl.isEmpty()) {
+                        enqueueFacebookDiscoveredUrl(res.finalUrl, candidates, discoveredIds);
+                    }
+                    if (res.html != null && !res.html.isEmpty()) {
+                        JSObject found = extractFacebookMedia(res.html, targetUrl);
+                        if (found != null) return found;
+
+                        String bodyVid2 = firstMatch(res.html,
+                            "\"(?:video_id|story_fbid|shareable_id)\"\\s*:\\s*\"(\\d{8,})\"",
+                            "facebook\\.com(?:\\\\)?/(?:reel|videos)(?:\\\\)?/(\\d{8,})"
+                        );
+                        if (bodyVid2 != null && !bodyVid2.isEmpty()) {
+                            enqueueFacebookDiscoveredUrl("https://www.facebook.com/watch/?v=" + bodyVid2, candidates, discoveredIds);
+                        }
+                    }
                 }
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
         return null;
     }
 
@@ -1602,18 +1740,23 @@ public class TanzeelatiMediaPlugin extends Plugin {
             String activeUa = (userAgent != null && !userAgent.trim().isEmpty()) ? userAgent : DESKTOP_CHROME_UA;
             conn = openConnectionFollowingRedirects(urlStr, activeUa, 15000, "GET", true);
             int code = conn.getResponseCode();
-            if (code == 403 || code == 400) {
+            String ct = conn.getContentType() != null ? conn.getContentType().toLowerCase(Locale.US) : "";
+            if (code == 403 || code == 400 || ct.contains("text/html")) {
                 String[] retryUas = new String[] { FB_EXTERNAL_HIT_UA, MOBILE_CHROME_UA, DESKTOP_CHROME_UA };
                 boolean[] retryRefs = new boolean[] { false, false, false };
                 for (int r = 0; r < retryUas.length; r++) {
                     conn.disconnect();
                     conn = openConnectionFollowingRedirects(urlStr, retryUas[r], 15000, "GET", retryRefs[r]);
                     code = conn.getResponseCode();
-                    if (code >= 200 && code < 300) break;
+                    ct = conn.getContentType() != null ? conn.getContentType().toLowerCase(Locale.US) : "";
+                    if (code >= 200 && code < 300 && !ct.contains("text/html")) break;
                 }
             }
             if (code < 200 || code >= 300) {
                 throw new Exception("HTTP_" + code);
+            }
+            if (ct.contains("text/html")) {
+                throw new Exception("INVALID_MEDIA_HTML");
             }
 
             long total = conn.getContentLengthLong();
@@ -1700,24 +1843,34 @@ public class TanzeelatiMediaPlugin extends Plugin {
             ByteBuffer buffer = ByteBuffer.allocate(512 * 1024);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
+            long lastVPts = 0L;
             while (true) {
                 int sampleSize = vExtractor.readSampleData(buffer, 0);
                 if (sampleSize < 0) break;
+                long pts = Math.max(0L, vExtractor.getSampleTime());
+                if (pts < lastVPts) pts = lastVPts;
+                lastVPts = pts;
                 info.offset = 0;
                 info.size = sampleSize;
-                info.presentationTimeUs = vExtractor.getSampleTime();
-                info.flags = vExtractor.getSampleFlags();
+                info.presentationTimeUs = pts;
+                info.flags = (vExtractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
                 muxer.writeSampleData(outVTrack, buffer, info);
                 vExtractor.advance();
             }
 
+            long lastAPts = 0L;
             while (true) {
                 int sampleSize = aExtractor.readSampleData(buffer, 0);
                 if (sampleSize < 0) break;
+                long pts = Math.max(0L, aExtractor.getSampleTime());
+                if (pts < lastAPts) pts = lastAPts;
+                lastAPts = pts;
                 info.offset = 0;
                 info.size = sampleSize;
-                info.presentationTimeUs = aExtractor.getSampleTime();
-                info.flags = aExtractor.getSampleFlags();
+                info.presentationTimeUs = pts;
+                info.flags = (aExtractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
                 muxer.writeSampleData(outATrack, buffer, info);
                 aExtractor.advance();
             }
@@ -1755,13 +1908,18 @@ public class TanzeelatiMediaPlugin extends Plugin {
             muxer.start();
             ByteBuffer buffer = ByteBuffer.allocate(256 * 1024);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            long lastAPts = 0L;
             while (true) {
                 int sampleSize = extractor.readSampleData(buffer, 0);
                 if (sampleSize < 0) break;
+                long pts = Math.max(0L, extractor.getSampleTime());
+                if (pts < lastAPts) pts = lastAPts;
+                lastAPts = pts;
                 info.offset = 0;
                 info.size = sampleSize;
-                info.presentationTimeUs = extractor.getSampleTime();
-                info.flags = extractor.getSampleFlags();
+                info.presentationTimeUs = pts;
+                info.flags = (extractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
                 muxer.writeSampleData(outATrack, buffer, info);
                 extractor.advance();
             }
@@ -1774,21 +1932,33 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
     }
 
-    private String saveToDownloads(File sourceFile, String filename, String mimeType) throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    private String insertMediaStoreFile(
+        File sourceFile,
+        Uri collectionUri,
+        String relPath,
+        String filename,
+        String mimeType
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+        try {
             ContentResolver resolver = getContext().getContentResolver();
             ContentValues values = new ContentValues();
-            values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
-            values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Tanzeelati");
-            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+            if (mimeType != null && !mimeType.isEmpty()) {
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+            }
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
 
-            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) throw new Exception("MEDIASTORE_INSERT_FAILED");
+            Uri uri = resolver.insert(collectionUri, values);
+            if (uri == null) return null;
 
             try (InputStream in = new FileInputStream(sourceFile);
                  OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null) throw new Exception("OUTPUT_STREAM_NULL");
+                if (out == null) {
+                    try { resolver.delete(uri, null, null); } catch (Exception ignored) {}
+                    return null;
+                }
                 byte[] buf = new byte[16384];
                 int len;
                 while ((len = in.read(buf)) > 0) {
@@ -1797,14 +1967,63 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 out.flush();
             }
 
-            values.clear();
-            values.put(MediaStore.Downloads.IS_PENDING, 0);
-            resolver.update(uri, values, null, null);
-            return "Download/Tanzeelati/" + filename;
+            try {
+                values.clear();
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(uri, values, null, null);
+            } catch (Exception ignored) {}
+            return relPath + "/" + filename;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String appendSuffixBeforeExt(String filename, String suffix) {
+        int dot = filename.lastIndexOf('.');
+        if (dot > 0) {
+            return filename.substring(0, dot) + suffix + filename.substring(dot);
+        }
+        return filename + suffix;
+    }
+
+    private String saveToDownloads(File sourceFile, String filename, String mimeType) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            String dlRel = Environment.DIRECTORY_DOWNLOADS + "/Tanzeelati";
+            String uniqueSuffix = "_" + (System.currentTimeMillis() % 100000L);
+            String uniqueName = appendSuffixBeforeExt(filename, uniqueSuffix);
+
+            String saved = insertMediaStoreFile(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, filename, mimeType);
+            if (saved != null) return saved;
+
+            saved = insertMediaStoreFile(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, uniqueName, mimeType);
+            if (saved != null) return saved;
+
+            // Fall back to Pictures/Movies MediaStore collections when strict OEM Downloads provider rejects image/video MIMEs
+            if (mimeType != null && mimeType.startsWith("image/")) {
+                String picRel = Environment.DIRECTORY_PICTURES + "/Tanzeelati";
+                saved = insertMediaStoreFile(sourceFile, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picRel, filename, mimeType);
+                if (saved != null) return saved;
+                saved = insertMediaStoreFile(sourceFile, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picRel, uniqueName, "image/jpeg");
+                if (saved != null) return saved;
+            } else if (mimeType != null && mimeType.startsWith("video/")) {
+                String vidRel = Environment.DIRECTORY_MOVIES + "/Tanzeelati";
+                saved = insertMediaStoreFile(sourceFile, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, vidRel, filename, mimeType);
+                if (saved != null) return saved;
+                saved = insertMediaStoreFile(sourceFile, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, vidRel, uniqueName, "video/mp4");
+                if (saved != null) return saved;
+            }
+
+            saved = insertMediaStoreFile(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, uniqueName, "application/octet-stream");
+            if (saved != null) return saved;
+
+            throw new Exception("MEDIASTORE_INSERT_FAILED");
         } else {
             File dlDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Tanzeelati");
             if (!dlDir.exists()) dlDir.mkdirs();
             File dest = new File(dlDir, filename);
+            if (dest.exists()) {
+                dest = new File(dlDir, appendSuffixBeforeExt(filename, "_" + (System.currentTimeMillis() % 100000L)));
+            }
             copyFile(sourceFile, dest);
             MediaScannerConnection.scanFile(getContext(), new String[] { dest.getAbsolutePath() }, new String[] { mimeType }, null);
             return dest.getAbsolutePath();
@@ -2078,7 +2297,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
         "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
         "WhatsApp/Media/.Statuses",
         "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses",
-        "WhatsApp Business/Media/.Statuses"
+        "WhatsApp Business/Media/.Statuses",
+        "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/Statuses",
+        "Android/media/com.gbwhatsapp/GBWhatsApp/Media/.Statuses",
+        "GBWhatsApp/Media/.Statuses"
     };
 
     private List<String> getSavedWaTreeUris() {
@@ -2099,13 +2321,21 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 }
             }
         } catch (Exception ignored) {}
+        synchronized (sessionWaTreeUris) {
+            for (String su : sessionWaTreeUris) {
+                if (!out.contains(su)) out.add(su);
+            }
+        }
         return out;
     }
 
     private void addSavedWaTreeUri(Uri treeUri) {
+        String s = treeUri.toString();
+        synchronized (sessionWaTreeUris) {
+            if (!sessionWaTreeUris.contains(s)) sessionWaTreeUris.add(0, s);
+        }
         try {
             List<String> existing = getSavedWaTreeUris();
-            String s = treeUri.toString();
             if (!existing.contains(s)) existing.add(0, s);
             JSONArray arr = new JSONArray();
             for (String u : existing) arr.put(u);
@@ -2158,6 +2388,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
     @PluginMethod
     public void clearWhatsAppAccess(PluginCall call) {
+        synchronized (sessionWaTreeUris) {
+            sessionWaTreeUris.clear();
+        }
         try {
             getContext().getSharedPreferences(WA_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -2200,19 +2433,39 @@ public class TanzeelatiMediaPlugin extends Plugin {
             Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
         );
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            String docPath = "business".equals(appType)
-                ? "primary:Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses"
-                : "primary:Android/media/com.whatsapp/WhatsApp/Media/.Statuses";
+            String[] candidates = "business".equals(appType)
+                ? new String[] {
+                    "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses",
+                    "Android/media/com.whatsapp.w4b/WhatsApp Business/Media",
+                    "Android/media/com.whatsapp.w4b/WhatsApp Business",
+                    "Android/media/com.whatsapp.w4b",
+                    "WhatsApp Business/Media/.Statuses",
+                    "WhatsApp Business/Media",
+                    "Android/media"
+                }
+                : new String[] {
+                    "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
+                    "Android/media/com.whatsapp/WhatsApp/Media",
+                    "Android/media/com.whatsapp/WhatsApp",
+                    "Android/media/com.whatsapp",
+                    "WhatsApp/Media/.Statuses",
+                    "WhatsApp/Media",
+                    "Android/media"
+                };
+            String chosenRel = candidates[0];
             try {
                 File ext = Environment.getExternalStorageDirectory();
-                if (!"business".equals(appType) && ext != null) {
-                    File androidMedia = new File(ext, "Android/media/com.whatsapp/WhatsApp/Media/.Statuses");
-                    File oldWa = new File(ext, "WhatsApp/Media/.Statuses");
-                    if (!androidMedia.exists() && oldWa.exists()) {
-                        docPath = "primary:WhatsApp/Media/.Statuses";
+                if (ext != null) {
+                    for (String rel : candidates) {
+                        File probe = new File(ext, rel);
+                        if (probe.exists() && probe.isDirectory()) {
+                            chosenRel = rel;
+                            break;
+                        }
                     }
                 }
             } catch (Exception ignored) {}
+            String docPath = "primary:" + chosenRel;
             Uri initialUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docPath);
             intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri);
         }
@@ -2236,11 +2489,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 treeUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION
             );
-            addSavedWaTreeUri(treeUri);
-        } catch (Exception e) {
-            call.reject("PERSIST_URI_FAILED");
-            return;
+        } catch (Exception ignored) {
+            // Keep session read permission even if OEM rejects persistable flag
         }
+        addSavedWaTreeUri(treeUri);
         executor.execute(() -> resolveWhatsAppListInternal(call, true));
     }
 
@@ -2285,7 +2537,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
                 String sourceApp = treeStr.toLowerCase(Locale.US).contains("w4b") || treeStr.toLowerCase(Locale.US).contains("business")
                     ? "WhatsApp Business" : "WhatsApp";
-                scanSafFolder(treeUri, rootDocId, 0, sourceApp, thumbDir, byId);
+                scanSafFolder(treeUri, rootDocId, 0, sourceApp, byId);
             }
 
             for (File dir : legacyDirs) {
@@ -2308,13 +2560,30 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     item.sizeBytes = f.length();
                     item.modifiedMs = f.lastModified();
                     item.sourceApp = sourceApp;
-                    item.thumbPath = ensureThumbnailFile(item.uri, id, isVid, thumbDir);
                     byId.putIfAbsent(fname + "_" + item.sizeBytes, item);
                 }
             }
 
             List<WaStatusItem> sorted = new ArrayList<>(byId.values());
             Collections.sort(sorted, (a, b) -> Long.compare(b.modifiedMs, a.modifiedMs));
+
+            // Generate thumbnails in parallel so large .Statuses folders load quickly
+            int thumbLimit = Math.min(sorted.size(), 90);
+            ExecutorService thumbPool = Executors.newFixedThreadPool(4);
+            try {
+                List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
+                for (int i = 0; i < thumbLimit; i++) {
+                    final WaStatusItem item = sorted.get(i);
+                    futures.add(thumbPool.submit(() -> {
+                        item.thumbPath = ensureThumbnailFile(item.uri, item.id, item.isVideo, thumbDir);
+                    }));
+                }
+                for (java.util.concurrent.Future<?> f : futures) {
+                    try { f.get(); } catch (Exception ignored) {}
+                }
+            } finally {
+                thumbPool.shutdownNow();
+            }
 
             JSArray arr = new JSArray();
             for (WaStatusItem it : sorted) {
@@ -2342,15 +2611,27 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
     }
 
+    private static boolean shouldDescendWaFolder(String lowerDirName) {
+        return lowerDirName.equals(".statuses")
+            || lowerDirName.equals("statuses")
+            || lowerDirName.equals("media")
+            || lowerDirName.equals("whatsapp")
+            || lowerDirName.equals("whatsapp business")
+            || lowerDirName.equals("gbwhatsapp")
+            || lowerDirName.equals("com.whatsapp")
+            || lowerDirName.equals("com.whatsapp.w4b")
+            || lowerDirName.equals("com.gbwhatsapp")
+            || lowerDirName.equals("android");
+    }
+
     private void scanSafFolder(
         Uri treeUri,
         String parentDocId,
         int depth,
         String sourceApp,
-        File thumbDir,
         Map<String, WaStatusItem> byId
     ) {
-        if (depth > 2) return;
+        if (depth > 6) return;
         ContentResolver resolver = getContext().getContentResolver();
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
         String[] projection = new String[] {
@@ -2372,8 +2653,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     String lowDir = name.toLowerCase(Locale.US);
-                    if (lowDir.contains("status") || lowDir.equals("media") || lowDir.contains("whatsapp")) {
-                        scanSafFolder(treeUri, docId, depth + 1, sourceApp, thumbDir, byId);
+                    if (shouldDescendWaFolder(lowDir)) {
+                        String childSourceApp = (lowDir.contains("w4b") || lowDir.contains("business"))
+                            ? "WhatsApp Business" : sourceApp;
+                        scanSafFolder(treeUri, docId, depth + 1, childSourceApp, byId);
                     }
                     continue;
                 }
@@ -2391,7 +2674,6 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 item.sizeBytes = size;
                 item.modifiedMs = mod;
                 item.sourceApp = sourceApp;
-                item.thumbPath = ensureThumbnailFile(item.uri, id, isVid, thumbDir);
                 byId.putIfAbsent(name + "_" + size, item);
             }
         } catch (Exception ignored) {}
@@ -2407,17 +2689,28 @@ public class TanzeelatiMediaPlugin extends Plugin {
         try {
             if (isVideo) {
                 MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                ParcelFileDescriptor pfd = null;
                 try {
-                    mmr.setDataSource(getContext(), uri);
+                    try {
+                        pfd = getContext().getContentResolver().openFileDescriptor(uri, "r");
+                        if (pfd != null) {
+                            mmr.setDataSource(pfd.getFileDescriptor());
+                        } else {
+                            mmr.setDataSource(getContext(), uri);
+                        }
+                    } catch (Exception pfdEx) {
+                        mmr.setDataSource(getContext(), uri);
+                    }
                     bmp = mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
                     if (bmp == null) bmp = mmr.getFrameAtTime();
                 } finally {
                     try { mmr.release(); } catch (Exception ignored) {}
+                    try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
                 }
             } else {
                 BitmapFactory.Options bounds = new BitmapFactory.Options();
                 bounds.inJustDecodeBounds = true;
-                try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+                try (InputStream in = openStatusInputStream(uriStr)) {
                     if (in != null) BitmapFactory.decodeStream(in, null, bounds);
                 }
                 int sample = 1;
@@ -2425,7 +2718,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 while (maxDim / sample > 420) sample *= 2;
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inSampleSize = sample;
-                try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+                try (InputStream in = openStatusInputStream(uriStr)) {
                     if (in != null) bmp = BitmapFactory.decodeStream(in, null, opts);
                 }
             }
@@ -2451,6 +2744,21 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return null;
     }
 
+    private InputStream openStatusInputStream(String uriStr) throws Exception {
+        Uri uri = Uri.parse(uriStr);
+        try {
+            InputStream in = getContext().getContentResolver().openInputStream(uri);
+            if (in != null) return in;
+        } catch (Exception ignored) {}
+        if (uriStr.startsWith("file://") && uri.getPath() != null) {
+            File f = new File(uri.getPath());
+            if (f.exists() && f.isFile()) {
+                return new FileInputStream(f);
+            }
+        }
+        throw new Exception("OPEN_STREAM_FAILED");
+    }
+
     @PluginMethod
     public void prepareWhatsAppPreview(PluginCall call) {
         String uriStr = call.getString("uri", "");
@@ -2471,9 +2779,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 if (!pvDir.exists()) pvDir.mkdirs();
                 File dest = new File(pvDir, sha1Short(uriStr) + "_" + name);
                 if (!dest.exists() || dest.length() == 0) {
-                    try (InputStream in = getContext().getContentResolver().openInputStream(Uri.parse(uriStr));
+                    try (InputStream in = openStatusInputStream(uriStr);
                          OutputStream out = new FileOutputStream(dest)) {
-                        if (in == null) throw new Exception("OPEN_STREAM_FAILED");
                         byte[] buf = new byte[16384];
                         int n;
                         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
@@ -2502,13 +2809,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
         executor.execute(() -> {
             File tmp = new File(getContext().getCacheDir(), "wa_save_" + System.currentTimeMillis() + "_" + safeName);
             try {
-                try (InputStream in = getContext().getContentResolver().openInputStream(Uri.parse(uriStr));
+                try (InputStream in = openStatusInputStream(uriStr);
                      OutputStream out = new FileOutputStream(tmp)) {
-                    if (in == null) throw new Exception("OPEN_STREAM_FAILED");
                     byte[] buf = new byte[16384];
                     int n;
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                     out.flush();
+                }
+                if (!tmp.exists() || tmp.length() == 0) {
+                    throw new Exception("EMPTY_STATUS_FILE");
                 }
                 String savedPath = saveToDownloads(tmp, safeName, mimeType);
                 long size = tmp.length();

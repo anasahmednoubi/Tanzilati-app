@@ -17367,6 +17367,15 @@ async function linkEmailPassword(auth, request) {
 async function signInWithPassword(auth, request) {
 	return _performSignInRequest(auth, "POST", "/v1/accounts:signInWithPassword", _addTidIfNecessary(auth, request));
 }
+async function sendOobCode(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:sendOobCode", _addTidIfNecessary(auth, request));
+}
+async function sendEmailVerification$1(auth, request) {
+	return sendOobCode(auth, request);
+}
+async function sendPasswordResetEmail$1(auth, request) {
+	return sendOobCode(auth, request);
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18514,6 +18523,9 @@ TwitterAuthProvider.PROVIDER_ID = "twitter.com";
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function signUp(auth, request) {
+	return _performSignInRequest(auth, "POST", "/v1/accounts:signUp", _addTidIfNecessary(auth, request));
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18712,21 +18724,22 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 	return userCredential;
 }
 /**
-* @license
-* Copyright 2020 Google LLC
+* Asynchronously signs in with the given credentials.
 *
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
+* @remarks
+* An {@link AuthProvider} can be used to generate the credential.
 *
-*   http://www.apache.org/licenses/LICENSE-2.0
+* This method is not supported by {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
 *
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
+* @param auth - The {@link Auth} instance.
+* @param credential - The auth credential.
+*
+* @public
 */
+async function signInWithCredential(auth, credential) {
+	return _signInWithCredential(_castAuth(auth), credential);
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18791,6 +18804,169 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+function _setActionCodeSettingsOnRequest(auth, request, actionCodeSettings) {
+	_assert(actionCodeSettings.url?.length > 0, auth, "invalid-continue-uri");
+	_assert(typeof actionCodeSettings.dynamicLinkDomain === "undefined" || actionCodeSettings.dynamicLinkDomain.length > 0, auth, "invalid-dynamic-link-domain");
+	_assert(typeof actionCodeSettings.linkDomain === "undefined" || actionCodeSettings.linkDomain.length > 0, auth, "invalid-hosting-link-domain");
+	request.continueUrl = actionCodeSettings.url;
+	request.dynamicLinkDomain = actionCodeSettings.dynamicLinkDomain;
+	request.linkDomain = actionCodeSettings.linkDomain;
+	request.canHandleCodeInApp = actionCodeSettings.handleCodeInApp;
+	if (actionCodeSettings.iOS) {
+		_assert(actionCodeSettings.iOS.bundleId.length > 0, auth, "missing-ios-bundle-id");
+		request.iOSBundleId = actionCodeSettings.iOS.bundleId;
+	}
+	if (actionCodeSettings.android) {
+		_assert(actionCodeSettings.android.packageName.length > 0, auth, "missing-android-pkg-name");
+		request.androidInstallApp = actionCodeSettings.android.installApp;
+		request.androidMinimumVersionCode = actionCodeSettings.android.minimumVersion;
+		request.androidPackageName = actionCodeSettings.android.packageName;
+	}
+}
+/**
+* @license
+* Copyright 2020 Google LLC
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+*   http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+/**
+* Updates the password policy cached in the {@link Auth} instance if a policy is already
+* cached for the project or tenant.
+*
+* @remarks
+* We only fetch the password policy if the password did not meet policy requirements and
+* there is an existing policy cached. A developer must call validatePassword at least
+* once for the cache to be automatically updated.
+*
+* @param auth - The {@link Auth} instance.
+*
+* @private
+*/
+async function recachePasswordPolicy(auth) {
+	const authInternal = _castAuth(auth);
+	if (authInternal._getPasswordPolicyInternal()) await authInternal._updatePasswordPolicy();
+}
+/**
+* Sends a password reset email to the given email address. This method does not throw an error when
+* there's no user account with the given email address and
+* {@link https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection | Email Enumeration Protection}
+* is enabled.
+*
+* @remarks
+* To complete the password reset, call {@link confirmPasswordReset} with the code supplied in
+* the email sent to the user, along with the new password specified by the user.
+*
+* @example
+* ```javascript
+* const actionCodeSettings = {
+*   url: 'https://www.example.com/?email=user@example.com',
+*   iOS: {
+*      bundleId: 'com.example.ios'
+*   },
+*   android: {
+*     packageName: 'com.example.android',
+*     installApp: true,
+*     minimumVersion: '12'
+*   },
+*   handleCodeInApp: true
+* };
+* await sendPasswordResetEmail(auth, 'user@example.com', actionCodeSettings);
+* // Obtain code from user.
+* await confirmPasswordReset('user@example.com', code);
+* ```
+*
+* @param auth - The {@link Auth} instance.
+* @param email - The user's email address.
+* @param actionCodeSettings - The {@link ActionCodeSettings}.
+*
+* @public
+*/
+async function sendPasswordResetEmail(auth, email, actionCodeSettings) {
+	const authInternal = _castAuth(auth);
+	const request = {
+		requestType: "PASSWORD_RESET",
+		email,
+		clientType: "CLIENT_TYPE_WEB"
+	};
+	if (actionCodeSettings) _setActionCodeSettingsOnRequest(authInternal, request, actionCodeSettings);
+	await handleRecaptchaFlow(authInternal, request, "getOobCode", sendPasswordResetEmail$1, "EMAIL_PASSWORD_PROVIDER");
+}
+/**
+* Creates a new user account associated with the specified email address and password.
+*
+* @remarks
+* On successful creation of the user account, this user will also be signed in to your application.
+*
+* User account creation can fail if the account already exists or the password is invalid.
+*
+* This method is not supported on {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* Note: The email address acts as a unique identifier for the user and enables an email-based
+* password reset. This function will create a new user account and set the initial user password.
+*
+* @param auth - The {@link Auth} instance.
+* @param email - The user's email address.
+* @param password - The user's chosen password.
+*
+* @public
+*/
+async function createUserWithEmailAndPassword(auth, email, password) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	const authInternal = _castAuth(auth);
+	const response = await handleRecaptchaFlow(authInternal, {
+		returnSecureToken: true,
+		email,
+		password,
+		clientType: "CLIENT_TYPE_WEB"
+	}, "signUpPassword", signUp, "EMAIL_PASSWORD_PROVIDER").catch((error) => {
+		if (error.code === `auth/password-does-not-meet-requirements`) recachePasswordPolicy(auth);
+		throw error;
+	});
+	const userCredential = await UserCredentialImpl._fromIdTokenResponse(authInternal, "signIn", response);
+	await authInternal._updateCurrentUser(userCredential.user);
+	return userCredential;
+}
+/**
+* Asynchronously signs in using an email and password.
+*
+* @remarks
+* Fails with an error if the email address and password do not match. When
+* {@link https://cloud.google.com/identity-platform/docs/admin/email-enumeration-protection | Email Enumeration Protection}
+* is enabled, this method fails with "auth/invalid-credential" in case of an invalid
+* email/password.
+*
+* This method is not supported on {@link Auth} instances created with a
+* {@link @firebase/app#FirebaseServerApp}.
+*
+* Note: The user's password is NOT the password used to access the user's email account. The
+* email address serves as a unique identifier for the user, and the password is used to access
+* the user's account in your Firebase project. See also: {@link createUserWithEmailAndPassword}.
+*
+*
+* @param auth - The {@link Auth} instance.
+* @param email - The users email address.
+* @param password - The users password.
+*
+* @public
+*/
+function signInWithEmailAndPassword(auth, email, password) {
+	if (_isFirebaseServerApp(auth.app)) return Promise.reject(_serverAppCurrentUserOperationNotSupportedError(auth));
+	return signInWithCredential(getModularInstance(auth), EmailAuthProvider.credential(email, password)).catch(async (error) => {
+		if (error.code === `auth/password-does-not-meet-requirements`) recachePasswordPolicy(auth);
+		throw error;
+	});
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18840,21 +19016,45 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * limitations under the License.
 */
 /**
-* @license
-* Copyright 2020 Google LLC
+* Sends a verification email to a user.
 *
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
+* @remarks
+* The verification process is completed by calling {@link applyActionCode}.
 *
-*   http://www.apache.org/licenses/LICENSE-2.0
+* @example
+* ```javascript
+* const actionCodeSettings = {
+*   url: 'https://www.example.com/?email=user@example.com',
+*   iOS: {
+*      bundleId: 'com.example.ios'
+*   },
+*   android: {
+*     packageName: 'com.example.android',
+*     installApp: true,
+*     minimumVersion: '12'
+*   },
+*   handleCodeInApp: true
+* };
+* await sendEmailVerification(user, actionCodeSettings);
+* // Obtain code from the user.
+* await applyActionCode(auth, code);
+* ```
 *
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
+* @param user - The user.
+* @param actionCodeSettings - The {@link ActionCodeSettings}.
+*
+* @public
 */
+async function sendEmailVerification(user, actionCodeSettings) {
+	const userInternal = getModularInstance(user);
+	const request = {
+		requestType: "VERIFY_EMAIL",
+		idToken: await user.getIdToken()
+	};
+	if (actionCodeSettings) _setActionCodeSettingsOnRequest(userInternal.auth, request, actionCodeSettings);
+	const { email } = await sendEmailVerification$1(userInternal.auth, request);
+	if (email !== user.email) await user.reload();
+}
 /**
 * @license
 * Copyright 2020 Google LLC
@@ -18871,6 +19071,53 @@ async function _signInWithCredential(auth, credential, bypassAuthState = false) 
 * See the License for the specific language governing permissions and
 * limitations under the License.
 */
+async function updateProfile$1(auth, request) {
+	return _performApiRequest(auth, "POST", "/v1/accounts:update", request);
+}
+/**
+* @license
+* Copyright 2020 Google LLC
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+*   http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+/**
+* Updates a user's profile data.
+*
+* @param user - The user.
+* @param profile - The profile's `displayName` and `photoURL` to update.
+*
+* @public
+*/
+async function updateProfile(user, profile) {
+	const { displayName, photoURL: photoUrl } = profile;
+	if (displayName === void 0 && photoUrl === void 0) return;
+	const userInternal = getModularInstance(user);
+	const profileRequest = {
+		idToken: await userInternal.getIdToken(),
+		displayName,
+		photoUrl,
+		returnSecureToken: true
+	};
+	const response = await _logoutIfInvalidated(userInternal, updateProfile$1(userInternal.auth, profileRequest));
+	userInternal.displayName = response.displayName || null;
+	userInternal.photoURL = response.photoUrl || null;
+	const passwordProvider = userInternal.providerData.find(({ providerId }) => providerId === "password");
+	if (passwordProvider) {
+		passwordProvider.displayName = userInternal.displayName;
+		passwordProvider.photoURL = userInternal.photoURL;
+	}
+	await userInternal._updateTokensIfNecessary(response);
+}
 /**
 * @license
 * Copyright 2019 Google LLC
@@ -49105,6 +49352,27 @@ function sanitizeDownloadId(rawId) {
 async function signInWithGoogle() {
 	return signInWithPopup(auth, googleProvider);
 }
+async function signInWithEmail(email, password) {
+	return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+async function signUpWithEmail(email, password, displayName) {
+	const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+	const cleanName = (displayName || "").trim().slice(0, 120);
+	if (cleanName) await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+	await sendEmailVerification(cred.user).catch(() => {});
+	return cred;
+}
+async function resetPasswordWithEmail(email) {
+	return sendPasswordResetEmail(auth, email.trim());
+}
+async function resendVerificationEmail(user) {
+	return sendEmailVerification(user);
+}
+async function reloadAuthUser() {
+	if (!auth.currentUser) return null;
+	await auth.currentUser.reload();
+	return auth.currentUser;
+}
 async function signOutGoogle() {
 	return signOut(auth);
 }
@@ -50028,7 +50296,10 @@ var UI_TEXT = {
 			link: "ربط",
 			notif: "الإشعارات"
 		},
-		appColor: "لون التطبيق",
+		appColor: "لون البرنامج",
+		dockPositionTitle: "مكان التبويبات",
+		dockBottomLabel: "أسفل الشاشة",
+		dockTopLabel: "أعلى الشاشة",
 		fontStyle: "شكل الخط",
 		fontSize: "حجم الخط",
 		defaultLabel: "الافتراضي",
@@ -50040,28 +50311,57 @@ var UI_TEXT = {
 		langEnglish: "English (الإنجليزية)",
 		defaultType: "النوع الافتراضي",
 		saveLocation: "مكان الحفظ",
-		linked: "مرتبط بجوجل",
+		linked: "مرتبط",
+		linkedGoogle: "مرتبط بجوجل",
 		synced: "تمت المزامنة سحابياً",
 		syncing: "جاري المزامنة…",
 		syncedWithGoogle: "متزامن مع حسابك في جوجل",
-		syncHintSignIn: "سجّل بجوجل لمزامنة تنزيلاتك عبر جميع أجهزتك",
+		syncHintSignIn: "أنشئ حساباً أو سجّل المزامنة مع جوجل",
 		syncNow: "مزامنة الآن",
 		syncToastTitle: "المزامنة السحابية",
 		syncToastBody: "تمت مزامنة سجل التنزيلات مع حسابك بنجاح",
 		syncErrorBody: "تعذر إكمال المزامنة السحابية. تحقق من الاتصال وحاول مجدداً.",
 		signOut: "تسجيل الخروج",
 		signOutToast: "تم تسجيل الخروج بنجاح",
-		linkNoteSignedIn: "يُحفظ سجل تنزيلاتك تلقائياً على حسابك في جوجل ويظهر فورياً على أي جهاز تسجل منه الدخول بنفس الحساب.",
-		googleSignInTitle: "مزامنة التنزيلات عبر حساب جوجل",
-		googleSignInDesc: "سجّل الدخول بحساب جوجل لحفظ سجل تنزيلاتك السابقة والجديدة سحابياً ومزامنتها تلقائياً بين هاتفك وأجهزتك الأخرى.",
-		signingInGoogle: "جاري تسجيل الدخول…",
-		continueWithGoogle: "المتابعة بحساب جوجل",
+		linkNoteSignedIn: "يُحفظ سجل تنزيلاتك تلقائياً على حسابك ويظهر فورياً على أي جهاز تسجل منه الدخول بنفس الحساب.",
+		googleSignInTitle: "ربط الحساب والمزامنة",
+		googleSignInDesc: "سجّل الدخول أو أنشئ حساباً جديداً أو زامن مباشرة عبر جوجل لحفظ تنزيلاتك سحابياً.",
+		signingInGoogle: "جاري المزامنة مع جوجل…",
+		continueWithGoogle: "المزامنة مع جوجل",
+		syncWithGoogleBtn: "المزامنة مع جوجل",
+		authTabSignIn: "تسجيل الدخول",
+		authTabSignUp: "حساب جديد",
+		authNamePlaceholder: "الاسم (اختياري)",
+		authEmailPlaceholder: "البريد الإلكتروني",
+		authPasswordPlaceholder: "كلمة المرور",
+		authCreateAccountBtn: "إنشاء الحساب",
+		authSignInBtn: "تسجيل الدخول",
+		authSubmitting: "جاري المعالجة…",
+		authForgotPasswordBtn: "نسيت كلمة المرور؟",
+		authOrDivider: "أو",
+		authErrInvalidEmail: "اكتب بريدًا إلكترونيًا صحيحًا.",
+		authErrShortPassword: "كلمة المرور 6 أحرف على الأقل.",
+		authErrWrongCredentials: "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+		authErrEmailInUse: "هذا البريد مسجل بالفعل، جرّب تسجيل الدخول.",
+		authErrProviderDisabled: "فعّل خيار البريد وكلمة المرور من لوحة تحكم Firebase أو استخدم المزامنة مع جوجل.",
+		authErrTooManyRequests: "محاولات كثيرة متتالية، حاول بعد قليل.",
+		authResetSent: "تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.",
+		authResetFailed: "تعذر إرسال رابط استعادة كلمة المرور.",
+		authSignedUpToast: "تم إنشاء الحساب بنجاح",
+		authSignedInToast: "تم تسجيل الدخول بنجاح",
+		authVerifyTitle: "فعّل بريدك لتشغيل المزامنة السحابية",
+		authVerifyDesc: "أرسلنا رابط التفعيل إلى بريدك. افتحه ثم اضغط تحديث، أو اضغط المزامنة مع جوجل لتفعيل المزامنة فوراً.",
+		authVerifyRefreshBtn: "تم التفعيل · تحديث",
+		authVerifyResendBtn: "إعادة إرسال الرابط",
+		authVerifyResentInfo: "تم إرسال رابط التفعيل إلى بريدك الإلكتروني.",
+		authVerifiedNowToast: "تم تفعيل البريد وبدأت المزامنة السحابية",
+		authNotVerifiedYet: "لم يتم تفعيل البريد بعد. تحقق من بريدك الوارد أو مجلد الرسائل غير المرغوب فيها.",
 		googleAuthBlocked: "تعذر فتح نافذة تسجيل الدخول بجوجل. يرجى السماح بالنوافذ المنبثقة والمحاولة مرة أخرى.",
 		googleAuthCancelled: "تم إلغاء تسجيل الدخول بحساب جوجل.",
 		googleAuthFailed: "تعذر تسجيل الدخول بحساب جوجل حالياً. حاول مرة أخرى.",
-		accountToastTitle: "حساب جوجل",
-		googleUser: "مستخدم جوجل",
-		googleLinked: "تم تسجيل الدخول ومزامنة سجل التنزيلات",
+		accountToastTitle: "الحساب",
+		googleUser: "مستخدم",
+		googleLinked: "تم الربط والمزامنة بنجاح",
 		hello: "أهلاً،",
 		accountLabel: "الحساب",
 		deviceAndAccountSaved: (n) => `${n} ملف — سجلّك محفوظ ومُتزامن مع حسابك في جوجل.`,
@@ -50288,7 +50588,10 @@ var UI_TEXT = {
 			link: "Account",
 			notif: "Notifications"
 		},
-		appColor: "Accent Color",
+		appColor: "App Color",
+		dockPositionTitle: "Tab Bar Position",
+		dockBottomLabel: "Bottom of Screen",
+		dockTopLabel: "Top of Screen",
 		fontStyle: "Font Family",
 		fontSize: "Font Size",
 		defaultLabel: "Default",
@@ -50300,28 +50603,57 @@ var UI_TEXT = {
 		langEnglish: "English",
 		defaultType: "Default Format",
 		saveLocation: "Save Location",
-		linked: "Linked with Google",
+		linked: "Linked",
+		linkedGoogle: "Linked with Google",
 		synced: "Cloud Synced",
 		syncing: "Syncing…",
-		syncedWithGoogle: "Synced with your Google Account",
-		syncHintSignIn: "Sign in with Google to sync downloads across devices",
+		syncedWithGoogle: "Synced with your account",
+		syncHintSignIn: "Sign in, create an account, or sync with Google",
 		syncNow: "Sync Now",
 		syncToastTitle: "Cloud Sync",
-		syncToastBody: "Download history synced with your Google Account",
+		syncToastBody: "Download history synced with your account",
 		syncErrorBody: "Could not sync right now. Check your connection and try again.",
 		signOut: "Sign Out",
 		signOutToast: "Signed out",
-		linkNoteSignedIn: "Your download history is automatically saved to your Google Account and syncs across any device you sign in on.",
-		googleSignInTitle: "Sync Downloads with Google",
-		googleSignInDesc: "Sign in with your Google Account to back up previous and future downloads in the cloud and access your history on any device.",
-		signingInGoogle: "Signing in…",
-		continueWithGoogle: "Continue with Google",
+		linkNoteSignedIn: "Your download history is saved to your account and syncs across any device you sign in on.",
+		googleSignInTitle: "Account & Cloud Sync",
+		googleSignInDesc: "Sign in or create an account, or sync with Google to back up your downloads.",
+		signingInGoogle: "Syncing with Google…",
+		continueWithGoogle: "Sync with Google",
+		syncWithGoogleBtn: "Sync with Google",
+		authTabSignIn: "Sign In",
+		authTabSignUp: "Create Account",
+		authNamePlaceholder: "Name (optional)",
+		authEmailPlaceholder: "Email address",
+		authPasswordPlaceholder: "Password",
+		authCreateAccountBtn: "Create Account",
+		authSignInBtn: "Sign In",
+		authSubmitting: "Please wait…",
+		authForgotPasswordBtn: "Forgot password?",
+		authOrDivider: "or",
+		authErrInvalidEmail: "Please enter a valid email address.",
+		authErrShortPassword: "Password must be at least 6 characters.",
+		authErrWrongCredentials: "Incorrect email or password.",
+		authErrEmailInUse: "This email is already registered. Try signing in.",
+		authErrProviderDisabled: "Enable Email/Password sign-in in Firebase Console or use Sync with Google.",
+		authErrTooManyRequests: "Too many attempts. Please try again shortly.",
+		authResetSent: "Password reset link sent to your email.",
+		authResetFailed: "Could not send password reset email.",
+		authSignedUpToast: "Account created successfully",
+		authSignedInToast: "Signed in successfully",
+		authVerifyTitle: "Verify email to enable cloud sync",
+		authVerifyDesc: "We sent a verification link to your email. Open it then tap refresh, or tap Sync with Google right away.",
+		authVerifyRefreshBtn: "Verified · Refresh",
+		authVerifyResendBtn: "Resend link",
+		authVerifyResentInfo: "Verification link sent to your email.",
+		authVerifiedNowToast: "Email verified and cloud sync activated",
+		authNotVerifiedYet: "Email is not verified yet. Check your inbox or spam folder.",
 		googleAuthBlocked: "Google sign-in popup was blocked. Please allow popups and try again.",
 		googleAuthCancelled: "Google sign-in was cancelled.",
 		googleAuthFailed: "Could not sign in with Google right now. Please try again.",
-		accountToastTitle: "Google Account",
-		googleUser: "Google User",
-		googleLinked: "Signed in & download history synced",
+		accountToastTitle: "Account",
+		googleUser: "User",
+		googleLinked: "Account linked & history synced",
 		hello: "Hello,",
 		accountLabel: "Account",
 		deviceAndAccountSaved: (n) => `${n} ${n === 1 ? "file" : "files"} — Saved & synced with Google.`,
@@ -50712,8 +51044,8 @@ var renderFileName = (rawName) => {
 		})]
 	});
 };
-var APP_VERSION = "1.2.9";
-var APP_BUILD = 12;
+var APP_VERSION = "1.5.0";
+var APP_BUILD = 15;
 var GITHUB_REPO = "anasahmednoubi/Tanzilati-app";
 var compareSemver = (a, b) => {
 	const pa = a.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -50731,7 +51063,7 @@ var TanzeelatiMedia = registerPlugin("TanzeelatiMedia");
 function unwrapFacebookShimUrl(rawUrl) {
 	try {
 		const u = new URL(rawUrl);
-		if ((u.hostname === "l.facebook.com" || u.hostname === "lm.facebook.com") && u.searchParams.get("u")) return u.searchParams.get("u");
+		if ((u.hostname === "l.facebook.com" || u.hostname === "lm.facebook.com" || u.hostname === "l.threads.net" || u.hostname === "l.threads.com") && u.searchParams.get("u")) return u.searchParams.get("u");
 	} catch {}
 	return rawUrl;
 }
@@ -51070,14 +51402,10 @@ var resolvePreviewSrc = (raw) => {
 };
 var stripMediaExt = (name) => name.replace(/\.(mp4|m4a|mp3|opus|webm|mkv|avi|mov)$/i, "").trim();
 var sanitizeBaseFilename = (rawTitle, fallback = "tanzeelati-media") => stripMediaExt(rawTitle).replace(/[<>:"/\\|?*\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || fallback;
-var getPredictedExt = (isAudio, formatKey, directUrl) => {
+var getPredictedExt = (isAudio, formatKey, _directUrl) => {
 	if (!isAudio) return "mp4";
 	if (formatKey === "m4a") return "m4a";
 	if (formatKey === "opus") return "opus";
-	if (Capacitor.isNativePlatform() && directUrl) {
-		const lower = directUrl.toLowerCase();
-		if (/mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(lower)) return "m4a";
-	}
 	return "mp3";
 };
 var buildPredictedFilename = (rawTitle, isAudio, formatKey, directUrl) => {
@@ -51095,10 +51423,6 @@ function App() {
 	langRef.current = lang;
 	const t = UI_TEXT[lang];
 	const OPTIONS = OPTIONS_I18N[lang];
-	const HINTS = {
-		video: t.hintVideo,
-		audio: t.hintAudio
-	};
 	(0, import_react.useEffect)(() => {
 		const root = document.documentElement;
 		root.lang = lang;
@@ -51147,7 +51471,22 @@ function App() {
 	const [theme, setThemeState] = (0, import_react.useState)(() => {
 		return localStorage.getItem("tanzeelati-theme") || "auto";
 	});
-	const [accKey, setAccKey] = (0, import_react.useState)("green");
+	const [accKey, setAccKey] = (0, import_react.useState)(() => {
+		try {
+			const saved = localStorage.getItem("tanzeelati-acc");
+			return saved && ACC_LABELS[saved] ? saved : "green";
+		} catch {
+			return "green";
+		}
+	});
+	const [dockPos, setDockPos] = (0, import_react.useState)(() => {
+		try {
+			return localStorage.getItem("tanzeelati-dock") === "top" ? "top" : "bottom";
+		} catch {
+			return "bottom";
+		}
+	});
+	const [themeDd, setThemeDd] = (0, import_react.useState)(null);
 	const [spinThm, setSpinThm] = (0, import_react.useState)(false);
 	const [fontFamily, setFontFamily] = (0, import_react.useState)(() => {
 		try {
@@ -51230,6 +51569,14 @@ function App() {
 	const [devNotifMsg, setDevNotifMsg] = (0, import_react.useState)("");
 	const [tourStep, setTourStep] = (0, import_react.useState)(-1);
 	const [firebaseUser, setFirebaseUser] = (0, import_react.useState)(null);
+	const [authMode, setAuthMode] = (0, import_react.useState)("in");
+	const [authName, setAuthName] = (0, import_react.useState)("");
+	const [authEmail, setAuthEmail] = (0, import_react.useState)("");
+	const [authPassword, setAuthPassword] = (0, import_react.useState)("");
+	const [authInfo, setAuthInfo] = (0, import_react.useState)("");
+	const [isSubmittingEmailAuth, setIsSubmittingEmailAuth] = (0, import_react.useState)(false);
+	const [isCheckingVerify, setIsCheckingVerify] = (0, import_react.useState)(false);
+	const [verifyTick, setVerifyTick] = (0, import_react.useState)(0);
 	const [isSigningInGoogle, setIsSigningInGoogle] = (0, import_react.useState)(false);
 	const [isSyncingCloud, setIsSyncingCloud] = (0, import_react.useState)(false);
 	const [lastSyncedAt, setLastSyncedAt] = (0, import_react.useState)(null);
@@ -51253,13 +51600,14 @@ function App() {
 	});
 	const recordNewHistoryEntry = (entry) => {
 		const activeUser = firebaseUserRef.current;
+		const canCloudSync = Boolean(activeUser && activeUser.emailVerified);
 		const normalized = {
 			...entry,
 			createdAtMs: entry.createdAtMs || Date.now(),
-			synced: Boolean(activeUser)
+			synced: canCloudSync
 		};
 		setHistory((prev) => [normalized, ...prev]);
-		if (activeUser && activeUser.emailVerified !== false) {
+		if (canCloudSync && activeUser) {
 			setIsSyncingCloud(true);
 			uploadDownloadItems(activeUser.uid, [toCloudDownload(normalized)], cloudIdsRef.current).then(() => {
 				setLastSyncedAt(Date.now());
@@ -51272,73 +51620,77 @@ function App() {
 		}
 	};
 	(0, import_react.useEffect)(() => {
-		let unsubDownloads = null;
 		const unsubAuth = subscribeAuthState((user) => {
-			if (unsubDownloads) {
-				unsubDownloads();
-				unsubDownloads = null;
-			}
 			setFirebaseUser(user);
 			hasMergedLocalOnLoginRef.current = false;
 			if (!user) {
 				cloudIdsRef.current = /* @__PURE__ */ new Set();
 				setLastSyncedAt(null);
 				setIsSyncingCloud(false);
-				return;
-			}
-			setAuthError("");
-			setIsSyncingCloud(true);
-			syncUserProfile(user).catch(() => {});
-			unsubDownloads = subscribeUserDownloads(user.uid, (cloudRecords) => {
-				const cloudIds = new Set(cloudRecords.map((r) => r.id));
-				cloudIdsRef.current = cloudIds;
-				const existingLocal = historyRef.current;
-				if (!hasMergedLocalOnLoginRef.current) {
-					hasMergedLocalOnLoginRef.current = true;
-					const localToUpload = existingLocal.filter((item) => !cloudIds.has(sanitizeDownloadId(item.id))).map((item) => toCloudDownload(item));
-					if (localToUpload.length > 0) uploadDownloadItems(user.uid, localToUpload, cloudIds).then(() => {
-						setLastSyncedAt(Date.now());
-					}).catch(() => {}).finally(() => {
-						setIsSyncingCloud(false);
-					});
-					else {
-						setLastSyncedAt(Date.now());
-						setIsSyncingCloud(false);
-					}
-				} else {
+			} else setAuthError("");
+		});
+		return () => unsubAuth();
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if (!firebaseUser || !firebaseUser.emailVerified) {
+			cloudIdsRef.current = /* @__PURE__ */ new Set();
+			setIsSyncingCloud(false);
+			return;
+		}
+		setIsSyncingCloud(true);
+		syncUserProfile(firebaseUser).catch(() => {});
+		const unsubDownloads = subscribeUserDownloads(firebaseUser.uid, (cloudRecords) => {
+			const cloudIds = new Set(cloudRecords.map((r) => r.id));
+			cloudIdsRef.current = cloudIds;
+			const existingLocal = historyRef.current;
+			if (!hasMergedLocalOnLoginRef.current) {
+				hasMergedLocalOnLoginRef.current = true;
+				const localToUpload = existingLocal.filter((item) => !cloudIds.has(sanitizeDownloadId(item.id))).map((item) => toCloudDownload(item));
+				if (localToUpload.length > 0) uploadDownloadItems(firebaseUser.uid, localToUpload, cloudIds).then(() => {
+					setLastSyncedAt(Date.now());
+				}).catch(() => {}).finally(() => {
+					setIsSyncingCloud(false);
+				});
+				else {
 					setLastSyncedAt(Date.now());
 					setIsSyncingCloud(false);
 				}
-				const freshIds = new Set(existingLocal.filter((h) => h.fresh).map((h) => sanitizeDownloadId(h.id)));
-				const localThumbById = /* @__PURE__ */ new Map();
-				for (const h of existingLocal) if (h.thumb) localThumbById.set(sanitizeDownloadId(h.id), h.thumb);
-				const cloudMapped = cloudRecords.map((r) => ({
-					id: r.id,
-					n: r.name,
-					enName: r.enName,
-					a: r.isAudio,
-					fresh: freshIds.has(r.id),
-					sourceUrl: r.sourceUrl,
-					platform: r.platform,
-					sizeText: r.sizeText,
-					thumb: localThumbById.get(r.id),
-					createdAtMs: r.createdAtMs,
-					synced: true
-				}));
-				const merged = [...existingLocal.filter((item) => !cloudIds.has(sanitizeDownloadId(item.id))).map((item) => ({
-					...item,
-					createdAtMs: item.createdAtMs || Date.now()
-				})), ...cloudMapped].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-				setHistory(merged);
-			}, () => {
+			} else {
+				setLastSyncedAt(Date.now());
 				setIsSyncingCloud(false);
-			});
+			}
+			const freshIds = new Set(existingLocal.filter((h) => h.fresh).map((h) => sanitizeDownloadId(h.id)));
+			const localThumbById = /* @__PURE__ */ new Map();
+			for (const h of existingLocal) if (h.thumb) localThumbById.set(sanitizeDownloadId(h.id), h.thumb);
+			const cloudMapped = cloudRecords.map((r) => ({
+				id: r.id,
+				n: r.name,
+				enName: r.enName,
+				a: r.isAudio,
+				fresh: freshIds.has(r.id),
+				sourceUrl: r.sourceUrl,
+				platform: r.platform,
+				sizeText: r.sizeText,
+				thumb: localThumbById.get(r.id),
+				createdAtMs: r.createdAtMs,
+				synced: true
+			}));
+			const merged = [...existingLocal.filter((item) => !cloudIds.has(sanitizeDownloadId(item.id))).map((item) => ({
+				...item,
+				createdAtMs: item.createdAtMs || Date.now()
+			})), ...cloudMapped].sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+			setHistory(merged);
+		}, () => {
+			setIsSyncingCloud(false);
 		});
 		return () => {
-			if (unsubDownloads) unsubDownloads();
-			unsubAuth();
+			unsubDownloads();
 		};
-	}, []);
+	}, [
+		firebaseUser?.uid,
+		firebaseUser?.emailVerified,
+		verifyTick
+	]);
 	const [caughtVideo, setCaughtVideo] = (0, import_react.useState)(null);
 	const [caughtMode, setCaughtMode] = (0, import_react.useState)("video");
 	const [caughtQuality, setCaughtQuality] = (0, import_react.useState)(OPTIONS_I18N.ar.video[0][0]);
@@ -51750,14 +52102,21 @@ function App() {
 	}, [theme]);
 	(0, import_react.useEffect)(() => {
 		const root = document.documentElement;
-		if (accKey === "violet") {
-			delete root.dataset.acc;
-			root.style.removeProperty("--ab");
-		} else {
-			root.dataset.acc = accKey;
-			root.style.setProperty("--ab", ACC_LABELS[accKey].color);
-		}
+		const color = ACC_LABELS[accKey]?.color || ACC_LABELS.green.color;
+		root.dataset.acc = accKey;
+		root.style.setProperty("--ab", color);
+		try {
+			localStorage.setItem("tanzeelati-acc", accKey);
+		} catch {}
 	}, [accKey]);
+	(0, import_react.useEffect)(() => {
+		const root = document.documentElement;
+		if (dockPos === "top") root.dataset.dock = "top";
+		else delete root.dataset.dock;
+		try {
+			localStorage.setItem("tanzeelati-dock", dockPos);
+		} catch {}
+	}, [dockPos]);
 	const loadWhatsAppStatusesNative = async () => {
 		if (!Capacitor.isNativePlatform()) return;
 		setWaLoading(true);
@@ -52161,7 +52520,8 @@ function App() {
 		}
 		const effectiveTitle = (customStem || "").trim() || meta?.title || (isAudio ? "audio" : "video");
 		const cleanExt = isAudio ? formatKey === "m4a" ? "m4a" : formatKey === "opus" ? "opus" : "mp3" : "mp4";
-		const filename = `${sanitizeBaseFilename(effectiveTitle)}.${cleanExt}`;
+		const safeTitle = sanitizeBaseFilename(effectiveTitle);
+		const filename = `${safeTitle}.${cleanExt}`;
 		const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
 		const selectedOption = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
 		const directMediaUrl = selectedOption?.directUrl;
@@ -52197,9 +52557,10 @@ function App() {
 			const controller = new AbortController();
 			const res = await fetch(directMediaUrl, { signal: controller.signal });
 			if (!res.ok) throw new Error("STREAM_FETCH_FAILED");
+			const upstreamCt = (res.headers.get("content-type") || "").toLowerCase();
 			const total = Number(res.headers.get("content-length")) || 0;
 			const reader = res.body?.getReader();
-			let blobUrl = "";
+			let rawBlob;
 			if (reader) {
 				const chunks = [];
 				let received = 0;
@@ -52217,24 +52578,51 @@ function App() {
 							const bps = dt > 0 ? (received - lastBytes) / dt : 0;
 							const mbps = (bps / 1048576).toFixed(1);
 							setSpeedVal(Number(mbps) > 0 ? mbps : "0.1");
+							const dlCap = isAudio ? 82 : 98;
 							if (total > 0) {
-								setProgress(Math.min(98, Math.round(received / total * 100)));
+								setProgress(Math.min(dlCap, Math.round(received / total * dlCap)));
 								setEtaSec(bps > 0 ? Math.max(1, Math.round((total - received) / bps)) : null);
-							} else setProgress((prev) => Math.min(95, prev + 3));
+							} else setProgress((prev) => Math.min(dlCap - 3, prev + 3));
 							lastTick = now;
 							lastBytes = received;
 						}
 					}
 				}
-				const blob = new Blob(chunks, { type: isAudio ? "audio/mpeg" : "video/mp4" });
-				blobUrl = URL.createObjectURL(blob);
-			} else {
-				const blob = await res.blob();
-				blobUrl = URL.createObjectURL(blob);
+				rawBlob = new Blob(chunks, { type: upstreamCt || (isAudio ? "application/octet-stream" : "video/mp4") });
+			} else rawBlob = await res.blob();
+			let finalBlob = rawBlob;
+			let finalFilename = filename;
+			if (isAudio) {
+				setDlPhase("extracting");
+				setProgress(88);
+				setEtaSec(2);
+				let converted = false;
+				try {
+					const tcRes = await fetch(apiUrl(`/api/audio/transcode?quality=${encodeURIComponent(formatKey)}`), {
+						method: "POST",
+						headers: {
+							"Content-Type": "application/octet-stream",
+							"X-Audio-Quality": formatKey
+						},
+						body: rawBlob,
+						signal: AbortSignal.timeout(9e4)
+					});
+					const tcCt = (tcRes.headers.get("content-type") || "").toLowerCase();
+					if (tcRes.ok && !tcCt.includes("application/json") && !tcCt.includes("text/html")) {
+						finalBlob = await tcRes.blob();
+						converted = finalBlob.size > 0;
+					}
+				} catch {}
+				if (!converted) {
+					if (upstreamCt.includes("mp4") || /\.m4a(\?|$)/i.test(directMediaUrl)) finalFilename = `${safeTitle}.m4a`;
+					else if (upstreamCt.includes("webm")) finalFilename = `${safeTitle}.webm`;
+					else if (upstreamCt.includes("ogg") || upstreamCt.includes("opus")) finalFilename = `${safeTitle}.opus`;
+				}
 			}
+			const blobUrl = URL.createObjectURL(finalBlob);
 			const a = document.createElement("a");
 			a.href = blobUrl;
-			a.download = filename;
+			a.download = finalFilename;
 			a.style.display = "none";
 			document.body.appendChild(a);
 			a.click();
@@ -52245,11 +52633,15 @@ function App() {
 			setProgress(100);
 			setDlPhase("complete");
 			setEtaSec(0);
+			setActiveDlMeta((prev) => prev ? {
+				...prev,
+				filename: finalFilename
+			} : prev);
 			setShowRes(true);
 			const curT = UI_TEXT[langRef.current];
 			const newEntry = {
 				id: uid(),
-				n: filename,
+				n: finalFilename,
 				a: isAudio,
 				fresh: true,
 				sourceUrl: cleanTarget,
@@ -52259,7 +52651,7 @@ function App() {
 				createdAtMs: Date.now()
 			};
 			recordNewHistoryEntry(newEntry);
-			triggerToast(curT.completedToastTitle, curT.completedToastBody(filename.slice(0, 28)));
+			triggerToast(curT.completedToastTitle, curT.completedToastBody(finalFilename.slice(0, 28)));
 		} catch {
 			activeJobIdRef.current = null;
 			setIsDownloading(false);
@@ -52328,10 +52720,8 @@ function App() {
 				const chosen = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
 				if (chosen?.directUrl) {
 					const safeTitle = sanitizeBaseFilename(trimmedCustomStem || meta?.title || (isAudio ? "audio" : "video"));
-					const streamUrlLower = (chosen?.directUrl || "").toLowerCase();
-					const isM4aStream = formatKey === "m4a" || /mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(streamUrlLower);
-					const ext = isAudio ? isM4aStream ? "m4a" : "mp3" : "mp4";
-					const mimeType = isAudio ? ext === "m4a" ? "audio/mp4" : "audio/mpeg" : "video/mp4";
+					const ext = isAudio ? formatKey === "m4a" ? "m4a" : formatKey === "opus" ? "opus" : "mp3" : "mp4";
+					const mimeType = isAudio ? ext === "m4a" ? "audio/mp4" : ext === "opus" ? "audio/ogg" : "audio/mpeg" : "video/mp4";
 					const filename = `${safeTitle}.${ext}`;
 					progressListenerHandle = await TanzeelatiMedia.addListener("downloadProgress", (ev) => {
 						if (ev.jobId !== nativeJobId) return;
@@ -52350,6 +52740,7 @@ function App() {
 						qualityKey: formatKey,
 						filename,
 						mimeType,
+						transcodeUrl: isAudio ? apiUrl("/api/audio/transcode") : void 0,
 						isAudio
 					});
 					await progressListenerHandle?.remove().catch(() => {});
@@ -52360,6 +52751,10 @@ function App() {
 					setEtaSec(0);
 					setShowRes(true);
 					const entryName = res.filename || filename;
+					setActiveDlMeta((prev) => prev ? {
+						...prev,
+						filename: entryName
+					} : prev);
 					const curT = UI_TEXT[langRef.current];
 					const newEntry = {
 						id: uid(),
@@ -52437,6 +52832,7 @@ function App() {
 								qualityKey: formatKey,
 								filename: entryName,
 								mimeType,
+								alreadyTranscoded: true,
 								isAudio
 							});
 						} catch {
@@ -52628,18 +53024,11 @@ function App() {
 			setDevNotifMsg(curT.notifError);
 		}
 	};
-	const handleThemeToggle = (e) => {
-		setSpinThm(true);
-		setTimeout(() => setSpinThm(false), 700);
-		const next = isDarkNow() ? "light" : "dark";
-		const apply = () => {
-			setThemeState(next);
-			document.documentElement.dataset.theme = next;
-		};
+	const runThemeTransition = (apply, el) => {
 		const doc = document;
 		const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 		if (doc.startViewTransition && !reduced) try {
-			const r = e && e.currentTarget ? e.currentTarget.getBoundingClientRect() : null;
+			const r = el ? el.getBoundingClientRect() : null;
 			const x = r ? r.left + r.width / 2 : window.innerWidth / 2;
 			const y = r ? r.top + r.height / 2 : 0;
 			const rad = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
@@ -52654,15 +53043,137 @@ function App() {
 			}).catch(() => {});
 			return;
 		} catch {}
+		if (!reduced) {
+			document.documentElement.classList.add("tt");
+			apply();
+			setTimeout(() => document.documentElement.classList.remove("tt"), 550);
+			return;
+		}
 		apply();
+	};
+	const handleThemeToggle = (e) => {
+		setSpinThm(true);
+		setTimeout(() => setSpinThm(false), 700);
+		const next = isDarkNow() ? "light" : "dark";
+		runThemeTransition(() => {
+			setThemeState(next);
+			document.documentElement.dataset.theme = next;
+		}, e?.currentTarget);
+	};
+	const handleThemeChipSelect = (nextTheme, el) => {
+		setSpinThm(true);
+		setTimeout(() => setSpinThm(false), 700);
+		runThemeTransition(() => {
+			setThemeState(nextTheme);
+			if (nextTheme === "auto") delete document.documentElement.dataset.theme;
+			else document.documentElement.dataset.theme = nextTheme;
+		}, el);
+	};
+	const handleAccSelect = (nextAcc) => {
+		if (!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+			document.documentElement.classList.add("tt");
+			setAccKey(nextAcc);
+			setTimeout(() => document.documentElement.classList.remove("tt"), 550);
+		} else setAccKey(nextAcc);
 	};
 	const handleLanguageSwitch = (nextLang) => {
 		if (nextLang === lang) return;
 		setLang(nextLang);
 	};
+	const EMAIL_RE = /^\S+@\S+\.\S+$/;
+	const mapFirebaseAuthError = (err) => {
+		const code = typeof err?.code === "string" ? err.code : "";
+		if (code === "auth/invalid-email") return t.authErrInvalidEmail;
+		if (code === "auth/weak-password") return t.authErrShortPassword;
+		if (code === "auth/email-already-in-use") return t.authErrEmailInUse;
+		if (code === "auth/wrong-password" || code === "auth/user-not-found" || code === "auth/invalid-credential") return t.authErrWrongCredentials;
+		if (code === "auth/operation-not-allowed") return t.authErrProviderDisabled;
+		if (code === "auth/too-many-requests") return t.authErrTooManyRequests;
+		return t.googleAuthFailed;
+	};
+	const handleEmailAuthSubmit = async () => {
+		if (isSubmittingEmailAuth) return;
+		const email = authEmail.trim();
+		const password = authPassword;
+		setAuthError("");
+		setAuthInfo("");
+		if (!EMAIL_RE.test(email)) {
+			setAuthError(t.authErrInvalidEmail);
+			return;
+		}
+		if (password.length < 6) {
+			setAuthError(t.authErrShortPassword);
+			return;
+		}
+		setIsSubmittingEmailAuth(true);
+		try {
+			if (authMode === "up") {
+				const cred = await signUpWithEmail(email, password, authName);
+				setFirebaseUser(cred.user);
+				setAuthPassword("");
+				setAuthName("");
+				triggerToast(t.accountToastTitle, t.authSignedUpToast);
+			} else {
+				const cred = await signInWithEmail(email, password);
+				setFirebaseUser(cred.user);
+				setAuthPassword("");
+				triggerToast(t.accountToastTitle, t.authSignedInToast);
+			}
+		} catch (err) {
+			setAuthError(mapFirebaseAuthError(err));
+		} finally {
+			setIsSubmittingEmailAuth(false);
+		}
+	};
+	const handlePasswordReset = async () => {
+		const email = authEmail.trim();
+		setAuthInfo("");
+		if (!EMAIL_RE.test(email)) {
+			setAuthError(t.authErrInvalidEmail);
+			return;
+		}
+		setAuthError("");
+		try {
+			await resetPasswordWithEmail(email);
+			setAuthInfo(t.authResetSent);
+		} catch (err) {
+			setAuthError(mapFirebaseAuthError(err) || t.authResetFailed);
+		}
+	};
+	const handleCheckVerification = async () => {
+		if (isCheckingVerify) return;
+		setIsCheckingVerify(true);
+		setAuthError("");
+		setAuthInfo("");
+		try {
+			const reloaded = await reloadAuthUser();
+			if (reloaded) {
+				setFirebaseUser(reloaded);
+				if (reloaded.emailVerified) {
+					setVerifyTick((v) => v + 1);
+					triggerToast(t.syncToastTitle, t.authVerifiedNowToast);
+				} else setAuthError(t.authNotVerifiedYet);
+			}
+		} catch {
+			setAuthError(t.syncErrorBody);
+		} finally {
+			setIsCheckingVerify(false);
+		}
+	};
+	const handleResendVerification = async () => {
+		if (!firebaseUser) return;
+		setAuthError("");
+		try {
+			await resendVerificationEmail(firebaseUser);
+			setAuthInfo(t.authVerifyResentInfo);
+		} catch (err) {
+			setAuthError(mapFirebaseAuthError(err));
+		}
+	};
 	const handleGoogleAuth = async () => {
 		if (isSigningInGoogle) return;
 		setAuthError("");
+		setAuthInfo("");
 		setIsSigningInGoogle(true);
 		try {
 			await signInWithGoogle();
@@ -52677,7 +53188,7 @@ function App() {
 		}
 	};
 	const handleSyncNow = async () => {
-		if (!firebaseUser || isSyncingCloud) return;
+		if (!firebaseUser || !firebaseUser.emailVerified || isSyncingCloud) return;
 		setIsSyncingCloud(true);
 		try {
 			await syncUserProfile(firebaseUser);
@@ -52694,6 +53205,8 @@ function App() {
 	const handleUnlink = async () => {
 		try {
 			await signOutGoogle();
+			setAuthError("");
+			setAuthInfo("");
 			try {
 				localStorage.removeItem("link-v1");
 			} catch {}
@@ -52703,6 +53216,8 @@ function App() {
 		}
 	};
 	const isLinked = Boolean(firebaseUser);
+	const isGoogleLinked = Boolean(firebaseUser?.providerData?.some((p) => p.providerId === "google.com"));
+	const isEmailVerified = Boolean(firebaseUser?.emailVerified);
 	const linkedEmail = firebaseUser?.email || "";
 	const linkedPhoto = firebaseUser?.photoURL || "";
 	const linkedDisplayName = firebaseUser?.displayName || (linkedEmail && linkedEmail.includes("@") ? linkedEmail.split("@")[0] : linkedEmail) || "";
@@ -52812,11 +53327,6 @@ function App() {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 							className: "card",
 							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
-									className: "t",
-									htmlFor: "url",
-									children: t.videoUrlLabel
-								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "row",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -52825,6 +53335,7 @@ function App() {
 											type: "text",
 											id: "url",
 											placeholder: "https://",
+											"aria-label": t.videoUrlLabel,
 											inputMode: "url",
 											autoComplete: "off",
 											value: url,
@@ -52997,12 +53508,8 @@ function App() {
 											});
 										})()]
 									}) })
-								})
-							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-							className: "card",
-							children: [
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "dl-card-sep" }),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "mt",
 									id: "mt",
@@ -53026,11 +53533,6 @@ function App() {
 										})
 									]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
-									className: "t",
-									id: "qLbl",
-									children: t.qualityLabel
-								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: `dd ${ddOpen ? "open" : ""}`,
 									id: "dd",
@@ -53040,7 +53542,7 @@ function App() {
 										type: "button",
 										"aria-haspopup": "listbox",
 										"aria-expanded": ddOpen,
-										"aria-labelledby": "qLbl ddVal",
+										"aria-label": t.qualityLabel,
 										onClick: () => setDdOpen(!ddOpen),
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 											className: "dd-btn-val",
@@ -53065,7 +53567,7 @@ function App() {
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", {
 											id: "ddList",
 											role: "listbox",
-											"aria-labelledby": "qLbl",
+											"aria-label": t.qualityLabel,
 											children: activeQualityList().map(([v, labelText, , sizeText]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", {
 												role: "option",
 												tabIndex: 0,
@@ -53096,12 +53598,7 @@ function App() {
 										})
 									})]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-									className: "hint",
-									id: "hint",
-									children: HINTS[mode]
-								}),
-								(() => {
+								(url.trim().length > 0 || isRevealed || Boolean(customVideoMeta)) && (() => {
 									const selectedTuple = getQualityTuple(qv);
 									const rawOpts = mode === "video" ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
 									const matchedOpt = rawOpts?.find((o) => o.key === qv) || rawOpts?.[0];
@@ -53336,113 +53833,113 @@ function App() {
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 							className: "card wa-head-card",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "wa-head-top",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "wa-head-brand",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmojiIcon, {
-										name: "whatsapp",
-										size: 32
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										style: { minWidth: 0 },
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
-											style: {
-												fontSize: "17px",
-												display: "block",
-												lineHeight: 1.3
-											},
-											children: t.waTitle
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "sub",
-											style: {
-												fontSize: "13px",
-												display: "block"
-											},
-											children: t.waSubtitle
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "wa-head-top",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "wa-head-brand",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmojiIcon, {
+											name: "whatsapp",
+											size: 30
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											style: { minWidth: 0 },
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+												style: {
+													fontSize: "16.5px",
+													display: "block",
+													lineHeight: 1.3
+												},
+												children: t.waTitle
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "sub",
+												style: {
+													fontSize: "13px",
+													display: "block"
+												},
+												children: t.waSubtitle
+											})]
 										})]
+									})
+								}),
+								waHasAccess && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "wa-head-actions",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										className: "wa-action-btn",
+										disabled: waLoading,
+										onClick: () => {
+											if (Capacitor.isNativePlatform()) loadWhatsAppStatusesNative();
+											else handlePickWebWhatsAppFolder();
+										},
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+											className: waLoading ? "upd-spin" : "",
+											width: "15",
+											height: "15",
+											viewBox: "0 0 24 24",
+											fill: "none",
+											stroke: "currentColor",
+											strokeWidth: "2.4",
+											strokeLinecap: "round",
+											strokeLinejoin: "round",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M3 3v5h5" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16 16h5v5" })
+											]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.waRefreshBtn })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "ghost wa-action-btn",
+										disabled: waLoading,
+										onClick: () => {
+											if (Capacitor.isNativePlatform()) handleConnectWhatsAppNative("whatsapp");
+											else handlePickWebWhatsAppFolder();
+										},
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.waChangeFolderBtn })
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "wa-divider wa-toggle-row",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										style: {
+											display: "flex",
+											alignItems: "center",
+											gap: "10px",
+											minWidth: 0
+										},
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmojiIcon, {
+											name: "video",
+											size: 20
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											style: { minWidth: 0 },
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+												style: {
+													display: "block",
+													fontSize: "14.5px"
+												},
+												children: t.waIncludeVideosTitle
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "sub",
+												style: {
+													fontSize: "12.5px",
+													display: "block",
+													marginTop: "2px"
+												},
+												children: waIncludeVideos ? t.waIncludeVideosDescOn : t.waIncludeVideosDescOff
+											})]
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: `swt ${waIncludeVideos ? "on" : ""}`,
+										role: "switch",
+										"aria-checked": waIncludeVideos,
+										"aria-label": t.waIncludeVideosTitle,
+										onClick: () => setWaIncludeVideos((v) => !v),
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {})
 									})]
 								})
-							}), waHasAccess && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "wa-head-actions",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									className: "wa-action-btn",
-									disabled: waLoading,
-									onClick: () => {
-										if (Capacitor.isNativePlatform()) loadWhatsAppStatusesNative();
-										else handlePickWebWhatsAppFolder();
-									},
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
-										className: waLoading ? "upd-spin" : "",
-										width: "15",
-										height: "15",
-										viewBox: "0 0 24 24",
-										fill: "none",
-										stroke: "currentColor",
-										strokeWidth: "2.4",
-										strokeLinecap: "round",
-										strokeLinejoin: "round",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M3 3v5h5" }),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16 16h5v5" })
-										]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.waRefreshBtn })]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									className: "ghost wa-action-btn",
-									disabled: waLoading,
-									onClick: () => {
-										if (Capacitor.isNativePlatform()) handleConnectWhatsAppNative("whatsapp");
-										else handlePickWebWhatsAppFolder();
-									},
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.waChangeFolderBtn })
-								})]
-							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", {
-							className: "card",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "wa-toggle-row",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									style: {
-										display: "flex",
-										alignItems: "center",
-										gap: "10px",
-										minWidth: 0
-									},
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EmojiIcon, {
-										name: "video",
-										size: 22
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										style: { minWidth: 0 },
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
-											style: {
-												display: "block",
-												fontSize: "15px"
-											},
-											children: t.waIncludeVideosTitle
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "sub",
-											style: {
-												fontSize: "12.5px",
-												display: "block",
-												marginTop: "2px"
-											},
-											children: waIncludeVideos ? t.waIncludeVideosDescOn : t.waIncludeVideosDescOff
-										})]
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									className: `swt ${waIncludeVideos ? "on" : ""}`,
-									role: "switch",
-									"aria-checked": waIncludeVideos,
-									"aria-label": t.waIncludeVideosTitle,
-									onClick: () => setWaIncludeVideos((v) => !v),
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {})
-								})]
-							})
+							]
 						}),
 						!waHasAccess ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
 							className: "card",
@@ -54002,36 +54499,177 @@ function App() {
 								})
 							]
 						}),
-						hSub === "theme" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "card",
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "chips",
-								children: [
-									"auto",
-									"light",
-									"dark"
-								].map((k) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									className: `chip ${theme === k ? "on" : ""}`,
-									onClick: () => setThemeState(k),
-									children: TH_LABELS[lang][k]
-								}, k))
-							})
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "card",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: t.appColor }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "sw",
-								role: "radiogroup",
-								"aria-label": t.appColor,
-								children: Object.keys(ACC_LABELS).map((c) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									className: "dot",
-									style: { "--c": ACC_LABELS[c].color },
-									role: "radio",
-									"aria-checked": accKey === c,
-									"aria-label": lang === "ar" ? ACC_LABELS[c].ar : ACC_LABELS[c].en,
-									onClick: () => setAccKey(c)
-								}, c))
-							})]
-						})] }),
+						hSub === "theme" && (() => {
+							const renderDockPhoneIcon = (pos) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+								width: "20",
+								height: "20",
+								viewBox: "0 0 24 24",
+								fill: "none",
+								"aria-hidden": "true",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+									x: "6",
+									y: "2.5",
+									width: "12",
+									height: "19",
+									rx: "2.6",
+									stroke: "currentColor",
+									strokeWidth: "1.7",
+									opacity: "0.7"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("rect", {
+									x: "8.2",
+									y: pos === "top" ? "5" : "16.5",
+									width: "7.6",
+									height: "2.4",
+									rx: "1.2",
+									fill: "var(--acc)"
+								})]
+							});
+							const accLabel = ACC_LABELS[accKey] ? lang === "ar" ? ACC_LABELS[accKey].ar : ACC_LABELS[accKey].en : "";
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "card",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "chips pill-chips",
+										children: [
+											"auto",
+											"light",
+											"dark"
+										].map((k) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: `chip ${theme === k ? "on" : ""}`,
+											onClick: (e) => handleThemeChipSelect(k, e.currentTarget),
+											children: TH_LABELS[lang][k]
+										}, k))
+									})
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "card",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+											className: "theme-card-title",
+											children: t.appColor
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											className: "fdd theme-fdd",
+											"aria-expanded": themeDd === "color",
+											onClick: () => setThemeDd(themeDd === "color" ? null : "color"),
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "theme-dd-val",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "theme-swatch",
+													style: { background: ACC_LABELS[accKey]?.color || ACC_LABELS.green.color }
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: accLabel })]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
+												width: "16",
+												height: "16",
+												viewBox: "0 0 24 24",
+												fill: "none",
+												stroke: "currentColor",
+												strokeWidth: "2.4",
+												strokeLinecap: "round",
+												strokeLinejoin: "round",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M6 9l6 6 6-6" })
+											})]
+										}),
+										themeDd === "color" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "fpanel",
+											role: "listbox",
+											"aria-label": t.appColor,
+											children: Object.keys(ACC_LABELS).map((c) => {
+												const active = accKey === c;
+												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													className: `fi ${active ? "on" : ""}`,
+													onClick: () => {
+														handleAccSelect(c);
+														setThemeDd(null);
+													},
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "theme-opt-left",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "theme-swatch",
+															style: { background: ACC_LABELS[c].color }
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: lang === "ar" ? ACC_LABELS[c].ar : ACC_LABELS[c].en })]
+													}), active && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
+														className: "theme-check",
+														width: "16",
+														height: "16",
+														viewBox: "0 0 24 24",
+														fill: "none",
+														stroke: "currentColor",
+														strokeWidth: "2.6",
+														strokeLinecap: "round",
+														strokeLinejoin: "round",
+														children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "20 6 9 17 4 12" })
+													})]
+												}, c);
+											})
+										})
+									]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "card",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+											className: "theme-card-title",
+											children: t.dockPositionTitle
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											className: "fdd theme-fdd",
+											"aria-expanded": themeDd === "dock",
+											onClick: () => setThemeDd(themeDd === "dock" ? null : "dock"),
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "theme-dd-val",
+												children: [renderDockPhoneIcon(dockPos), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: dockPos === "top" ? t.dockTopLabel : t.dockBottomLabel })]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
+												width: "16",
+												height: "16",
+												viewBox: "0 0 24 24",
+												fill: "none",
+												stroke: "currentColor",
+												strokeWidth: "2.4",
+												strokeLinecap: "round",
+												strokeLinejoin: "round",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M6 9l6 6 6-6" })
+											})]
+										}),
+										themeDd === "dock" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "fpanel",
+											role: "listbox",
+											"aria-label": t.dockPositionTitle,
+											children: ["bottom", "top"].map((p) => {
+												const active = dockPos === p;
+												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													className: `fi ${active ? "on" : ""}`,
+													onClick: () => {
+														setDockPos(p);
+														setThemeDd(null);
+													},
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "theme-opt-left",
+														children: [renderDockPhoneIcon(p), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: p === "top" ? t.dockTopLabel : t.dockBottomLabel })]
+													}), active && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
+														className: "theme-check",
+														width: "16",
+														height: "16",
+														viewBox: "0 0 24 24",
+														fill: "none",
+														stroke: "currentColor",
+														strokeWidth: "2.6",
+														strokeLinecap: "round",
+														strokeLinejoin: "round",
+														children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "20 6 9 17 4 12" })
+													})]
+												}, p);
+											})
+										})
+									]
+								})
+							] });
+						})(),
 						hSub === "font" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "card",
 							children: [
@@ -54219,7 +54857,7 @@ function App() {
 									},
 									children: [linkedPhoto ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 										src: linkedPhoto,
-										alt: linkedDisplayName || "Google",
+										alt: linkedDisplayName || "Account",
 										referrerPolicy: "no-referrer",
 										style: {
 											width: "44px",
@@ -54234,11 +54872,11 @@ function App() {
 											width: "44px",
 											height: "44px",
 											fontSize: "20px",
-											background: "#fff",
-											color: "#4285f4",
-											borderColor: "var(--line)"
+											background: isGoogleLinked ? "#fff" : "var(--accbg)",
+											color: isGoogleLinked ? "#4285f4" : "var(--acc)",
+											borderColor: isGoogleLinked ? "var(--line)" : "transparent"
 										},
-										children: "G"
+										children: isGoogleLinked ? "G" : Array.from(linkedDisplayName || linkedEmail || "?")[0]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										style: {
 											flex: 1,
@@ -54266,29 +54904,105 @@ function App() {
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 												style: {
-													color: "var(--ok)",
+													color: isEmailVerified ? "var(--ok)" : "var(--acc)",
 													fontSize: "13px",
 													marginTop: "2px"
 												},
-												children: t.linked
+												children: isGoogleLinked ? t.linkedGoogle : t.linked
 											})
 										]
 									})]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								isEmailVerified ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "sync",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "sub",
 										children: isSyncingCloud ? t.syncing : lastSyncedAt ? `${t.synced} (${history.length})` : t.synced
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
 										className: "chip",
 										style: { flex: "none" },
 										onClick: handleSyncNow,
 										disabled: isSyncingCloud,
 										children: isSyncingCloud ? t.syncing : t.syncNow
 									})]
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "sync",
+									style: {
+										flexDirection: "column",
+										alignItems: "stretch",
+										gap: "10px"
+									},
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+											style: {
+												display: "block",
+												fontSize: "14px",
+												marginBottom: "4px"
+											},
+											children: t.authVerifyTitle
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "sub",
+											style: {
+												fontSize: "13px",
+												lineHeight: 1.55
+											},
+											children: t.authVerifyDesc
+										})] }),
+										authError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "danger",
+											style: { fontSize: "13px" },
+											children: authError
+										}),
+										authInfo && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											style: {
+												color: "var(--ok)",
+												fontSize: "13px"
+											},
+											children: authInfo
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "row",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												style: { flex: 1 },
+												onClick: handleCheckVerification,
+												disabled: isCheckingVerify,
+												children: isCheckingVerify ? t.authSubmitting : t.authVerifyRefreshBtn
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												className: "ghost",
+												style: { flex: 1 },
+												onClick: handleResendVerification,
+												children: t.authVerifyResendBtn
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "or",
+											style: { margin: "4px 0" },
+											children: t.authOrDivider
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											className: "ghost gbtn",
+											onClick: handleGoogleAuth,
+											disabled: isSigningInGoogle,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "badge",
+												style: {
+													width: "24px",
+													height: "24px",
+													fontSize: "13px",
+													background: "#fff",
+													color: "#4285f4"
+												},
+												children: "G"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isSigningInGoogle ? t.signingInGoogle : t.syncWithGoogleBtn })]
+										})
+									]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
 									className: "ghost danger",
 									style: {
 										width: "100%",
@@ -54297,59 +55011,98 @@ function App() {
 									onClick: handleUnlink,
 									children: t.signOut
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								isEmailVerified && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "sub",
 									style: { marginTop: "12px" },
 									children: t.linkNoteSignedIn
 								})
 							] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									style: {
-										display: "flex",
-										alignItems: "center",
-										gap: "12px",
-										marginBottom: "12px"
-									},
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "badge",
-										style: {
-											width: "44px",
-											height: "44px",
-											fontSize: "20px",
-											background: "#fff",
-											color: "#4285f4",
-											borderColor: "var(--line)"
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "chips",
+									children: [["in", t.authTabSignIn], ["up", t.authTabSignUp]].map(([modeVal, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: `chip ${authMode === modeVal ? "on" : ""}`,
+										onClick: () => {
+											setAuthMode(modeVal);
+											setAuthError("");
+											setAuthInfo("");
 										},
-										children: "G"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										children: label
+									}, modeVal))
+								}),
+								authMode === "up" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "row",
+									style: { marginTop: "10px" },
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										placeholder: t.authNamePlaceholder,
+										autoComplete: "name",
+										value: authName,
+										onChange: (e) => setAuthName(e.target.value),
 										style: {
-											flex: 1,
-											minWidth: 0
-										},
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
-											style: {
-												display: "block",
-												fontSize: "15.5px"
-											},
-											children: t.googleSignInTitle
-										})
-									})]
+											direction: lang === "ar" ? "rtl" : "ltr",
+											textAlign: "start"
+										}
+									})
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "sub",
-									style: {
-										lineHeight: 1.65,
-										marginBottom: "14px"
-									},
-									children: t.googleSignInDesc
+									className: "row",
+									style: { marginTop: "10px" },
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "email",
+										placeholder: t.authEmailPlaceholder,
+										autoComplete: "email",
+										value: authEmail,
+										onChange: (e) => setAuthEmail(e.target.value)
+									})
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "row",
+									style: { marginTop: "10px" },
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "password",
+										placeholder: t.authPasswordPlaceholder,
+										autoComplete: authMode === "up" ? "new-password" : "current-password",
+										value: authPassword,
+										onChange: (e) => setAuthPassword(e.target.value),
+										onKeyDown: (e) => e.key === "Enter" && void handleEmailAuthSubmit()
+									})
 								}),
 								authError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "danger",
 									style: {
 										fontSize: "13px",
-										marginBottom: "10px"
+										marginTop: "8px"
 									},
 									children: authError
+								}),
+								authInfo && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									style: {
+										color: "var(--ok)",
+										fontSize: "13px",
+										marginTop: "8px"
+									},
+									children: authInfo
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									style: {
+										width: "100%",
+										marginTop: "12px"
+									},
+									onClick: handleEmailAuthSubmit,
+									disabled: isSubmittingEmailAuth,
+									children: isSubmittingEmailAuth ? t.authSubmitting : authMode === "up" ? t.authCreateAccountBtn : t.authSignInBtn
+								}),
+								authMode === "in" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: "linkbtn",
+									onClick: handlePasswordReset,
+									children: t.authForgotPasswordBtn
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "or",
+									children: t.authOrDivider
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
@@ -54366,7 +55119,7 @@ function App() {
 											color: "#4285f4"
 										},
 										children: "G"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isSigningInGoogle ? t.signingInGoogle : t.continueWithGoogle })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isSigningInGoogle ? t.signingInGoogle : t.syncWithGoogleBtn })]
 								})
 							] })
 						})
@@ -54454,9 +55207,13 @@ function App() {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "card",
 							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: t.settingsTitle }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", {
+									className: "settings-card-title",
+									children: t.settingsTitle
+								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									className: "srow ghost",
+									type: "button",
+									className: "srow",
 									onClick: () => {
 										setHSub("font");
 										setFOpen(false);
@@ -54511,8 +55268,12 @@ function App() {
 									})]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									className: "srow ghost",
-									onClick: () => setHSub("theme"),
+									type: "button",
+									className: "srow",
+									onClick: () => {
+										setHSub("theme");
+										setThemeDd(null);
+									},
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: "l",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
@@ -54570,7 +55331,8 @@ function App() {
 									})]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									className: "srow ghost",
+									type: "button",
+									className: "srow",
 									onClick: () => setHSub("notif"),
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: "l",
@@ -54610,7 +55372,8 @@ function App() {
 									})]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									className: "srow ghost",
+									type: "button",
+									className: "srow",
 									onClick: () => setHSub("link"),
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: "l",
@@ -54650,7 +55413,8 @@ function App() {
 									})]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									className: "srow ghost",
+									type: "button",
+									className: "srow",
 									onClick: () => setHSub("lang"),
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: "l",
@@ -54699,76 +55463,72 @@ function App() {
 										})]
 									})]
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									style: { marginTop: "14px" },
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										className: "ghost",
-										style: { width: "100%" },
-										onClick: () => setTourStep(0),
-										children: t.replayTour
-									})
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									style: { marginTop: "10px" },
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										className: "ghost danger",
-										id: "wipe",
-										style: { width: "100%" },
-										onClick: async () => {
-											if (!wipeArm) {
-												setWipeArm(true);
-												setTimeout(() => setWipeArm(false), 3e3);
-											} else {
-												setWipeArm(false);
-												setHistory([]);
-												if (firebaseUser) try {
-													await deleteAllUserDownloads(firebaseUser.uid);
-													cloudIdsRef.current = /* @__PURE__ */ new Set();
-												} catch {}
-												triggerToast(t.historyLabel, t.historyCleared);
-											}
-										},
-										children: wipeArm ? t.confirmClearHistory : t.clearHistory
-									})
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									style: { marginTop: "10px" },
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										className: "ghost danger",
-										style: { width: "100%" },
-										onClick: async () => {
-											if (!wipeAllArm) {
-												setWipeAllArm(true);
-												setTimeout(() => setWipeAllArm(false), 3e3);
-											} else {
-												setWipeAllArm(false);
-												if (firebaseUser) try {
-													await eraseAllCloudUserData(firebaseUser.uid);
-													await signOutGoogle();
-												} catch {}
-												try {
-													[
-														"tanzeelati-theme",
-														"font-v1",
-														"link-v1",
-														"tanzeelati-commit-sha",
-														"tanzeelati-lang",
-														"lang-v1",
-														"mot-on",
-														"mot-min",
-														"dev-notif",
-														"dl-history-v1"
-													].forEach((k) => localStorage.removeItem(k));
-												} catch {}
-												setHistory([]);
-												triggerToast(t.erasedToastTitle, t.erasedToastBody);
-												setTimeout(() => window.location.reload(), 800);
-											}
-										},
-										children: wipeAllArm ? t.confirmClearHistory : t.eraseAllData
-									})
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "settings-actions-sep",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "sact",
+											onClick: () => setTourStep(0),
+											children: t.replayTour
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "sact danger",
+											id: "wipe",
+											onClick: async () => {
+												if (!wipeArm) {
+													setWipeArm(true);
+													setTimeout(() => setWipeArm(false), 3e3);
+												} else {
+													setWipeArm(false);
+													setHistory([]);
+													if (firebaseUser && firebaseUser.emailVerified) try {
+														await deleteAllUserDownloads(firebaseUser.uid);
+														cloudIdsRef.current = /* @__PURE__ */ new Set();
+													} catch {}
+													triggerToast(t.historyLabel, t.historyCleared);
+												}
+											},
+											children: wipeArm ? t.confirmClearHistory : t.clearHistory
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											className: "sact danger",
+											onClick: async () => {
+												if (!wipeAllArm) {
+													setWipeAllArm(true);
+													setTimeout(() => setWipeAllArm(false), 3e3);
+												} else {
+													setWipeAllArm(false);
+													if (firebaseUser) try {
+														if (firebaseUser.emailVerified) await eraseAllCloudUserData(firebaseUser.uid);
+														await signOutGoogle();
+													} catch {}
+													try {
+														[
+															"tanzeelati-theme",
+															"tanzeelati-acc",
+															"tanzeelati-dock",
+															"font-v1",
+															"link-v1",
+															"tanzeelati-commit-sha",
+															"tanzeelati-lang",
+															"lang-v1",
+															"mot-on",
+															"mot-min",
+															"dev-notif",
+															"dl-history-v1"
+														].forEach((k) => localStorage.removeItem(k));
+													} catch {}
+													setHistory([]);
+													triggerToast(t.erasedToastTitle, t.erasedToastBody);
+													setTimeout(() => window.location.reload(), 800);
+												}
+											},
+											children: wipeAllArm ? t.confirmClearHistory : t.eraseAllData
+										})
+									]
 								})
 							]
 						}),

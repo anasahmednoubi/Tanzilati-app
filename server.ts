@@ -247,10 +247,16 @@ function normalizeUrl(raw: string): string {
   } else {
     extracted = `https://${trimmed}`;
   }
-  // Unwrap l.facebook.com / lm.facebook.com external link shims
+  // Unwrap l.facebook.com / lm.facebook.com / l.threads.* external link shims
   try {
     const u = new URL(extracted);
-    if ((u.hostname === 'l.facebook.com' || u.hostname === 'lm.facebook.com') && u.searchParams.get('u')) {
+    if (
+      (u.hostname === 'l.facebook.com' ||
+        u.hostname === 'lm.facebook.com' ||
+        u.hostname === 'l.threads.net' ||
+        u.hostname === 'l.threads.com') &&
+      u.searchParams.get('u')
+    ) {
       return u.searchParams.get('u')!;
     }
   } catch {}
@@ -823,6 +829,7 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
     Youtube: 'يوتيوب',
     TikTok: 'تيك توك',
     Instagram: 'إنستغرام',
+    Threads: 'ثريدز',
     Twitter: 'منصة X',
     Facebook: 'فيسبوك',
     Reddit: 'ريديت',
@@ -899,55 +906,81 @@ async function resolveDirectMedia(targetUrl: string): Promise<MediaInfoResult | 
 
 const INNERTUBE_VR_UA =
   'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
+const INNERTUBE_ANDROID_UA =
+  'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
+const INNERTUBE_IOS_UA =
+  'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
 
 async function resolveYouTubeViaInnerTube(
   videoId: string,
   originalUrl: string
 ): Promise<MediaInfoResult | null> {
-  try {
-    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': INNERTUBE_VR_UA,
+  const clientConfigs = [
+    {
+      ua: INNERTUBE_VR_UA,
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.60.19',
+        androidSdkVersion: 32,
+        osName: 'Android',
+        osVersion: '12L',
+        hl: 'en',
+        gl: 'US',
       },
-      body: JSON.stringify({
-        videoId,
-        context: {
-          client: {
-            clientName: 'ANDROID_VR',
-            clientVersion: '1.60.19',
-            androidSdkVersion: 32,
-            osName: 'Android',
-            osVersion: '12L',
-            hl: 'en',
-            gl: 'US',
-          },
+    },
+    {
+      ua: INNERTUBE_IOS_UA,
+      client: {
+        clientName: 'IOS',
+        clientVersion: '20.10.4',
+        deviceModel: 'iPhone16,2',
+        osVersion: '18.3.2.22D82',
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+  ];
+
+  for (const cfg of clientConfigs) {
+    try {
+      const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': cfg.ua,
         },
-      }),
-      signal: AbortSignal.timeout(7000),
-    });
-    if (!res.ok) return null;
-    const data: any = await res.json();
-    if (data?.playabilityStatus?.status !== 'OK' || !data?.streamingData) return null;
+        body: JSON.stringify({
+          videoId,
+          context: { client: cfg.client },
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) continue;
+      const data: any = await res.json();
+      if (data?.playabilityStatus?.status !== 'OK' || !data?.streamingData) continue;
 
-    const details = data.videoDetails || {};
-    const durSec = Number(details.lengthSeconds) || 120;
-    const thumbs: any[] = details.thumbnail?.thumbnails || [];
-    const thumb =
-      thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      const details = data.videoDetails || {};
+      const durSec = Number(details.lengthSeconds) || 120;
+      const thumbs: any[] = details.thumbnail?.thumbnails || [];
+      const thumb =
+        thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
-    const progFormats: any[] = (data.streamingData.formats || []).filter(
-      (f: any) => f?.url && String(f.mimeType || '').includes('video/mp4')
-    );
-    const adapFormats: any[] = data.streamingData.adaptiveFormats || [];
+      const progFormats: any[] = (data.streamingData.formats || []).filter(
+        (f: any) => f?.url && String(f.mimeType || '').includes('video/mp4')
+      );
+      const adapFormats: any[] = data.streamingData.adaptiveFormats || [];
 
-    const bestAudio =
-      adapFormats
-        .filter((f: any) => f?.url && String(f.mimeType || '').startsWith('audio/mp4'))
-        .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] || null;
+      const bestAudio =
+        adapFormats
+          .filter((f: any) => f?.url && String(f.mimeType || '').startsWith('audio/mp4'))
+          .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] ||
+        adapFormats
+          .filter((f: any) => f?.url && String(f.mimeType || '').startsWith('audio/'))
+          .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] ||
+        null;
 
-    const bestProg = progFormats[progFormats.length - 1] || null;
+      const bestProg = progFormats[progFormats.length - 1] || null;
+      const usedUa = cfg.ua;
     const videoOptions: FormatOption[] = [];
     const seenHeights = new Set<number>();
 
@@ -978,7 +1011,7 @@ async function resolveYouTubeViaInnerTube(
           height: h,
           directUrl: f.url,
           audioUrl: bestAudio.url,
-          userAgent: INNERTUBE_VR_UA,
+          userAgent: usedUa,
         });
       }
     }
@@ -998,31 +1031,33 @@ async function resolveYouTubeViaInnerTube(
           sizeBytes: progBytes > 0 ? progBytes : undefined,
           height: ph,
           directUrl: bestProg.url,
-          userAgent: INNERTUBE_VR_UA,
+          userAgent: usedUa,
         });
       }
     }
 
-    if (videoOptions.length === 0) return null;
+    if (videoOptions.length === 0 && !bestAudio) continue;
 
     videoOptions.sort((a, b) => (b.height || 0) - (a.height || 0));
     const top = videoOptions[0];
-    const finalOptions: FormatOption[] = [
-      {
-        key: 'best',
-        labelAr: `أفضل جودة متاحة (${top.height || 360}p)`,
-        labelEn: `Best Available (${top.height || 360}p)`,
-        descAr: top.descAr,
-        descEn: top.descEn,
-        sizeText: top.sizeText,
-        sizeBytes: top.sizeBytes,
-        height: top.height,
-        directUrl: top.directUrl,
-        audioUrl: top.audioUrl,
-        userAgent: INNERTUBE_VR_UA,
-      },
-      ...videoOptions,
-    ];
+    const finalOptions: FormatOption[] = top
+      ? [
+          {
+            key: 'best',
+            labelAr: `أفضل جودة متاحة (${top.height || 360}p)`,
+            labelEn: `Best Available (${top.height || 360}p)`,
+            descAr: top.descAr,
+            descEn: top.descEn,
+            sizeText: top.sizeText,
+            sizeBytes: top.sizeBytes,
+            height: top.height,
+            directUrl: top.directUrl,
+            audioUrl: top.audioUrl,
+            userAgent: usedUa,
+          },
+          ...videoOptions,
+        ]
+      : [];
 
     const audioBytes = Number(bestAudio?.contentLength) || undefined;
 
@@ -1038,15 +1073,15 @@ async function resolveYouTubeViaInnerTube(
       engine: 'innertube',
       videoOptions: finalOptions,
       audioOptions: defaultAudioOptions(durSec, audioBytes),
-      fallbackStreamUrl: bestProg?.url || top.directUrl,
+      fallbackStreamUrl: bestProg?.url || top?.directUrl,
       fallbackAudioUrl: bestAudio?.url || bestProg?.url,
-      previewUrl: bestProg?.url || top.directUrl,
+      previewUrl: bestProg?.url || top?.directUrl,
       embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&playsinline=1`,
-      userAgent: INNERTUBE_VR_UA,
+      userAgent: usedUa,
     };
-  } catch {
-    return null;
+    } catch {}
   }
+  return null;
 }
 
 const DESKTOP_CHROME_UA =
@@ -1055,6 +1090,8 @@ const MOBILE_CHROME_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 const FB_EXTERNAL_HIT_UA =
   'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
+const GOOGLEBOT_UA =
+  'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
 
 function unescapeSocialUrl(raw?: string | null): string {
   if (!raw) return '';
@@ -1198,6 +1235,7 @@ function parseFacebookDashManifest(html: string): {
 } {
   let xml = extractJsonStringValueByKey(html, [
     'dash_manifest',
+    'video_dash_manifest',
     'dash_manifest_xml_string',
     'manifest_xml',
   ]);
@@ -1713,6 +1751,241 @@ async function resolveInstagram(targetUrl: string): Promise<MediaInfoResult | nu
   return null;
 }
 
+async function resolveThreads(targetUrl: string): Promise<MediaInfoResult | null> {
+  try {
+    const codeM = targetUrl.match(/\/(?:post|t)\/([A-Za-z0-9_-]+)/i);
+    const postCode = codeM?.[1] || '';
+
+    const candidateUrls = [targetUrl];
+    try {
+      const u = new URL(targetUrl);
+      if (u.hostname.toLowerCase().endsWith('threads.net')) {
+        u.hostname = 'www.threads.com';
+        candidateUrls.push(u.toString());
+      }
+      if (!u.searchParams.has('xmt')) {
+        const stripped = `${u.origin}${u.pathname}`;
+        if (!candidateUrls.includes(stripped)) candidateUrls.push(stripped);
+      }
+    } catch {}
+
+    const userAgents = [FB_EXTERNAL_HIT_UA, GOOGLEBOT_UA];
+    let bestHtml = '';
+
+    outer: for (const candUrl of candidateUrls) {
+      for (const ua of userAgents) {
+        try {
+          const fetched = await fetchHtmlWithCookies(candUrl, ua, 'https://www.threads.com/');
+          const html = fetched?.html || '';
+          if (
+            html &&
+            (html.includes('"video_versions"') ||
+              html.includes('"video_dash_manifest"') ||
+              html.includes('"audio_src"') ||
+              html.includes('og:video'))
+          ) {
+            bestHtml = html;
+            break outer;
+          }
+          if (html && html.length > bestHtml.length) {
+            bestHtml = html;
+          }
+        } catch {}
+      }
+    }
+
+    if (!bestHtml) return null;
+
+    // Narrow to the target post payload when shortcode is present so we don't pick videos from replies below
+    let scoped = bestHtml;
+    if (postCode) {
+      const codePattern = new RegExp(`"(?:code|shortcode)"\\s*:\\s*"${postCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`, 'g');
+      let match: RegExpExecArray | null;
+      while ((match = codePattern.exec(bestHtml)) !== null) {
+        const idx = match.index;
+        const winStart = Math.max(0, idx - 16000);
+        const winEnd = Math.min(bestHtml.length, idx + 3500);
+        const windowSlice = bestHtml.slice(winStart, winEnd);
+        if (
+          windowSlice.includes('"video_versions"') ||
+          windowSlice.includes('"video_dash_manifest"') ||
+          windowSlice.includes('"audio_src"')
+        ) {
+          scoped = windowSlice;
+          break;
+        }
+      }
+    }
+
+    // 1. Parse progressive MP4 versions from video_versions array
+    interface VideoVer {
+      url: string;
+      width: number;
+      height: number;
+    }
+    const progVersions: VideoVer[] = [];
+    const vvMatch = scoped.match(/"video_versions"\s*:\s*(\[[\s\S]*?\])/) || bestHtml.match(/"video_versions"\s*:\s*(\[[\s\S]*?\])/);
+    if (vvMatch?.[1]) {
+      try {
+        const parsed = JSON.parse(vvMatch[1]);
+        if (Array.isArray(parsed)) {
+          const seenUrls = new Set<string>();
+          for (const item of parsed) {
+            const rawU = typeof item?.url === 'string' ? unescapeSocialUrl(item.url) : '';
+            if (!rawU.startsWith('http') || seenUrls.has(rawU)) continue;
+            seenUrls.add(rawU);
+            progVersions.push({
+              url: rawU,
+              width: Number(item.width) || 0,
+              height: Number(item.height) || 0,
+            });
+          }
+        }
+      } catch {}
+    }
+    progVersions.sort((a, b) => (b.height * b.width) - (a.height * a.width) || b.height - a.height);
+
+    // 2. Parse DASH manifest (provides exact duration, separate HD streams, and standalone M4A AAC audio!)
+    const dash = parseFacebookDashManifest(scoped);
+    const dashFallback = (!dash.videoUrl && !dash.audioUrl && scoped !== bestHtml)
+      ? parseFacebookDashManifest(bestHtml)
+      : dash;
+    const effectiveDash = dash.videoUrl || dash.audioUrl ? dash : dashFallback;
+
+    // 3. Check Threads voice/audio-only post ("audio_src") or og:video fallback
+    const audioSrcRaw = extractJsonStringValueByKey(scoped, ['audio_src']) ||
+      (scoped !== bestHtml ? extractJsonStringValueByKey(bestHtml, ['audio_src']) : '');
+    const audioOnlySrc = audioSrcRaw && audioSrcRaw.startsWith('http') ? unescapeSocialUrl(audioSrcRaw) : '';
+
+    const ogVideoRaw = bestHtml.match(
+      /<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url)?["']/i
+    );
+    const ogVideoUrl = unescapeSocialUrl(decodeHtmlEntities(ogVideoRaw?.[1] || ogVideoRaw?.[2] || ''));
+
+    const bestProg = progVersions[0] || (ogVideoUrl.startsWith('http') ? { url: ogVideoUrl, width: 0, height: 0 } : null);
+    const bestVideoUrl = bestProg?.url || effectiveDash.videoUrl || '';
+
+    if (!bestVideoUrl && !audioOnlySrc) return null;
+
+    // Metadata (post caption as title, author handle, thumbnail, duration)
+    const ogDesc = bestHtml.match(
+      /<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:description["']/i
+    );
+    const ogTitle = bestHtml.match(
+      /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i
+    );
+    const captionText = extractJsonStringValueByKey(scoped, ['text']);
+    const rawTitle = decodeHtmlEntities(ogDesc?.[1] || ogDesc?.[2] || captionText || ogTitle?.[1] || ogTitle?.[2] || '');
+    const cleanTitle = rawTitle.replace(/\s+on Threads$/i, '').trim().slice(0, 90) || (audioOnlySrc ? 'Threads Audio' : 'Threads Video');
+
+    const rawAuthorMeta = decodeHtmlEntities(ogTitle?.[1] || ogTitle?.[2] || '');
+    const urlHandle = targetUrl.match(/\/@([A-Za-z0-9._]+)/)?.[1];
+    const jsonUsername = extractJsonStringValueByKey(scoped, ['username']);
+    const author = rawAuthorMeta
+      ? rawAuthorMeta.replace(/\s+on Threads$/i, '').trim()
+      : jsonUsername
+        ? `@${jsonUsername}`
+        : urlHandle
+          ? `@${urlHandle}`
+          : 'Threads';
+
+    const ogImg = bestHtml.match(
+      /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i
+    );
+    const thumb = unescapeSocialUrl(decodeHtmlEntities(ogImg?.[1] || ogImg?.[2] || ''));
+    const durSec = effectiveDash.durationSec || 0;
+
+    const effectiveAudioUrl = audioOnlySrc || effectiveDash.audioUrl || bestVideoUrl;
+    const [videoBytes, audioBytes] = await Promise.all([
+      bestVideoUrl ? probeContentLength(bestVideoUrl, DESKTOP_CHROME_UA) : Promise.resolve(undefined),
+      effectiveAudioUrl && effectiveAudioUrl !== bestVideoUrl
+        ? probeContentLength(effectiveAudioUrl, DESKTOP_CHROME_UA)
+        : Promise.resolve(undefined),
+    ]);
+
+    const videoOptions: FormatOption[] = [];
+    if (bestProg) {
+      const h = bestProg.height >= 1000 ? 1080 : bestProg.height >= 700 ? 720 : bestProg.height > 0 ? bestProg.height : 720;
+      videoOptions.push({
+        key: 'best',
+        labelAr: `أفضل جودة متاحة (${h}p · MP4)`,
+        labelEn: `Best Available (${h}p · MP4)`,
+        descAr: 'MP4 · أعلى جودة من ثريدز',
+        descEn: 'MP4 · Threads Best Quality',
+        sizeText: videoBytes ? formatBytes(videoBytes, true) : '—',
+        sizeBytes: videoBytes,
+        height: h,
+        directUrl: bestProg.url,
+        userAgent: DESKTOP_CHROME_UA,
+      });
+    } else if (effectiveDash.videoUrl) {
+      videoOptions.push({
+        key: 'best',
+        labelAr: 'أفضل جودة متاحة (MP4)',
+        labelEn: 'Best Available Quality (MP4)',
+        descAr: 'MP4 · ثريدز HD',
+        descEn: 'MP4 · Threads HD',
+        sizeText: videoBytes ? formatBytes(videoBytes, true) : '—',
+        sizeBytes: videoBytes,
+        height: 720,
+        directUrl: effectiveDash.videoUrl,
+        audioUrl: effectiveDash.audioUrl,
+        userAgent: DESKTOP_CHROME_UA,
+      });
+    } else if (audioOnlySrc) {
+      videoOptions.push({
+        key: 'best',
+        labelAr: 'منشور صوتي (ثريدز)',
+        labelEn: 'Audio Post (Threads)',
+        descAr: 'ملف صوتي مباشر',
+        descEn: 'Direct Audio Post',
+        sizeText: audioBytes ? formatBytes(audioBytes, true) : '—',
+        sizeBytes: audioBytes,
+        directUrl: audioOnlySrc,
+        userAgent: DESKTOP_CHROME_UA,
+      });
+    }
+
+    if (effectiveDash.videoUrl && effectiveDash.audioUrl && bestProg && effectiveDash.videoUrl !== bestProg.url) {
+      const sdBytes = await probeContentLength(effectiveDash.videoUrl, DESKTOP_CHROME_UA);
+      const comb = sdBytes && audioBytes ? sdBytes + audioBytes : sdBytes;
+      videoOptions.push({
+        key: '720',
+        labelAr: 'جودة قياسية (MP4)',
+        labelEn: 'Standard Quality (MP4)',
+        descAr: 'MP4 · بديل سريع',
+        descEn: 'MP4 · Fast Stream',
+        sizeText: comb ? formatBytes(comb, true) : '—',
+        sizeBytes: comb,
+        height: 720,
+        directUrl: effectiveDash.videoUrl,
+        audioUrl: effectiveDash.audioUrl,
+        userAgent: DESKTOP_CHROME_UA,
+      });
+    }
+
+    return {
+      url: targetUrl,
+      title: cleanTitle,
+      author,
+      duration: durSec > 0 ? formatDuration(durSec) : '—',
+      durationSec: durSec,
+      thumbnail: thumb.startsWith('http') ? thumb : '',
+      platformAr: 'ثريدز',
+      platformEn: 'Threads',
+      engine: 'direct',
+      videoOptions,
+      audioOptions: defaultAudioOptions(durSec, audioBytes),
+      fallbackStreamUrl: bestVideoUrl || audioOnlySrc,
+      fallbackAudioUrl: effectiveAudioUrl,
+      previewUrl: bestVideoUrl || undefined,
+      userAgent: DESKTOP_CHROME_UA,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function resolveSocialHtmlFallback(targetUrl: string): Promise<MediaInfoResult | null> {
   try {
     const fetched = await fetchHtmlWithCookies(targetUrl, MOBILE_CHROME_UA);
@@ -1814,6 +2087,12 @@ async function resolveMediaInfo(rawUrl: string): Promise<MediaInfoResult> {
   if (lower.includes('instagram.com') || lower.includes('instagr.am')) {
     const ig = await resolveInstagram(targetUrl);
     if (ig) return ig;
+  }
+
+  // 4b. Threads (threads.net / threads.com) SSR JSON + DASH extractor
+  if (lower.includes('threads.net') || lower.includes('threads.com')) {
+    const th = await resolveThreads(targetUrl);
+    if (th) return th;
   }
 
   // 5. Direct .mp4 / .mp3 / video/* / audio/* links
@@ -1927,11 +2206,19 @@ async function downloadStreamToFile(
   });
 
   if (res.status === 403 || res.status === 400) {
-    const retryConfigs: Record<string, string>[] = [
-      { 'User-Agent': FB_EXTERNAL_HIT_UA, 'Accept-Language': 'en-US,en;q=0.9' },
-      { 'User-Agent': MOBILE_CHROME_UA, 'Accept-Language': 'en-US,en;q=0.9' },
-      { 'User-Agent': DESKTOP_CHROME_UA, 'Accept-Language': 'en-US,en;q=0.9' },
-    ];
+    const isGoogleVideo = streamUrl.toLowerCase().includes('googlevideo.com');
+    const retryConfigs: Record<string, string>[] = isGoogleVideo
+      ? [
+          { 'User-Agent': INNERTUBE_VR_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          { 'User-Agent': INNERTUBE_ANDROID_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          { 'User-Agent': INNERTUBE_IOS_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          { 'User-Agent': MOBILE_CHROME_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+        ]
+      : [
+          { 'User-Agent': FB_EXTERNAL_HIT_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          { 'User-Agent': MOBILE_CHROME_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+          { 'User-Agent': DESKTOP_CHROME_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+        ];
     for (const altHeaders of retryConfigs) {
       res = await fetch(streamUrl, {
         headers: altHeaders,
@@ -2055,15 +2342,24 @@ async function processDownloadJob(
           return;
         } else {
           // Audio extraction via ffmpeg
-          const sourceUrl = info.fallbackAudioUrl || info.fallbackStreamUrl || info.videoOptions[0]?.directUrl;
-          if (!sourceUrl) throw new Error('NO_AUDIO_STREAM');
+          const primaryAudioUrl = info.fallbackAudioUrl || info.fallbackStreamUrl || info.videoOptions[0]?.directUrl;
+          if (!primaryAudioUrl) throw new Error('NO_AUDIO_STREAM');
 
           const rawTmp = path.join(workDir, 'source.media');
           const finalPath = path.join(workDir, job.filename);
 
           job.status = 'downloading';
           job.phase = 'downloading';
-          await downloadStreamToFile(sourceUrl, rawTmp, job, 2, 78, info.userAgent);
+          try {
+            await downloadStreamToFile(primaryAudioUrl, rawTmp, job, 2, 78, info.userAgent);
+          } catch (dlErr: any) {
+            if (dlErr?.message === 'CANCELLED' || (job.status as DownloadJob['status']) === 'cancelled') throw dlErr;
+            if (info.fallbackStreamUrl && info.fallbackStreamUrl !== primaryAudioUrl) {
+              await downloadStreamToFile(info.fallbackStreamUrl, rawTmp, job, 2, 78, info.userAgent);
+            } else {
+              throw dlErr;
+            }
+          }
 
           job.status = 'extracting';
           job.phase = 'extracting';
@@ -2071,10 +2367,10 @@ async function processDownloadJob(
           job.etaSec = 2;
 
           const ffmpegAudioArgs: Record<string, string[]> = {
-            'mp3-320': ['-vn', '-c:a', 'libmp3lame', '-b:a', '320k', finalPath],
-            'mp3-192': ['-vn', '-c:a', 'libmp3lame', '-b:a', '192k', finalPath],
-            m4a: ['-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', finalPath],
-            opus: ['-vn', '-c:a', 'libopus', '-b:a', '128k', finalPath],
+            'mp3-320': ['-vn', '-sn', '-dn', '-c:a', 'libmp3lame', '-b:a', '320k', '-ar', '44100', '-f', 'mp3', finalPath],
+            'mp3-192': ['-vn', '-sn', '-dn', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-f', 'mp3', finalPath],
+            m4a: ['-vn', '-sn', '-dn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'ipod', finalPath],
+            opus: ['-vn', '-sn', '-dn', '-c:a', 'libopus', '-b:a', '128k', '-f', 'ogg', finalPath],
           };
 
           const codecArgs = ffmpegAudioArgs[qualityKey] || ffmpegAudioArgs['mp3-192'];
@@ -2138,7 +2434,7 @@ async function processDownloadJob(
       const audioFmt =
         qualityKey === 'm4a' ? 'm4a' : qualityKey === 'opus' ? 'opus' : 'mp3';
       const audioQ = qualityKey === 'mp3-320' ? '320K' : qualityKey === 'mp3-192' ? '192K' : '0';
-      args.push('-x', '--audio-format', audioFmt, '--audio-quality', audioQ);
+      args.push('-f', 'ba/b', '-x', '--audio-format', audioFmt, '--audio-quality', audioQ, '--no-keep-video');
     }
     args.push(info.url);
 
@@ -2196,7 +2492,10 @@ async function processDownloadJob(
     });
 
     const files = await fsp.readdir(workDir);
-    const targetFile = files.find((f) => f.startsWith('output.') && !f.endsWith('.part'));
+    const expectedExt = path.extname(job.filename).replace(/^\./, '').toLowerCase();
+    const targetFile =
+      (expectedExt ? files.find((f) => f.toLowerCase() === `output.${expectedExt}`) : undefined) ||
+      files.find((f) => f.startsWith('output.') && !f.endsWith('.part') && !f.endsWith('.ytdl'));
     if (!targetFile) throw new Error('OUTPUT_NOT_FOUND');
 
     const producedPath = path.join(workDir, targetFile);
@@ -2235,7 +2534,7 @@ async function startServer() {
   app.use('/api', (req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Audio-Quality');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -2485,6 +2784,96 @@ async function startServer() {
         jobs.delete(job.id);
       }, 60 * 1000);
     });
+  });
+
+  // 6. Real Server Audio Transcode (converts raw YouTube/social AAC/WebM/MP4 streams into genuine MP3/M4A/Opus via ffmpeg)
+  app.post('/api/audio/transcode', async (req, res) => {
+    const tcId = `tc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const workDir = path.join(TMP_DIR, tcId);
+    const inPath = path.join(workDir, 'input.bin');
+    const rawQuality = String(req.query?.quality || req.headers['x-audio-quality'] || 'mp3-192');
+    const qualityKey = ['mp3-320', 'mp3-192', 'm4a', 'opus'].includes(rawQuality) ? rawQuality : 'mp3-192';
+    const outExt = qualityKey === 'm4a' ? 'm4a' : qualityKey === 'opus' ? 'opus' : 'mp3';
+    const outPath = path.join(workDir, `output.${outExt}`);
+    const mimeMap: Record<string, string> = {
+      mp3: 'audio/mpeg',
+      m4a: 'audio/mp4',
+      opus: 'audio/ogg',
+    };
+
+    try {
+      await fsp.mkdir(workDir, { recursive: true });
+      const MAX_UPLOAD_BYTES = 150 * 1024 * 1024;
+      let received = 0;
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = fs.createWriteStream(inPath);
+        let settled = false;
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          ws.destroy();
+          reject(err);
+        };
+        req.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (received > MAX_UPLOAD_BYTES) {
+            req.destroy();
+            fail(new Error('PAYLOAD_TOO_LARGE'));
+          }
+        });
+        req.on('error', fail);
+        ws.on('error', fail);
+        ws.on('finish', () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        });
+        req.pipe(ws);
+      });
+
+      if (received === 0) {
+        res.status(400).json({ error: 'EMPTY_AUDIO_BODY' });
+        await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+        return;
+      }
+
+      const ffmpegArgs: Record<string, string[]> = {
+        'mp3-320': ['-y', '-i', inPath, '-vn', '-sn', '-dn', '-c:a', 'libmp3lame', '-b:a', '320k', '-ar', '44100', '-f', 'mp3', outPath],
+        'mp3-192': ['-y', '-i', inPath, '-vn', '-sn', '-dn', '-c:a', 'libmp3lame', '-b:a', '192k', '-ar', '44100', '-f', 'mp3', outPath],
+        m4a: ['-y', '-i', inPath, '-vn', '-sn', '-dn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'ipod', outPath],
+        opus: ['-y', '-i', inPath, '-vn', '-sn', '-dn', '-c:a', 'libopus', '-b:a', '128k', '-f', 'ogg', outPath],
+      };
+
+      const abortCtl = new AbortController();
+      req.on('close', () => {
+        if (!res.writableEnded) abortCtl.abort();
+      });
+
+      await runFfmpeg(ffmpegArgs[qualityKey] || ffmpegArgs['mp3-192'], abortCtl.signal);
+      await fsp.unlink(inPath).catch(() => {});
+
+      const stat = await fsp.stat(outPath);
+      if (!stat.size) throw new Error('TRANSCODE_EMPTY_OUTPUT');
+
+      res.setHeader('Content-Type', mimeMap[outExt] || 'audio/mpeg');
+      res.setHeader('Content-Length', String(stat.size));
+      const readStream = fs.createReadStream(outPath);
+      readStream.on('close', () => {
+        fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+      });
+      readStream.on('error', () => {
+        fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+        if (!res.headersSent) res.status(500).end();
+      });
+      readStream.pipe(res);
+    } catch (err: any) {
+      await fsp.rm(workDir, { recursive: true, force: true }).catch(() => {});
+      if (!res.headersSent) {
+        res.status(422).json({ error: err?.message || 'TRANSCODE_FAILED' });
+      }
+    }
   });
 
   // Healthcheck

@@ -6,6 +6,11 @@ import type { User } from 'firebase/auth';
 import {
   subscribeAuthState,
   signInWithGoogle,
+  signInWithEmail,
+  signUpWithEmail,
+  resetPasswordWithEmail,
+  resendVerificationEmail,
+  reloadAuthUser,
   signOutGoogle,
   syncUserProfile,
   uploadDownloadItems,
@@ -190,8 +195,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.2.9';
-const APP_BUILD = 12;
+const APP_VERSION = '1.5.0';
+const APP_BUILD = 15;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 
 const compareSemver = (a: string, b: string): number => {
@@ -298,6 +303,8 @@ interface TanzeelatiMediaPlugin {
     qualityKey?: string;
     filename: string;
     mimeType: string;
+    transcodeUrl?: string;
+    alreadyTranscoded?: boolean;
     isAudio: boolean;
   }): Promise<{ ok: boolean; jobId: string; filename: string; savedPath?: string; fileSize?: number }>;
   cancelDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
@@ -350,7 +357,13 @@ interface CaughtVideoInfo {
 function unwrapFacebookShimUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
-    if ((u.hostname === 'l.facebook.com' || u.hostname === 'lm.facebook.com') && u.searchParams.get('u')) {
+    if (
+      (u.hostname === 'l.facebook.com' ||
+        u.hostname === 'lm.facebook.com' ||
+        u.hostname === 'l.threads.net' ||
+        u.hostname === 'l.threads.com') &&
+      u.searchParams.get('u')
+    ) {
       return u.searchParams.get('u')!;
     }
   } catch {}
@@ -831,16 +844,10 @@ const sanitizeBaseFilename = (rawTitle: string, fallback = 'tanzeelati-media') =
     .trim()
     .slice(0, 80) || fallback;
 
-const getPredictedExt = (isAudio: boolean, formatKey: string, directUrl?: string) => {
+const getPredictedExt = (isAudio: boolean, formatKey: string, _directUrl?: string) => {
   if (!isAudio) return 'mp4';
   if (formatKey === 'm4a') return 'm4a';
   if (formatKey === 'opus') return 'opus';
-  if (Capacitor.isNativePlatform() && directUrl) {
-    const lower = directUrl.toLowerCase();
-    if (/mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(lower)) {
-      return 'm4a';
-    }
-  }
   return 'mp3';
 };
 
@@ -869,10 +876,6 @@ export default function App() {
 
   const t = UI_TEXT[lang];
   const OPTIONS = OPTIONS_I18N[lang];
-  const HINTS = {
-    video: t.hintVideo,
-    audio: t.hintAudio,
-  };
 
   // Sync HTML lang, dir, and title
   useEffect(() => {
@@ -929,11 +932,26 @@ export default function App() {
     };
   }, []);
 
-  // Theme & Accent
+  // Theme, Accent, Progress Bar Style, Tab Dock Position
   const [theme, setThemeState] = useState<'auto' | 'light' | 'dark'>(() => {
     return (localStorage.getItem('tanzeelati-theme') as any) || 'auto';
   });
-  const [accKey, setAccKey] = useState<string>('green');
+  const [accKey, setAccKey] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('tanzeelati-acc');
+      return saved && ACC_LABELS[saved] ? saved : 'green';
+    } catch {
+      return 'green';
+    }
+  });
+  const [dockPos, setDockPos] = useState<'bottom' | 'top'>(() => {
+    try {
+      return localStorage.getItem('tanzeelati-dock') === 'top' ? 'top' : 'bottom';
+    } catch {
+      return 'bottom';
+    }
+  });
+  const [themeDd, setThemeDd] = useState<'color' | 'dock' | null>(null);
   const [spinThm, setSpinThm] = useState(false);
 
   // Fonts
@@ -1053,8 +1071,16 @@ export default function App() {
   const [devNotifMsg, setDevNotifMsg] = useState('');
   const [tourStep, setTourStep] = useState<number>(-1);
 
-  // Firebase Google Account & Cloud History Sync
+  // Firebase Account & Cloud History Sync
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authMode, setAuthMode] = useState<'in' | 'up'>('in');
+  const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authInfo, setAuthInfo] = useState('');
+  const [isSubmittingEmailAuth, setIsSubmittingEmailAuth] = useState(false);
+  const [isCheckingVerify, setIsCheckingVerify] = useState(false);
+  const [verifyTick, setVerifyTick] = useState(0);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -1081,14 +1107,15 @@ export default function App() {
 
   const recordNewHistoryEntry = (entry: HistoryEntry) => {
     const activeUser = firebaseUserRef.current;
+    const canCloudSync = Boolean(activeUser && activeUser.emailVerified);
     const normalized: HistoryEntry = {
       ...entry,
       createdAtMs: entry.createdAtMs || Date.now(),
-      synced: Boolean(activeUser),
+      synced: canCloudSync,
     };
     setHistory((prev) => [normalized, ...prev]);
 
-    if (activeUser && activeUser.emailVerified !== false) {
+    if (canCloudSync && activeUser) {
       setIsSyncingCloud(true);
       uploadDownloadItems(activeUser.uid, [toCloudDownload(normalized)], cloudIdsRef.current)
         .then(() => {
@@ -1105,106 +1132,104 @@ export default function App() {
   };
 
   useEffect(() => {
-    let unsubDownloads: (() => void) | null = null;
-
     const unsubAuth = subscribeAuthState((user) => {
-      if (unsubDownloads) {
-        unsubDownloads();
-        unsubDownloads = null;
-      }
-
       setFirebaseUser(user);
       hasMergedLocalOnLoginRef.current = false;
-
       if (!user) {
         cloudIdsRef.current = new Set();
         setLastSyncedAt(null);
         setIsSyncingCloud(false);
-        return;
+      } else {
+        setAuthError('');
       }
+    });
+    return () => unsubAuth();
+  }, []);
 
-      setAuthError('');
-      setIsSyncingCloud(true);
+  useEffect(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
+      cloudIdsRef.current = new Set();
+      setIsSyncingCloud(false);
+      return;
+    }
 
-      // Sync verified Google profile to isolated /users/{uid}/private/info
-      void syncUserProfile(user).catch(() => {});
+    setIsSyncingCloud(true);
+    void syncUserProfile(firebaseUser).catch(() => {});
 
-      unsubDownloads = subscribeUserDownloads(
-        user.uid,
-        (cloudRecords) => {
-          const cloudIds = new Set(cloudRecords.map((r) => r.id));
-          cloudIdsRef.current = cloudIds;
+    const unsubDownloads = subscribeUserDownloads(
+      firebaseUser.uid,
+      (cloudRecords) => {
+        const cloudIds = new Set(cloudRecords.map((r) => r.id));
+        cloudIdsRef.current = cloudIds;
 
-          const existingLocal = historyRef.current;
-          if (!hasMergedLocalOnLoginRef.current) {
-            hasMergedLocalOnLoginRef.current = true;
-            const localToUpload = existingLocal
-              .filter((item) => !cloudIds.has(sanitizeDownloadId(item.id)))
-              .map((item) => toCloudDownload(item));
+        const existingLocal = historyRef.current;
+        if (!hasMergedLocalOnLoginRef.current) {
+          hasMergedLocalOnLoginRef.current = true;
+          const localToUpload = existingLocal
+            .filter((item) => !cloudIds.has(sanitizeDownloadId(item.id)))
+            .map((item) => toCloudDownload(item));
 
-            if (localToUpload.length > 0) {
-              void uploadDownloadItems(user.uid, localToUpload, cloudIds)
-                .then(() => {
-                  setLastSyncedAt(Date.now());
-                })
-                .catch(() => {})
-                .finally(() => {
-                  setIsSyncingCloud(false);
-                });
-            } else {
-              setLastSyncedAt(Date.now());
-              setIsSyncingCloud(false);
-            }
+          if (localToUpload.length > 0) {
+            void uploadDownloadItems(firebaseUser.uid, localToUpload, cloudIds)
+              .then(() => {
+                setLastSyncedAt(Date.now());
+              })
+              .catch(() => {})
+              .finally(() => {
+                setIsSyncingCloud(false);
+              });
           } else {
             setLastSyncedAt(Date.now());
             setIsSyncingCloud(false);
           }
-
-          const freshIds = new Set(
-            existingLocal.filter((h) => h.fresh).map((h) => sanitizeDownloadId(h.id))
-          );
-          const localThumbById = new Map<string, string>();
-          for (const h of existingLocal) {
-            if (h.thumb) localThumbById.set(sanitizeDownloadId(h.id), h.thumb);
-          }
-
-          const cloudMapped: HistoryEntry[] = cloudRecords.map((r) => ({
-            id: r.id,
-            n: r.name,
-            enName: r.enName,
-            a: r.isAudio,
-            fresh: freshIds.has(r.id),
-            sourceUrl: r.sourceUrl,
-            platform: r.platform,
-            sizeText: r.sizeText,
-            thumb: localThumbById.get(r.id),
-            createdAtMs: r.createdAtMs,
-            synced: true,
-          }));
-
-          const pendingLocals = existingLocal
-            .filter((item) => !cloudIds.has(sanitizeDownloadId(item.id)))
-            .map((item) => ({
-              ...item,
-              createdAtMs: item.createdAtMs || Date.now(),
-            }));
-
-          const merged = [...pendingLocals, ...cloudMapped].sort(
-            (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
-          );
-          setHistory(merged);
-        },
-        () => {
+        } else {
+          setLastSyncedAt(Date.now());
           setIsSyncingCloud(false);
         }
-      );
-    });
+
+        const freshIds = new Set(
+          existingLocal.filter((h) => h.fresh).map((h) => sanitizeDownloadId(h.id))
+        );
+        const localThumbById = new Map<string, string>();
+        for (const h of existingLocal) {
+          if (h.thumb) localThumbById.set(sanitizeDownloadId(h.id), h.thumb);
+        }
+
+        const cloudMapped: HistoryEntry[] = cloudRecords.map((r) => ({
+          id: r.id,
+          n: r.name,
+          enName: r.enName,
+          a: r.isAudio,
+          fresh: freshIds.has(r.id),
+          sourceUrl: r.sourceUrl,
+          platform: r.platform,
+          sizeText: r.sizeText,
+          thumb: localThumbById.get(r.id),
+          createdAtMs: r.createdAtMs,
+          synced: true,
+        }));
+
+        const pendingLocals = existingLocal
+          .filter((item) => !cloudIds.has(sanitizeDownloadId(item.id)))
+          .map((item) => ({
+            ...item,
+            createdAtMs: item.createdAtMs || Date.now(),
+          }));
+
+        const merged = [...pendingLocals, ...cloudMapped].sort(
+          (a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0)
+        );
+        setHistory(merged);
+      },
+      () => {
+        setIsSyncingCloud(false);
+      }
+    );
 
     return () => {
-      if (unsubDownloads) unsubDownloads();
-      unsubAuth();
+      unsubDownloads();
     };
-  }, []);
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified, verifyTick]);
 
   // --- Clipboard & Share Sheet Catcher State ---
   const [caughtVideo, setCaughtVideo] = useState<CaughtVideoInfo | null>(null);
@@ -1809,17 +1834,29 @@ export default function App() {
     } catch {}
   }, [theme]);
 
-  // Sync Accent Color
+  // Sync Accent Color (persisted across sessions; works reliably in both Light and Dark mode)
   useEffect(() => {
     const root = document.documentElement;
-    if (accKey === 'violet') {
-      delete root.dataset.acc;
-      root.style.removeProperty('--ab');
-    } else {
-      root.dataset.acc = accKey;
-      root.style.setProperty('--ab', ACC_LABELS[accKey].color);
-    }
+    const color = ACC_LABELS[accKey]?.color || ACC_LABELS.green.color;
+    root.dataset.acc = accKey;
+    root.style.setProperty('--ab', color);
+    try {
+      localStorage.setItem('tanzeelati-acc', accKey);
+    } catch {}
   }, [accKey]);
+
+  // Sync Tab Dock Position
+  useEffect(() => {
+    const root = document.documentElement;
+    if (dockPos === 'top') {
+      root.dataset.dock = 'top';
+    } else {
+      delete root.dataset.dock;
+    }
+    try {
+      localStorage.setItem('tanzeelati-dock', dockPos);
+    } catch {}
+  }, [dockPos]);
 
   // WhatsApp Statuses Loaders & Savers
   const loadWhatsAppStatusesNative = async () => {
@@ -2331,9 +2368,10 @@ export default function App() {
       const res = await fetch(directMediaUrl, { signal: controller.signal });
       if (!res.ok) throw new Error('STREAM_FETCH_FAILED');
 
+      const upstreamCt = (res.headers.get('content-type') || '').toLowerCase();
       const total = Number(res.headers.get('content-length')) || 0;
       const reader = res.body?.getReader();
-      let blobUrl = '';
+      let rawBlob: Blob;
 
       if (reader) {
         const chunks: Uint8Array[] = [];
@@ -2353,27 +2391,69 @@ export default function App() {
               const bps = dt > 0 ? (received - lastBytes) / dt : 0;
               const mbps = (bps / (1024 * 1024)).toFixed(1);
               setSpeedVal(Number(mbps) > 0 ? mbps : '0.1');
+              const dlCap = isAudio ? 82 : 98;
               if (total > 0) {
-                setProgress(Math.min(98, Math.round((received / total) * 100)));
+                setProgress(Math.min(dlCap, Math.round((received / total) * dlCap)));
                 setEtaSec(bps > 0 ? Math.max(1, Math.round((total - received) / bps)) : null);
               } else {
-                setProgress((prev) => Math.min(95, prev + 3));
+                setProgress((prev) => Math.min(dlCap - 3, prev + 3));
               }
               lastTick = now;
               lastBytes = received;
             }
           }
         }
-        const blob = new Blob(chunks as BlobPart[], { type: isAudio ? 'audio/mpeg' : 'video/mp4' });
-        blobUrl = URL.createObjectURL(blob);
+        rawBlob = new Blob(chunks as BlobPart[], {
+          type: upstreamCt || (isAudio ? 'application/octet-stream' : 'video/mp4'),
+        });
       } else {
-        const blob = await res.blob();
-        blobUrl = URL.createObjectURL(blob);
+        rawBlob = await res.blob();
       }
 
+      let finalBlob = rawBlob;
+      let finalFilename = filename;
+
+      if (isAudio) {
+        setDlPhase('extracting');
+        setProgress(88);
+        setEtaSec(2);
+        let converted = false;
+        try {
+          const tcRes = await fetch(
+            apiUrl(`/api/audio/transcode?quality=${encodeURIComponent(formatKey)}`),
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Audio-Quality': formatKey,
+              },
+              body: rawBlob,
+              signal: AbortSignal.timeout(90000),
+            }
+          );
+          const tcCt = (tcRes.headers.get('content-type') || '').toLowerCase();
+          if (tcRes.ok && !tcCt.includes('application/json') && !tcCt.includes('text/html')) {
+            finalBlob = await tcRes.blob();
+            converted = finalBlob.size > 0;
+          }
+        } catch {}
+
+        if (!converted) {
+          // Preserve genuine container extension if transcoding service is unavailable
+          if (upstreamCt.includes('mp4') || /\.m4a(\?|$)/i.test(directMediaUrl)) {
+            finalFilename = `${safeTitle}.m4a`;
+          } else if (upstreamCt.includes('webm')) {
+            finalFilename = `${safeTitle}.webm`;
+          } else if (upstreamCt.includes('ogg') || upstreamCt.includes('opus')) {
+            finalFilename = `${safeTitle}.opus`;
+          }
+        }
+      }
+
+      const blobUrl = URL.createObjectURL(finalBlob);
       const a = document.createElement('a');
       a.href = blobUrl;
-      a.download = filename;
+      a.download = finalFilename;
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
@@ -2385,12 +2465,13 @@ export default function App() {
       setProgress(100);
       setDlPhase('complete');
       setEtaSec(0);
+      setActiveDlMeta((prev) => (prev ? { ...prev, filename: finalFilename } : prev));
       setShowRes(true);
 
       const curT = UI_TEXT[langRef.current];
       const newEntry: HistoryEntry = {
         id: uid(),
-        n: filename,
+        n: finalFilename,
         a: isAudio,
         fresh: true,
         sourceUrl: cleanTarget,
@@ -2400,7 +2481,7 @@ export default function App() {
         createdAtMs: Date.now(),
       };
       recordNewHistoryEntry(newEntry);
-      triggerToast(curT.completedToastTitle, curT.completedToastBody(filename.slice(0, 28)));
+      triggerToast(curT.completedToastTitle, curT.completedToastBody(finalFilename.slice(0, 28)));
     } catch {
       activeJobIdRef.current = null;
       setIsDownloading(false);
@@ -2505,12 +2586,20 @@ export default function App() {
           const safeTitle = sanitizeBaseFilename(
             trimmedCustomStem || meta?.title || (isAudio ? 'audio' : 'video')
           );
-          const streamUrlLower = (chosen?.directUrl || '').toLowerCase();
-          const isM4aStream =
-            formatKey === 'm4a' ||
-            /mime=audio(%2f|\/)mp4|googlevideo\.com|\.m4a(\?|$)|\.mp4(\?|$)/.test(streamUrlLower);
-          const ext = isAudio ? (isM4aStream ? 'm4a' : 'mp3') : 'mp4';
-          const mimeType = isAudio ? (ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg') : 'video/mp4';
+          const ext = isAudio
+            ? formatKey === 'm4a'
+              ? 'm4a'
+              : formatKey === 'opus'
+                ? 'opus'
+                : 'mp3'
+            : 'mp4';
+          const mimeType = isAudio
+            ? ext === 'm4a'
+              ? 'audio/mp4'
+              : ext === 'opus'
+                ? 'audio/ogg'
+                : 'audio/mpeg'
+            : 'video/mp4';
           const filename = `${safeTitle}.${ext}`;
 
           progressListenerHandle = await TanzeelatiMedia.addListener('downloadProgress', (ev) => {
@@ -2531,6 +2620,7 @@ export default function App() {
             qualityKey: formatKey,
             filename,
             mimeType,
+            transcodeUrl: isAudio ? apiUrl('/api/audio/transcode') : undefined,
             isAudio,
           });
 
@@ -2543,6 +2633,7 @@ export default function App() {
           setShowRes(true);
 
           const entryName = res.filename || filename;
+          setActiveDlMeta((prev) => (prev ? { ...prev, filename: entryName } : prev));
           const curT = UI_TEXT[langRef.current];
           const newEntry: HistoryEntry = {
             id: uid(),
@@ -2644,6 +2735,7 @@ export default function App() {
                   qualityKey: formatKey,
                   filename: entryName,
                   mimeType,
+                  alreadyTranscoded: true,
                   isAudio,
                 });
               } catch {
@@ -2858,19 +2950,12 @@ export default function App() {
     }
   };
 
-  const handleThemeToggle = (e?: React.MouseEvent) => {
-    setSpinThm(true);
-    setTimeout(() => setSpinThm(false), 700);
-    const next: 'light' | 'dark' = isDarkNow() ? 'light' : 'dark';
-    const apply = () => {
-      setThemeState(next);
-      document.documentElement.dataset.theme = next;
-    };
+  const runThemeTransition = (apply: () => void, el?: HTMLElement | null) => {
     const doc = document as any;
     const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (doc.startViewTransition && !reduced) {
       try {
-        const r = e && e.currentTarget ? (e.currentTarget as HTMLElement).getBoundingClientRect() : null;
+        const r = el ? el.getBoundingClientRect() : null;
         const x = r ? r.left + r.width / 2 : window.innerWidth / 2;
         const y = r ? r.top + r.height / 2 : 0;
         const rad = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
@@ -2888,7 +2973,47 @@ export default function App() {
         return;
       } catch {}
     }
+    if (!reduced) {
+      document.documentElement.classList.add('tt');
+      apply();
+      setTimeout(() => document.documentElement.classList.remove('tt'), 550);
+      return;
+    }
     apply();
+  };
+
+  const handleThemeToggle = (e?: React.MouseEvent) => {
+    setSpinThm(true);
+    setTimeout(() => setSpinThm(false), 700);
+    const next: 'light' | 'dark' = isDarkNow() ? 'light' : 'dark';
+    runThemeTransition(() => {
+      setThemeState(next);
+      document.documentElement.dataset.theme = next;
+    }, e?.currentTarget as HTMLElement | undefined);
+  };
+
+  const handleThemeChipSelect = (nextTheme: 'auto' | 'light' | 'dark', el?: HTMLElement | null) => {
+    setSpinThm(true);
+    setTimeout(() => setSpinThm(false), 700);
+    runThemeTransition(() => {
+      setThemeState(nextTheme);
+      if (nextTheme === 'auto') {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = nextTheme;
+      }
+    }, el);
+  };
+
+  const handleAccSelect = (nextAcc: string) => {
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!reduced) {
+      document.documentElement.classList.add('tt');
+      setAccKey(nextAcc);
+      setTimeout(() => document.documentElement.classList.remove('tt'), 550);
+    } else {
+      setAccKey(nextAcc);
+    }
   };
 
   const handleLanguageSwitch = (nextLang: AppLang) => {
@@ -2896,10 +3021,117 @@ export default function App() {
     setLang(nextLang);
   };
 
+  const EMAIL_RE = /^\S+@\S+\.\S+$/;
+
+  const mapFirebaseAuthError = (err: any): string => {
+    const code = typeof err?.code === 'string' ? err.code : '';
+    if (code === 'auth/invalid-email') return t.authErrInvalidEmail;
+    if (code === 'auth/weak-password') return t.authErrShortPassword;
+    if (code === 'auth/email-already-in-use') return t.authErrEmailInUse;
+    if (
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found' ||
+      code === 'auth/invalid-credential'
+    ) {
+      return t.authErrWrongCredentials;
+    }
+    if (code === 'auth/operation-not-allowed') return t.authErrProviderDisabled;
+    if (code === 'auth/too-many-requests') return t.authErrTooManyRequests;
+    return t.googleAuthFailed;
+  };
+
+  const handleEmailAuthSubmit = async () => {
+    if (isSubmittingEmailAuth) return;
+    const email = authEmail.trim();
+    const password = authPassword;
+    setAuthError('');
+    setAuthInfo('');
+
+    if (!EMAIL_RE.test(email)) {
+      setAuthError(t.authErrInvalidEmail);
+      return;
+    }
+    if (password.length < 6) {
+      setAuthError(t.authErrShortPassword);
+      return;
+    }
+
+    setIsSubmittingEmailAuth(true);
+    try {
+      if (authMode === 'up') {
+        const cred = await signUpWithEmail(email, password, authName);
+        setFirebaseUser(cred.user);
+        setAuthPassword('');
+        setAuthName('');
+        triggerToast(t.accountToastTitle, t.authSignedUpToast);
+      } else {
+        const cred = await signInWithEmail(email, password);
+        setFirebaseUser(cred.user);
+        setAuthPassword('');
+        triggerToast(t.accountToastTitle, t.authSignedInToast);
+      }
+    } catch (err: any) {
+      setAuthError(mapFirebaseAuthError(err));
+    } finally {
+      setIsSubmittingEmailAuth(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    const email = authEmail.trim();
+    setAuthInfo('');
+    if (!EMAIL_RE.test(email)) {
+      setAuthError(t.authErrInvalidEmail);
+      return;
+    }
+    setAuthError('');
+    try {
+      await resetPasswordWithEmail(email);
+      setAuthInfo(t.authResetSent);
+    } catch (err: any) {
+      setAuthError(mapFirebaseAuthError(err) || t.authResetFailed);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    if (isCheckingVerify) return;
+    setIsCheckingVerify(true);
+    setAuthError('');
+    setAuthInfo('');
+    try {
+      const reloaded = await reloadAuthUser();
+      if (reloaded) {
+        setFirebaseUser(reloaded);
+        if (reloaded.emailVerified) {
+          setVerifyTick((v) => v + 1);
+          triggerToast(t.syncToastTitle, t.authVerifiedNowToast);
+        } else {
+          setAuthError(t.authNotVerifiedYet);
+        }
+      }
+    } catch {
+      setAuthError(t.syncErrorBody);
+    } finally {
+      setIsCheckingVerify(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (!firebaseUser) return;
+    setAuthError('');
+    try {
+      await resendVerificationEmail(firebaseUser);
+      setAuthInfo(t.authVerifyResentInfo);
+    } catch (err: any) {
+      setAuthError(mapFirebaseAuthError(err));
+    }
+  };
+
   // Firebase Google Account handlers
   const handleGoogleAuth = async () => {
     if (isSigningInGoogle) return;
     setAuthError('');
+    setAuthInfo('');
     setIsSigningInGoogle(true);
     try {
       await signInWithGoogle();
@@ -2919,7 +3151,7 @@ export default function App() {
   };
 
   const handleSyncNow = async () => {
-    if (!firebaseUser || isSyncingCloud) return;
+    if (!firebaseUser || !firebaseUser.emailVerified || isSyncingCloud) return;
     setIsSyncingCloud(true);
     try {
       await syncUserProfile(firebaseUser);
@@ -2941,6 +3173,8 @@ export default function App() {
   const handleUnlink = async () => {
     try {
       await signOutGoogle();
+      setAuthError('');
+      setAuthInfo('');
       try {
         localStorage.removeItem('link-v1');
       } catch {}
@@ -2951,6 +3185,10 @@ export default function App() {
   };
 
   const isLinked = Boolean(firebaseUser);
+  const isGoogleLinked = Boolean(
+    firebaseUser?.providerData?.some((p) => p.providerId === 'google.com')
+  );
+  const isEmailVerified = Boolean(firebaseUser?.emailVerified);
   const linkedEmail = firebaseUser?.email || '';
   const linkedPhoto = firebaseUser?.photoURL || '';
   const linkedDisplayName =
@@ -3045,15 +3283,13 @@ export default function App() {
         {/* Tab: Download (#pD) */}
         <div id="pD" className={`${curTab === 'D' ? '' : 'hide'} ${tabDirection}`}>
           <section className="card">
-            <label className="t" htmlFor="url">
-              {t.videoUrlLabel}
-            </label>
             <div className="row">
               <div className="url-wrap">
                 <input
                   type="text"
                   id="url"
                   placeholder="https://"
+                  aria-label={t.videoUrlLabel}
                   inputMode="url"
                   autoComplete="off"
                   value={url}
@@ -3222,9 +3458,9 @@ export default function App() {
                 </div>
               </div>
             </div>
-          </section>
 
-          <section className="card">
+            <div className="dl-card-sep" />
+
             {/* Segmented control with animated sliding pill */}
             <div className="mt" id="mt" data-m={mode} role="tablist">
               <span className="pill"></span>
@@ -3246,9 +3482,6 @@ export default function App() {
               </button>
             </div>
 
-            <label className="t" id="qLbl">
-              {t.qualityLabel}
-            </label>
             <div className={`dd ${ddOpen ? 'open' : ''}`} id="dd">
               <button
                 className="dd-btn"
@@ -3256,7 +3489,7 @@ export default function App() {
                 type="button"
                 aria-haspopup="listbox"
                 aria-expanded={ddOpen}
-                aria-labelledby="qLbl ddVal"
+                aria-label={t.qualityLabel}
                 onClick={() => setDdOpen(!ddOpen)}
               >
                 <span className="dd-btn-val" id="ddVal">
@@ -3279,7 +3512,7 @@ export default function App() {
                 </svg>
               </button>
               <div className="dd-list">
-                <ul id="ddList" role="listbox" aria-labelledby="qLbl">
+                <ul id="ddList" role="listbox" aria-label={t.qualityLabel}>
                   {activeQualityList().map(([v, labelText, , sizeText]) => (
                     <li
                       key={v}
@@ -3313,11 +3546,8 @@ export default function App() {
                 </ul>
               </div>
             </div>
-            <p className="hint" id="hint">
-              {HINTS[mode]}
-            </p>
 
-            {(() => {
+            {(url.trim().length > 0 || isRevealed || Boolean(customVideoMeta)) && (() => {
               const selectedTuple = getQualityTuple(qv);
               const rawOpts = mode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
               const matchedOpt = rawOpts?.find((o) => o.key === qv) || rawOpts?.[0];
@@ -3511,9 +3741,9 @@ export default function App() {
           <section className="card wa-head-card">
             <div className="wa-head-top">
               <div className="wa-head-brand">
-                <EmojiIcon name="whatsapp" size={32} />
+                <EmojiIcon name="whatsapp" size={30} />
                 <div style={{ minWidth: 0 }}>
-                  <b style={{ fontSize: '17px', display: 'block', lineHeight: 1.3 }}>{t.waTitle}</b>
+                  <b style={{ fontSize: '16.5px', display: 'block', lineHeight: 1.3 }}>{t.waTitle}</b>
                   <span className="sub" style={{ fontSize: '13px', display: 'block' }}>
                     {t.waSubtitle}
                   </span>
@@ -3563,15 +3793,13 @@ export default function App() {
                 </button>
               </div>
             )}
-          </section>
 
-          {/* User Switch: Choose whether to download Video Statuses or Photos Only */}
-          <section className="card">
-            <div className="wa-toggle-row">
+            {/* User Switch: Choose whether to download Video Statuses or Photos Only */}
+            <div className="wa-divider wa-toggle-row">
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                <EmojiIcon name="video" size={22} />
+                <EmojiIcon name="video" size={20} />
                 <div style={{ minWidth: 0 }}>
-                  <b style={{ display: 'block', fontSize: '15px' }}>{t.waIncludeVideosTitle}</b>
+                  <b style={{ display: 'block', fontSize: '14.5px' }}>{t.waIncludeVideosTitle}</b>
                   <span className="sub" style={{ fontSize: '12.5px', display: 'block', marginTop: '2px' }}>
                     {waIncludeVideos ? t.waIncludeVideosDescOn : t.waIncludeVideosDescOff}
                   </span>
@@ -4028,40 +4256,154 @@ export default function App() {
                 </div>
               )}
 
-              {/* Sub-page: Theme */}
-              {hSub === 'theme' && (
-                <>
-                  <div className="card">
-                    <div className="chips">
-                      {(['auto', 'light', 'dark'] as const).map((k) => (
-                        <button
-                          key={k}
-                          className={`chip ${theme === k ? 'on' : ''}`}
-                          onClick={() => setThemeState(k)}
-                        >
-                          {TH_LABELS[lang][k]}
-                        </button>
-                      ))}
+              {/* Sub-page: Theme (Injazati Appearance options) */}
+              {hSub === 'theme' && (() => {
+                const renderDockPhoneIcon = (pos: 'bottom' | 'top') => (
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <rect
+                      x="6"
+                      y="2.5"
+                      width="12"
+                      height="19"
+                      rx="2.6"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      opacity="0.7"
+                    />
+                    <rect
+                      x="8.2"
+                      y={pos === 'top' ? '5' : '16.5'}
+                      width="7.6"
+                      height="2.4"
+                      rx="1.2"
+                      fill="var(--acc)"
+                    />
+                  </svg>
+                );
+
+                const accLabel = ACC_LABELS[accKey]
+                  ? lang === 'ar'
+                    ? ACC_LABELS[accKey].ar
+                    : ACC_LABELS[accKey].en
+                  : '';
+
+                return (
+                  <>
+                    {/* Card 1: Auto / Light / Dark */}
+                    <div className="card">
+                      <div className="chips pill-chips">
+                        {(['auto', 'light', 'dark'] as const).map((k) => (
+                          <button
+                            key={k}
+                            type="button"
+                            className={`chip ${theme === k ? 'on' : ''}`}
+                            onClick={(e) => handleThemeChipSelect(k, e.currentTarget)}
+                          >
+                            {TH_LABELS[lang][k]}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                  <div className="card">
-                    <b>{t.appColor}</b>
-                    <div className="sw" role="radiogroup" aria-label={t.appColor}>
-                      {Object.keys(ACC_LABELS).map((c) => (
-                        <button
-                          key={c}
-                          className="dot"
-                          style={{ '--c': ACC_LABELS[c].color } as React.CSSProperties}
-                          role="radio"
-                          aria-checked={accKey === c}
-                          aria-label={lang === 'ar' ? ACC_LABELS[c].ar : ACC_LABELS[c].en}
-                          onClick={() => setAccKey(c)}
-                        ></button>
-                      ))}
+
+                    {/* Card 2: App Color Dropdown */}
+                    <div className="card">
+                      <b className="theme-card-title">{t.appColor}</b>
+                      <button
+                        type="button"
+                        className="fdd theme-fdd"
+                        aria-expanded={themeDd === 'color'}
+                        onClick={() => setThemeDd(themeDd === 'color' ? null : 'color')}
+                      >
+                        <span className="theme-dd-val">
+                          <span
+                            className="theme-swatch"
+                            style={{ background: ACC_LABELS[accKey]?.color || ACC_LABELS.green.color }}
+                          />
+                          <span>{accLabel}</span>
+                        </span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M6 9l6 6 6-6" />
+                        </svg>
+                      </button>
+                      {themeDd === 'color' && (
+                        <div className="fpanel" role="listbox" aria-label={t.appColor}>
+                          {Object.keys(ACC_LABELS).map((c) => {
+                            const active = accKey === c;
+                            return (
+                              <button
+                                key={c}
+                                type="button"
+                                className={`fi ${active ? 'on' : ''}`}
+                                onClick={() => {
+                                  handleAccSelect(c);
+                                  setThemeDd(null);
+                                }}
+                              >
+                                <span className="theme-opt-left">
+                                  <span className="theme-swatch" style={{ background: ACC_LABELS[c].color }} />
+                                  <span>{lang === 'ar' ? ACC_LABELS[c].ar : ACC_LABELS[c].en}</span>
+                                </span>
+                                {active && (
+                                  <svg className="theme-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="20 6 9 17 4 12" />
+                                  </svg>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </>
-              )}
+
+                    {/* Card 3: Tab Bar Position Dropdown */}
+                    <div className="card">
+                      <b className="theme-card-title">{t.dockPositionTitle}</b>
+                      <button
+                        type="button"
+                        className="fdd theme-fdd"
+                        aria-expanded={themeDd === 'dock'}
+                        onClick={() => setThemeDd(themeDd === 'dock' ? null : 'dock')}
+                      >
+                        <span className="theme-dd-val">
+                          {renderDockPhoneIcon(dockPos)}
+                          <span>{dockPos === 'top' ? t.dockTopLabel : t.dockBottomLabel}</span>
+                        </span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M6 9l6 6 6-6" />
+                        </svg>
+                      </button>
+                      {themeDd === 'dock' && (
+                        <div className="fpanel" role="listbox" aria-label={t.dockPositionTitle}>
+                          {(['bottom', 'top'] as const).map((p) => {
+                            const active = dockPos === p;
+                            return (
+                              <button
+                                key={p}
+                                type="button"
+                                className={`fi ${active ? 'on' : ''}`}
+                                onClick={() => {
+                                  setDockPos(p);
+                                  setThemeDd(null);
+                                }}
+                              >
+                                <span className="theme-opt-left">
+                                  {renderDockPhoneIcon(p)}
+                                  <span>{p === 'top' ? t.dockTopLabel : t.dockBottomLabel}</span>
+                                </span>
+                                {active && (
+                                  <svg className="theme-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="20 6 9 17 4 12" />
+                                  </svg>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
 
               {/* Sub-page: Font */}
               {hSub === 'font' && (
@@ -4235,7 +4577,7 @@ export default function App() {
                 </>
               )}
 
-              {/* Sub-page: Link Google Account */}
+              {/* Sub-page: Link Account (Sign in / Create account + Sync with Google) */}
               {hSub === 'link' && (
                 <div className="card">
                   {isLinked ? (
@@ -4244,7 +4586,7 @@ export default function App() {
                         {linkedPhoto ? (
                           <img
                             src={linkedPhoto}
-                            alt={linkedDisplayName || 'Google'}
+                            alt={linkedDisplayName || 'Account'}
                             referrerPolicy="no-referrer"
                             style={{
                               width: '44px',
@@ -4261,12 +4603,14 @@ export default function App() {
                               width: '44px',
                               height: '44px',
                               fontSize: '20px',
-                              background: '#fff',
-                              color: '#4285f4',
-                              borderColor: 'var(--line)',
+                              background: isGoogleLinked ? '#fff' : 'var(--accbg)',
+                              color: isGoogleLinked ? '#4285f4' : 'var(--acc)',
+                              borderColor: isGoogleLinked ? 'var(--line)' : 'transparent',
                             }}
                           >
-                            G
+                            {isGoogleLinked
+                              ? 'G'
+                              : Array.from(linkedDisplayName || linkedEmail || '?')[0]}
                           </span>
                         )}
                         <div style={{ flex: 1, minWidth: 0 }}>
@@ -4280,71 +4624,205 @@ export default function App() {
                               {linkedEmail}
                             </div>
                           )}
-                          <div style={{ color: 'var(--ok)', fontSize: '13px', marginTop: '2px' }}>
-                            {t.linked}
+                          <div style={{ color: isEmailVerified ? 'var(--ok)' : 'var(--acc)', fontSize: '13px', marginTop: '2px' }}>
+                            {isGoogleLinked ? t.linkedGoogle : t.linked}
                           </div>
                         </div>
                       </div>
 
-                      <div className="sync">
-                        <span className="sub">
-                          {isSyncingCloud
-                            ? t.syncing
-                            : lastSyncedAt
-                              ? `${t.synced} (${history.length})`
-                              : t.synced}
-                        </span>
-                        <button
-                          className="chip"
-                          style={{ flex: 'none' }}
-                          onClick={handleSyncNow}
-                          disabled={isSyncingCloud}
-                        >
-                          {isSyncingCloud ? t.syncing : t.syncNow}
-                        </button>
-                      </div>
+                      {isEmailVerified ? (
+                        <div className="sync">
+                          <span className="sub">
+                            {isSyncingCloud
+                              ? t.syncing
+                              : lastSyncedAt
+                                ? `${t.synced} (${history.length})`
+                                : t.synced}
+                          </span>
+                          <button
+                            type="button"
+                            className="chip"
+                            style={{ flex: 'none' }}
+                            onClick={handleSyncNow}
+                            disabled={isSyncingCloud}
+                          >
+                            {isSyncingCloud ? t.syncing : t.syncNow}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="sync" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
+                          <div>
+                            <b style={{ display: 'block', fontSize: '14px', marginBottom: '4px' }}>
+                              {t.authVerifyTitle}
+                            </b>
+                            <div className="sub" style={{ fontSize: '13px', lineHeight: 1.55 }}>
+                              {t.authVerifyDesc}
+                            </div>
+                          </div>
+
+                          {authError && (
+                            <div className="danger" style={{ fontSize: '13px' }}>
+                              {authError}
+                            </div>
+                          )}
+                          {authInfo && (
+                            <div style={{ color: 'var(--ok)', fontSize: '13px' }}>
+                              {authInfo}
+                            </div>
+                          )}
+
+                          <div className="row">
+                            <button
+                              type="button"
+                              style={{ flex: 1 }}
+                              onClick={handleCheckVerification}
+                              disabled={isCheckingVerify}
+                            >
+                              {isCheckingVerify ? t.authSubmitting : t.authVerifyRefreshBtn}
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost"
+                              style={{ flex: 1 }}
+                              onClick={handleResendVerification}
+                            >
+                              {t.authVerifyResendBtn}
+                            </button>
+                          </div>
+
+                          <div className="or" style={{ margin: '4px 0' }}>{t.authOrDivider}</div>
+
+                          <button
+                            type="button"
+                            className="ghost gbtn"
+                            onClick={handleGoogleAuth}
+                            disabled={isSigningInGoogle}
+                          >
+                            <span
+                              className="badge"
+                              style={{
+                                width: '24px',
+                                height: '24px',
+                                fontSize: '13px',
+                                background: '#fff',
+                                color: '#4285f4',
+                              }}
+                            >
+                              G
+                            </span>
+                            <span>{isSigningInGoogle ? t.signingInGoogle : t.syncWithGoogleBtn}</span>
+                          </button>
+                        </div>
+                      )}
 
                       <button
+                        type="button"
                         className="ghost danger"
                         style={{ width: '100%', marginTop: '14px' }}
                         onClick={handleUnlink}
                       >
                         {t.signOut}
                       </button>
-                      <div className="sub" style={{ marginTop: '12px' }}>
-                        {t.linkNoteSignedIn}
-                      </div>
+                      {isEmailVerified && (
+                        <div className="sub" style={{ marginTop: '12px' }}>
+                          {t.linkNoteSignedIn}
+                        </div>
+                      )}
                     </>
                   ) : (
                     <>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
-                        <span
-                          className="badge"
-                          style={{
-                            width: '44px',
-                            height: '44px',
-                            fontSize: '20px',
-                            background: '#fff',
-                            color: '#4285f4',
-                            borderColor: 'var(--line)',
-                          }}
-                        >
-                          G
-                        </span>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <b style={{ display: 'block', fontSize: '15.5px' }}>{t.googleSignInTitle}</b>
-                        </div>
+                      <div className="chips">
+                        {(
+                          [
+                            ['in', t.authTabSignIn],
+                            ['up', t.authTabSignUp],
+                          ] as const
+                        ).map(([modeVal, label]) => (
+                          <button
+                            key={modeVal}
+                            type="button"
+                            className={`chip ${authMode === modeVal ? 'on' : ''}`}
+                            onClick={() => {
+                              setAuthMode(modeVal);
+                              setAuthError('');
+                              setAuthInfo('');
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))}
                       </div>
 
-                      <div className="sub" style={{ lineHeight: 1.65, marginBottom: '14px' }}>
-                        {t.googleSignInDesc}
+                      {authMode === 'up' && (
+                        <div className="row" style={{ marginTop: '10px' }}>
+                          <input
+                            type="text"
+                            placeholder={t.authNamePlaceholder}
+                            autoComplete="name"
+                            value={authName}
+                            onChange={(e) => setAuthName(e.target.value)}
+                            style={{ direction: lang === 'ar' ? 'rtl' : 'ltr', textAlign: 'start' }}
+                          />
+                        </div>
+                      )}
+
+                      <div className="row" style={{ marginTop: '10px' }}>
+                        <input
+                          type="email"
+                          placeholder={t.authEmailPlaceholder}
+                          autoComplete="email"
+                          value={authEmail}
+                          onChange={(e) => setAuthEmail(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="row" style={{ marginTop: '10px' }}>
+                        <input
+                          type="password"
+                          placeholder={t.authPasswordPlaceholder}
+                          autoComplete={authMode === 'up' ? 'new-password' : 'current-password'}
+                          value={authPassword}
+                          onChange={(e) => setAuthPassword(e.target.value)}
+                          onKeyDown={(e) => e.key === 'Enter' && void handleEmailAuthSubmit()}
+                        />
                       </div>
 
                       {authError && (
-                        <div className="danger" style={{ fontSize: '13px', marginBottom: '10px' }}>
+                        <div className="danger" style={{ fontSize: '13px', marginTop: '8px' }}>
                           {authError}
                         </div>
                       )}
+
+                      {authInfo && (
+                        <div style={{ color: 'var(--ok)', fontSize: '13px', marginTop: '8px' }}>
+                          {authInfo}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        style={{ width: '100%', marginTop: '12px' }}
+                        onClick={handleEmailAuthSubmit}
+                        disabled={isSubmittingEmailAuth}
+                      >
+                        {isSubmittingEmailAuth
+                          ? t.authSubmitting
+                          : authMode === 'up'
+                            ? t.authCreateAccountBtn
+                            : t.authSignInBtn}
+                      </button>
+
+                      {authMode === 'in' && (
+                        <button
+                          type="button"
+                          className="linkbtn"
+                          onClick={handlePasswordReset}
+                        >
+                          {t.authForgotPasswordBtn}
+                        </button>
+                      )}
+
+                      <div className="or">{t.authOrDivider}</div>
 
                       <button
                         type="button"
@@ -4364,7 +4842,7 @@ export default function App() {
                         >
                           G
                         </span>
-                        <span>{isSigningInGoogle ? t.signingInGoogle : t.continueWithGoogle}</span>
+                        <span>{isSigningInGoogle ? t.signingInGoogle : t.syncWithGoogleBtn}</span>
                       </button>
                     </>
                   )}
@@ -4433,11 +4911,12 @@ export default function App() {
               </div>
 
               <div className="card">
-                <b>{t.settingsTitle}</b>
+                <b className="settings-card-title">{t.settingsTitle}</b>
 
                 {/* 1. Font Row */}
                 <button
-                  className="srow ghost"
+                  type="button"
+                  className="srow"
                   onClick={() => {
                     setHSub('font');
                     setFOpen(false);
@@ -4463,7 +4942,14 @@ export default function App() {
                 </button>
 
                 {/* 2. Theme Row */}
-                <button className="srow ghost" onClick={() => setHSub('theme')}>
+                <button
+                  type="button"
+                  className="srow"
+                  onClick={() => {
+                    setHSub('theme');
+                    setThemeDd(null);
+                  }}
+                >
                   <span className="l">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <circle cx="13.5" cy="6.5" r="1" />
@@ -4485,7 +4971,7 @@ export default function App() {
                 </button>
 
                 {/* 3. Notifications Row */}
-                <button className="srow ghost" onClick={() => setHSub('notif')}>
+                <button type="button" className="srow" onClick={() => setHSub('notif')}>
                   <span className="l">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
@@ -4504,7 +4990,7 @@ export default function App() {
                 </button>
 
                 {/* 4. Link Row */}
-                <button className="srow ghost" onClick={() => setHSub('link')}>
+                <button type="button" className="srow" onClick={() => setHSub('link')}>
                   <span className="l">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71" />
@@ -4523,7 +5009,7 @@ export default function App() {
                 </button>
 
                 {/* 5. Language Row */}
-                <button className="srow ghost" onClick={() => setHSub('lang')}>
+                <button type="button" className="srow" onClick={() => setHSub('lang')}>
                   <span className="l">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <circle cx="12" cy="12" r="10" />
@@ -4542,22 +5028,19 @@ export default function App() {
                   </span>
                 </button>
 
-                <div style={{ marginTop: '14px' }}>
+                <div className="settings-actions-sep">
                   <button
                     type="button"
-                    className="ghost"
-                    style={{ width: '100%' }}
+                    className="sact"
                     onClick={() => setTourStep(0)}
                   >
                     {t.replayTour}
                   </button>
-                </div>
 
-                <div style={{ marginTop: '10px' }}>
                   <button
-                    className="ghost danger"
+                    type="button"
+                    className="sact danger"
                     id="wipe"
-                    style={{ width: '100%' }}
                     onClick={async () => {
                       if (!wipeArm) {
                         setWipeArm(true);
@@ -4565,7 +5048,7 @@ export default function App() {
                       } else {
                         setWipeArm(false);
                         setHistory([]);
-                        if (firebaseUser) {
+                        if (firebaseUser && firebaseUser.emailVerified) {
                           try {
                             await deleteAllUserDownloads(firebaseUser.uid);
                             cloudIdsRef.current = new Set();
@@ -4577,13 +5060,10 @@ export default function App() {
                   >
                     {wipeArm ? t.confirmClearHistory : t.clearHistory}
                   </button>
-                </div>
 
-                <div style={{ marginTop: '10px' }}>
                   <button
                     type="button"
-                    className="ghost danger"
-                    style={{ width: '100%' }}
+                    className="sact danger"
                     onClick={async () => {
                       if (!wipeAllArm) {
                         setWipeAllArm(true);
@@ -4592,13 +5072,17 @@ export default function App() {
                         setWipeAllArm(false);
                         if (firebaseUser) {
                           try {
-                            await eraseAllCloudUserData(firebaseUser.uid);
+                            if (firebaseUser.emailVerified) {
+                              await eraseAllCloudUserData(firebaseUser.uid);
+                            }
                             await signOutGoogle();
                           } catch {}
                         }
                         try {
                           [
                             'tanzeelati-theme',
+                            'tanzeelati-acc',
+                            'tanzeelati-dock',
                             'font-v1',
                             'link-v1',
                             'tanzeelati-commit-sha',

@@ -1,24 +1,27 @@
 {
-  "version": "1.2.9",
-  "build": 12,
-  "date": "2026-11-29",
-  "title": "إعادة تسمية الفيديو قبل التنزيل وإصلاحات فيسبوك وحالات واتساب",
-  "title_ar": "إعادة تسمية الفيديو قبل التنزيل وإصلاحات فيسبوك وحالات واتساب",
-  "title_en": "Pre-Download File Renaming, Facebook & WhatsApp Statuses Fixes",
+  "version": "1.5.0",
+  "build": 15,
+  "date": "2026-12-05",
+  "title": "دعم منصة ثريدز وإصلاح تحويل يوتيوب للصوت",
+  "title_ar": "دعم منصة ثريدز وإصلاح تحويل يوتيوب للصوت",
+  "title_en": "Threads Support & YouTube Audio Conversion Fix",
   "features": [
-    "إضافة إمكانية إعادة تسمية الفيديو أو الملف الصوتي قبل تنزيله من شاشة التحميل أو نافذة الروابط الملتقطة",
-    "إصلاح قراءة وحفظ حالات واتساب وواتساب للأعمال من مجلد .Statuses مع زر مباشر لإظهار الفيديوهات المخفية",
-    "إصلاح تحميل فيديوهات فيسبوك والريلز والروابط المختصرة (share/r و fb.watch) وتحسين دمج الصوت والفيديو على أندرويد"
+    "إضافة دعم كامل لتحميل الفيديوهات والمنشورات الصوتية من منصة ثريدز (threads.net وthreads.com)",
+    "إمكانية تحويل فيديوهات ثريدز واستخراج الصوت منها بصيغ MP3 وM4A وOpus",
+    "إصلاح شامل لمشكلة تحويل فيديوهات يوتيوب إلى صوت (MP3 / Opus / M4A) مع استئناف التحميل التلقائي على أندرويد",
+    "تحسين قائمة المظهر وإزالة خيار شكل شريط التقدم لتجربة أكثر بساطة"
   ],
   "features_ar": [
-    "إضافة إمكانية إعادة تسمية الفيديو أو الملف الصوتي قبل تنزيله من شاشة التحميل أو نافذة الروابط الملتقطة",
-    "إصلاح قراءة وحفظ حالات واتساب وواتساب للأعمال من مجلد .Statuses مع زر مباشر لإظهار الفيديوهات المخفية",
-    "إصلاح تحميل فيديوهات فيسبوك والريلز والروابط المختصرة (share/r و fb.watch) وتحسين دمج الصوت والفيديو على أندرويد"
+    "إضافة دعم كامل لتحميل الفيديوهات والمنشورات الصوتية من منصة ثريدز (threads.net وthreads.com)",
+    "إمكانية تحويل فيديوهات ثريدز واستخراج الصوت منها بصيغ MP3 وM4A وOpus",
+    "إصلاح شامل لمشكلة تحويل فيديوهات يوتيوب إلى صوت (MP3 / Opus / M4A) مع استئناف التحميل التلقائي على أندرويد",
+    "تحسين قائمة المظهر وإزالة خيار شكل شريط التقدم لتجربة أكثر بساطة"
   ],
   "features_en": [
-    "Added pre-download file renaming in both the main Download screen and the Clipboard/Share bottom sheet",
-    "Fixed reading and saving WhatsApp & WhatsApp Business statuses from .Statuses folders with a one-tap button to show hidden videos",
-    "Fixed Facebook Video, Reels, and share link (share/r & fb.watch) extraction plus Android audio/video muxing reliability"
+    "Added full video and voice-post downloading support for Threads (threads.net and threads.com)",
+    "Enabled Threads-to-audio extraction and conversion into MP3, M4A, and Opus formats",
+    "Fixed YouTube-to-audio conversion (MP3 / Opus / M4A) with automatic resume and Android MediaStore saving",
+    "Streamlined Appearance settings by removing the Progress Bar Style option"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/Tanzeelati-Debug.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

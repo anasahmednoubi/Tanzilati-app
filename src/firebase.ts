@@ -3,6 +3,11 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  updateProfile,
   signOut,
   onAuthStateChanged,
   type User,
@@ -125,6 +130,34 @@ export function sanitizeDownloadId(rawId: string): string {
 
 export async function signInWithGoogle() {
   return signInWithPopup(auth, googleProvider);
+}
+
+export async function signInWithEmail(email: string, password: string) {
+  return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+export async function signUpWithEmail(email: string, password: string, displayName?: string) {
+  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+  const cleanName = (displayName || '').trim().slice(0, 120);
+  if (cleanName) {
+    await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+  }
+  await sendEmailVerification(cred.user).catch(() => {});
+  return cred;
+}
+
+export async function resetPasswordWithEmail(email: string) {
+  return sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function resendVerificationEmail(user: User) {
+  return sendEmailVerification(user);
+}
+
+export async function reloadAuthUser(): Promise<User | null> {
+  if (!auth.currentUser) return null;
+  await auth.currentUser.reload();
+  return auth.currentUser;
 }
 
 export async function signOutGoogle() {

@@ -1,27 +1,27 @@
 {
-  "version": "1.5.0",
-  "build": 15,
-  "date": "2026-12-05",
-  "title": "دعم منصة ثريدز وإصلاح تحويل يوتيوب للصوت",
-  "title_ar": "دعم منصة ثريدز وإصلاح تحويل يوتيوب للصوت",
-  "title_en": "Threads Support & YouTube Audio Conversion Fix",
+  "version": "1.6.0",
+  "build": 16,
+  "date": "2026-12-10",
+  "title": "إصلاح شامل للتحميل والصوت من كل المنصات + إيقاف واستكمال التحميل",
+  "title_ar": "إصلاح شامل للتحميل والصوت من كل المنصات + إيقاف واستكمال التحميل",
+  "title_en": "All-Platform Video & Audio Fixes + Pause & Resume Downloads",
   "features": [
-    "إضافة دعم كامل لتحميل الفيديوهات والمنشورات الصوتية من منصة ثريدز (threads.net وthreads.com)",
-    "إمكانية تحويل فيديوهات ثريدز واستخراج الصوت منها بصيغ MP3 وM4A وOpus",
-    "إصلاح شامل لمشكلة تحويل فيديوهات يوتيوب إلى صوت (MP3 / Opus / M4A) مع استئناف التحميل التلقائي على أندرويد",
-    "تحسين قائمة المظهر وإزالة خيار شكل شريط التقدم لتجربة أكثر بساطة"
+    "إصلاح مشاكل استخراج وتحميل الفيديو والصوت (MP3 / M4A / Opus) لجميع المنصات: يوتيوب، فيسبوك، إنستغرام، X، تيك توك، وثريدز",
+    "إضافة إمكانية إيقاف التحميل مؤقتاً واستكماله من نفس النقطة مباشرة في تبويب التنزيلات",
+    "تحديث شكل اختيار جودة التحميل إلى قوائم مستطيلات واضحة ومرتبة تحت بعضها",
+    "تطوير محرك التحميل الداخلي على أندرويد لمعالجة إعادة التوجيه وتحويل الصوت بسلاسة"
   ],
   "features_ar": [
-    "إضافة دعم كامل لتحميل الفيديوهات والمنشورات الصوتية من منصة ثريدز (threads.net وthreads.com)",
-    "إمكانية تحويل فيديوهات ثريدز واستخراج الصوت منها بصيغ MP3 وM4A وOpus",
-    "إصلاح شامل لمشكلة تحويل فيديوهات يوتيوب إلى صوت (MP3 / Opus / M4A) مع استئناف التحميل التلقائي على أندرويد",
-    "تحسين قائمة المظهر وإزالة خيار شكل شريط التقدم لتجربة أكثر بساطة"
+    "إصلاح مشاكل استخراج وتحميل الفيديو والصوت (MP3 / M4A / Opus) لجميع المنصات: يوتيوب، فيسبوك، إنستغرام، X، تيك توك، وثريدز",
+    "إضافة إمكانية إيقاف التحميل مؤقتاً واستكماله من نفس النقطة مباشرة في تبويب التنزيلات",
+    "تحديث شكل اختيار جودة التحميل إلى قوائم مستطيلات واضحة ومرتبة تحت بعضها",
+    "تطوير محرك التحميل الداخلي على أندرويد لمعالجة إعادة التوجيه وتحويل الصوت بسلاسة"
   ],
   "features_en": [
-    "Added full video and voice-post downloading support for Threads (threads.net and threads.com)",
-    "Enabled Threads-to-audio extraction and conversion into MP3, M4A, and Opus formats",
-    "Fixed YouTube-to-audio conversion (MP3 / Opus / M4A) with automatic resume and Android MediaStore saving",
-    "Streamlined Appearance settings by removing the Progress Bar Style option"
+    "Fixed video and audio (MP3 / M4A / Opus) extraction and conversion across YouTube, Facebook, Instagram, X, TikTok, and Threads",
+    "Added real Pause and Resume support right inside the Downloads tab",
+    "Redesigned download quality selection into a clean stacked rectangular list",
+    "Upgraded the native Android engine with redirect-aware chunked streaming and deadlock-free audio encoding"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/Tanzeelati-Debug.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

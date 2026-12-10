@@ -195,8 +195,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.5.0';
-const APP_BUILD = 15;
+const APP_VERSION = '1.6.0';
+const APP_BUILD = 16;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 
 const compareSemver = (a: string, b: string): number => {
@@ -294,6 +294,12 @@ interface TanzeelatiMediaPlugin {
   resolveMedia(options: { url: string }): Promise<ServerMediaInfo>;
   getPendingSharedUrl(): Promise<{ url: string; subject?: string }>;
   clearPendingSharedUrl(): Promise<{ ok: boolean }>;
+  shareAppLink(options: {
+    title?: string;
+    text?: string;
+    url: string;
+    chooserTitle?: string;
+  }): Promise<{ ok: boolean }>;
   downloadMedia(options: {
     jobId: string;
     url: string;
@@ -304,9 +310,12 @@ interface TanzeelatiMediaPlugin {
     filename: string;
     mimeType: string;
     transcodeUrl?: string;
+    fallbackUrl?: string;
     alreadyTranscoded?: boolean;
     isAudio: boolean;
+    resume?: boolean;
   }): Promise<{ ok: boolean; jobId: string; filename: string; savedPath?: string; fileSize?: number }>;
+  pauseDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   cancelDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   checkWhatsAppAccess(): Promise<{ hasAccess: boolean; mode: 'saf' | 'legacy' | 'none' }>;
   clearWhatsAppAccess(): Promise<{ ok: boolean }>;
@@ -326,7 +335,7 @@ interface TanzeelatiMediaPlugin {
     eventName: 'downloadProgress',
     listenerFunc: (data: {
       jobId: string;
-      phase: 'downloading' | 'extracting' | 'complete' | 'cancelled' | 'error';
+      phase: 'downloading' | 'extracting' | 'paused' | 'complete' | 'cancelled' | 'error';
       progress: number;
       speedMBs?: string;
       etaSec?: number;
@@ -349,6 +358,8 @@ interface CaughtVideoInfo {
   thumbnail?: string;
   previewUrl?: string;
   embedUrl?: string;
+  fallbackStreamUrl?: string;
+  fallbackAudioUrl?: string;
   videoOptions?: ServerFormatOption[];
   audioOptions?: ServerFormatOption[];
   source?: 'share' | 'clipboard';
@@ -533,11 +544,29 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
   }
 
   // 2. YOUTUBE (oEmbed for official title/author/thumbnail + fallback public streams)
-  const ytMatch = cleanUrl.match(
-    /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|v\/))([a-zA-Z0-9_-]{11})/i
-  );
-  if (ytMatch) {
-    const videoId = ytMatch[1];
+  const extractClientYouTubeId = (rawUrl: string): string | null => {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+      if (host === 'youtu.be') {
+        const seg = u.pathname.split('/').filter(Boolean)[0];
+        return seg && seg.length >= 6 ? seg : null;
+      }
+      if (host.endsWith('youtube.com') || host === 'youtube-nocookie.com') {
+        const v = u.searchParams.get('v');
+        if (v && v.length >= 6) return v;
+        const parts = u.pathname.split('/').filter(Boolean);
+        if (['shorts', 'embed', 'live', 'v'].includes(parts[0]) && parts[1]) {
+          return parts[1];
+        }
+      }
+    } catch {}
+    return null;
+  };
+
+  const ytVideoId = extractClientYouTubeId(cleanUrl);
+  if (ytVideoId) {
+    const videoId = ytVideoId;
     let title = isEn ? 'YouTube Video' : 'فيديو يوتيوب';
     let author = isEn ? 'YouTube Channel' : 'قناة يوتيوب';
     let thumbnail = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
@@ -579,7 +608,10 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
             directVideo = prog.url;
             directVideoBytes = Number(prog.contentLength) || 0;
           }
-          const aud = pData.audioStreams?.find((a: any) => a.url);
+          const audList: any[] = Array.isArray(pData.audioStreams) ? pData.audioStreams.filter((a: any) => a?.url) : [];
+          const aud =
+            audList.find((a: any) => String(a.mimeType || '').includes('mp4') || a.format === 'M4A') ||
+            audList[0];
           if (aud) {
             directAudio = aud.url;
             directAudioBytes = Number(aud.contentLength) || 0;
@@ -980,7 +1012,6 @@ export default function App() {
   const [isRevealed, setIsRevealed] = useState(false);
   const [mode, setMode] = useState<'video' | 'audio'>('video');
   const [qv, setQv] = useState<string>(OPTIONS_I18N.ar.video[0][0]);
-  const [ddOpen, setDdOpen] = useState(false);
   const [customFilenameStem, setCustomFilenameStem] = useState('');
   const [isEditingFilename, setIsEditingFilename] = useState(false);
 
@@ -993,6 +1024,8 @@ export default function App() {
     previewUrl?: string;
     embedUrl?: string;
     resolvedUrl?: string;
+    fallbackStreamUrl?: string;
+    fallbackAudioUrl?: string;
     videoOptions?: ServerFormatOption[];
     audioOptions?: ServerFormatOption[];
   } | null>(null);
@@ -1006,7 +1039,9 @@ export default function App() {
 
   // Real Server Download State
   const [isDownloading, setIsDownloading] = useState(false);
-  const [dlPhase, setDlPhase] = useState<'idle' | 'cancelled' | 'downloading' | 'extracting' | 'complete'>('idle');
+  const [dlPhase, setDlPhase] = useState<
+    'idle' | 'cancelled' | 'downloading' | 'extracting' | 'paused' | 'complete'
+  >('idle');
   const [progress, setProgress] = useState(0);
   const [speedVal, setSpeedVal] = useState<string | null>(null);
   const [etaSec, setEtaSec] = useState<number | null>(null);
@@ -1014,17 +1049,55 @@ export default function App() {
   const [activeDlMeta, setActiveDlMeta] = useState<ActiveDownloadMeta | null>(null);
   const timerRef = useRef<number | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
+  const clientActionRef = useRef<'none' | 'pause' | 'cancel'>('none');
+  const activeSessionRef = useRef<{
+    engine: 'native' | 'server' | 'client';
+    jobId: string;
+    targetUrl: string;
+    isAudio: boolean;
+    formatKey: string;
+    meta?: {
+      title: string;
+      author: string;
+      duration: string;
+      thumbnail?: string;
+      resolvedUrl?: string;
+      fallbackStreamUrl?: string;
+      fallbackAudioUrl?: string;
+      videoOptions?: ServerFormatOption[];
+      audioOptions?: ServerFormatOption[];
+    } | null;
+    customStem?: string;
+    title?: string;
+    filename?: string;
+    videoUrl?: string;
+    audioUrl?: string;
+    userAgent?: string;
+    mimeType?: string;
+    transcodeUrl?: string;
+    fallbackUrl?: string;
+    alreadyTranscoded?: boolean;
+    selectedSizeText?: string;
+    directMediaUrl?: string;
+    upstreamCt?: string;
+    totalBytes?: number;
+    chunks?: Uint8Array[];
+    receivedBytes?: number;
+    abortController?: AbortController;
+  } | null>(null);
 
   const stateText =
     dlPhase === 'idle'
       ? t.readyToDownload
       : dlPhase === 'cancelled'
         ? t.cancelled
-        : dlPhase === 'downloading'
-          ? t.downloading
-          : dlPhase === 'extracting'
-            ? t.extractingAudio
-            : t.downloadComplete;
+        : dlPhase === 'paused'
+          ? t.pausedStatus
+          : dlPhase === 'downloading'
+            ? t.downloading
+            : dlPhase === 'extracting'
+              ? t.extractingAudio
+              : t.downloadComplete;
   const speedText = `${t.speedLabel} ${speedVal ? `${speedVal} MB/s` : '—'}`;
   const etaText = `${t.etaLabel} ${etaSec !== null ? `${etaSec} ${t.secUnit}` : '—'}`;
 
@@ -1045,6 +1118,7 @@ export default function App() {
 
   // Settings Sub-Page: null (main settings) | 'font' | 'theme' | 'lang' | 'link' | 'notif'
   const [hSub, setHSub] = useState<'font' | 'theme' | 'lang' | 'link' | 'notif' | null>(null);
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [wipeArm, setWipeArm] = useState(false);
   const [wipeAllArm, setWipeAllArm] = useState(false);
   const [motOn, setMotOn] = useState<boolean>(() => {
@@ -1655,6 +1729,8 @@ export default function App() {
                 thumbnail: real.thumbnail,
                 previewUrl: real.previewUrl,
                 embedUrl: real.embedUrl,
+                fallbackStreamUrl: real.fallbackStreamUrl,
+                fallbackAudioUrl: real.fallbackAudioUrl,
                 videoOptions: real.videoOptions,
                 audioOptions: real.audioOptions,
                 source,
@@ -2121,14 +2197,41 @@ export default function App() {
   };
 
   // Share App & Copy Developer Email (matches Injazati More tab cards)
-  const handleShareApp = async () => {
+  const getAppShareInfo = () => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
+    const isLocalOrigin =
+      !origin ||
+      !origin.startsWith('http') ||
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1';
     const shareUrl =
-      typeof window !== 'undefined' && window.location.origin.startsWith('http')
-        ? window.location.origin
-        : `https://github.com/${GITHUB_REPO}`;
+      !Capacitor.isNativePlatform() && !isLocalOrigin
+        ? origin
+        : `https://github.com/${GITHUB_REPO}/releases/latest`;
     const shareTitle = t.appName;
     const shareText = `${t.appName} — ${t.tagline}`;
-    if (navigator.share) {
+    return { shareUrl, shareTitle, shareText };
+  };
+
+  const handleShareApp = async () => {
+    const { shareUrl, shareTitle, shareText } = getAppShareInfo();
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await TanzeelatiMedia.shareAppLink({
+          title: shareTitle,
+          text: shareText,
+          url: shareUrl,
+          chooserTitle: t.shareBtn,
+        });
+        return;
+      } catch {
+        // Fall through to web share / custom apps sheet
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({ title: shareTitle, text: shareText, url: shareUrl });
         triggerToast(t.shareSuccessToast, t.appName);
@@ -2137,12 +2240,8 @@ export default function App() {
         if (err?.name === 'AbortError') return;
       }
     }
-    const copied = await writeClipboardSafely(shareUrl);
-    if (copied) {
-      triggerToast(t.shareSuccessToast, t.shareCopiedToast);
-    } else {
-      triggerToast(t.shareSuccessToast, shareUrl);
-    }
+
+    setShareSheetOpen(true);
   };
 
   const handleCopyDevEmail = async () => {
@@ -2236,7 +2335,6 @@ export default function App() {
     } else {
       setQv(OPTIONS[newMode][0][0]);
     }
-    setDdOpen(false);
   };
 
   // Handle real URL fetch via /api/info with automatic client-side fallback
@@ -2270,6 +2368,8 @@ export default function App() {
       previewUrl: info.previewUrl,
       embedUrl: info.embedUrl,
       resolvedUrl: info.url,
+      fallbackStreamUrl: info.fallbackStreamUrl,
+      fallbackAudioUrl: info.fallbackAudioUrl,
       videoOptions: info.videoOptions,
       audioOptions: info.audioOptions,
     });
@@ -2294,6 +2394,251 @@ export default function App() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+  };
+
+  const runClientDirectDownload = async (
+    params: {
+      directMediaUrl: string;
+      cleanTarget: string;
+      isAudio: boolean;
+      formatKey: string;
+      effectiveTitle: string;
+      filename: string;
+      selectedSizeText?: string;
+      thumbnail?: string;
+      meta?: {
+        title: string;
+        author: string;
+        duration: string;
+        thumbnail?: string;
+        resolvedUrl?: string;
+        videoOptions?: ServerFormatOption[];
+        audioOptions?: ServerFormatOption[];
+      } | null;
+      customStem?: string;
+      chunks?: Uint8Array[];
+      receivedBytes?: number;
+      totalBytes?: number;
+      upstreamCt?: string;
+    },
+    resume = false
+  ) => {
+    const {
+      directMediaUrl,
+      cleanTarget,
+      isAudio,
+      formatKey,
+      effectiveTitle,
+      filename,
+      selectedSizeText,
+      thumbnail,
+      meta,
+      customStem,
+    } = params;
+    const safeTitle = sanitizeBaseFilename(effectiveTitle);
+    const controller = new AbortController();
+    const chunks = resume && params.chunks ? params.chunks : [];
+    let received = resume && typeof params.receivedBytes === 'number' ? params.receivedBytes : 0;
+    let total = resume && typeof params.totalBytes === 'number' ? params.totalBytes : 0;
+    let upstreamCt = resume && params.upstreamCt ? params.upstreamCt : '';
+    clientActionRef.current = 'none';
+
+    activeSessionRef.current = {
+      engine: 'client',
+      jobId: activeSessionRef.current?.jobId || `cli_${Date.now().toString(36)}`,
+      targetUrl: cleanTarget,
+      isAudio,
+      formatKey,
+      meta,
+      customStem,
+      filename,
+      selectedSizeText,
+      directMediaUrl,
+      chunks,
+      receivedBytes: received,
+      totalBytes: total,
+      upstreamCt,
+      abortController: controller,
+    };
+
+    try {
+      const fetchHeaders: Record<string, string> = {};
+      if (resume && received > 0) {
+        fetchHeaders.Range = `bytes=${received}-`;
+      }
+      let res = await fetch(directMediaUrl, {
+        headers: Object.keys(fetchHeaders).length > 0 ? fetchHeaders : undefined,
+        signal: controller.signal,
+      });
+
+      if (resume && res.status === 200 && received > 0) {
+        // Upstream ignored Range -> restart cleanly from 0
+        chunks.length = 0;
+        received = 0;
+      }
+
+      let rawBlob: Blob | null = null;
+      if (resume && res.status === 416 && received > 0) {
+        rawBlob = new Blob(chunks as BlobPart[], {
+          type: upstreamCt || (isAudio ? 'application/octet-stream' : 'video/mp4'),
+        });
+      } else {
+        if (!res.ok && res.status !== 206) throw new Error('STREAM_FETCH_FAILED');
+        upstreamCt = (res.headers.get('content-type') || upstreamCt || '').toLowerCase();
+        if (res.status === 206 && received > 0) {
+          const cr = res.headers.get('content-range') || '';
+          const m = cr.match(/\/(\d+)$/);
+          const rem = Number(res.headers.get('content-length')) || 0;
+          total = m ? Number(m[1]) : rem > 0 ? received + rem : total;
+        } else {
+          total = Number(res.headers.get('content-length')) || 0;
+        }
+        if (activeSessionRef.current) {
+          activeSessionRef.current.upstreamCt = upstreamCt;
+          activeSessionRef.current.totalBytes = total;
+        }
+
+        const reader = res.body?.getReader();
+        if (reader) {
+          let lastTick = Date.now();
+          let lastBytes = received;
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.byteLength;
+              if (activeSessionRef.current) {
+                activeSessionRef.current.receivedBytes = received;
+              }
+              const now = Date.now();
+              if (now - lastTick >= 200) {
+                const dt = (now - lastTick) / 1000;
+                const bps = dt > 0 ? (received - lastBytes) / dt : 0;
+                const mbps = (bps / (1024 * 1024)).toFixed(1);
+                setSpeedVal(Number(mbps) > 0 ? mbps : '0.1');
+                const dlCap = isAudio ? 82 : 98;
+                if (total > 0) {
+                  setProgress(Math.min(dlCap, Math.round((received / total) * dlCap)));
+                  setEtaSec(bps > 0 ? Math.max(1, Math.round((total - received) / bps)) : null);
+                } else {
+                  setProgress((prev) => Math.min(dlCap - 3, prev + 3));
+                }
+                lastTick = now;
+                lastBytes = received;
+              }
+            }
+          }
+          rawBlob = new Blob(chunks as BlobPart[], {
+            type: upstreamCt || (isAudio ? 'application/octet-stream' : 'video/mp4'),
+          });
+        } else {
+          rawBlob = await res.blob();
+        }
+      }
+
+      let finalBlob = rawBlob!;
+      let finalFilename = filename;
+
+      if (isAudio) {
+        setDlPhase('extracting');
+        setProgress(88);
+        setEtaSec(2);
+        let converted = false;
+        try {
+          const tcRes = await fetch(
+            apiUrl(`/api/audio/transcode?quality=${encodeURIComponent(formatKey)}`),
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Audio-Quality': formatKey,
+              },
+              body: rawBlob,
+              signal: AbortSignal.timeout(90000),
+            }
+          );
+          const tcCt = (tcRes.headers.get('content-type') || '').toLowerCase();
+          if (tcRes.ok && !tcCt.includes('application/json') && !tcCt.includes('text/html')) {
+            finalBlob = await tcRes.blob();
+            converted = finalBlob.size > 0;
+          }
+        } catch {}
+
+        if (!converted) {
+          if (upstreamCt.includes('mp4') || /\.m4a(\?|$)/i.test(directMediaUrl)) {
+            finalFilename = `${safeTitle}.m4a`;
+          } else if (upstreamCt.includes('webm')) {
+            finalFilename = `${safeTitle}.webm`;
+          } else if (upstreamCt.includes('ogg') || upstreamCt.includes('opus')) {
+            finalFilename = `${safeTitle}.opus`;
+          }
+        }
+      }
+
+      const blobUrl = URL.createObjectURL(finalBlob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = finalFilename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+
+      activeJobIdRef.current = null;
+      activeSessionRef.current = null;
+      setIsDownloading(false);
+      setProgress(100);
+      setDlPhase('complete');
+      setEtaSec(0);
+      setActiveDlMeta((prev) => (prev ? { ...prev, filename: finalFilename } : prev));
+      setShowRes(true);
+
+      const curT = UI_TEXT[langRef.current];
+      const newEntry: HistoryEntry = {
+        id: uid(),
+        n: finalFilename,
+        a: isAudio,
+        fresh: true,
+        sourceUrl: cleanTarget,
+        platform: inferPlatformLabel(cleanTarget),
+        sizeText: selectedSizeText,
+        thumb: thumbnail,
+        createdAtMs: Date.now(),
+      };
+      recordNewHistoryEntry(newEntry);
+      triggerToast(curT.completedToastTitle, curT.completedToastBody(finalFilename.slice(0, 28)));
+    } catch {
+      const action = clientActionRef.current as 'none' | 'pause' | 'cancel';
+      clientActionRef.current = 'none';
+      if (action === 'pause') {
+        setIsDownloading(false);
+        setDlPhase('paused');
+        setSpeedVal(null);
+        setEtaSec(null);
+        return;
+      }
+      if (action === 'cancel') {
+        activeJobIdRef.current = null;
+        activeSessionRef.current = null;
+        setIsDownloading(false);
+        setDlPhase('cancelled');
+        setSpeedVal(null);
+        setEtaSec(null);
+        return;
+      }
+      activeJobIdRef.current = null;
+      activeSessionRef.current = null;
+      setIsDownloading(false);
+      setDlPhase('idle');
+      setProgress(0);
+      setSpeedVal(null);
+      setEtaSec(null);
+      const curT = UI_TEXT[langRef.current];
+      triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
+    }
   };
 
   // Direct in-app Blob download (when direct CORS media URL is available without backend server)
@@ -2332,6 +2677,7 @@ export default function App() {
 
     if (!directMediaUrl) {
       activeJobIdRef.current = null;
+      activeSessionRef.current = null;
       setIsDownloading(false);
       setDlPhase('idle');
       setProgress(0);
@@ -2342,156 +2688,354 @@ export default function App() {
       return;
     }
 
+    const curLang = langRef.current;
+    const optLabel =
+      (curLang === 'ar' ? selectedOption?.labelAr : selectedOption?.labelEn) ||
+      OPTIONS_I18N[curLang][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
+      formatKey;
+    const selectedSizeText =
+      selectedOption?.sizeText && selectedOption.sizeText !== '—' ? selectedOption.sizeText : undefined;
+    setActiveDlMeta({
+      title: effectiveTitle,
+      thumbnail: meta?.thumbnail,
+      platform: inferPlatformLabel(cleanTarget),
+      qualityLabel: optLabel,
+      sizeText: selectedSizeText,
+      isAudio,
+      filename,
+    });
+    setShowRes(false);
+    setProgress(5);
+    setSpeedVal(null);
+    setEtaSec(null);
+    setIsDownloading(true);
+    setDlPhase(isAudio ? 'extracting' : 'downloading');
+
+    await runClientDirectDownload({
+      directMediaUrl,
+      cleanTarget,
+      isAudio,
+      formatKey,
+      effectiveTitle,
+      filename,
+      selectedSizeText,
+      thumbnail: meta?.thumbnail,
+      meta,
+      customStem,
+    });
+  };
+
+  // Native Android On-Device Download Runner (supports initial run and byte-Range resume)
+  const runNativeDownloadJob = async (
+    params: {
+      jobId: string;
+      cleanTarget: string;
+      videoUrl?: string;
+      audioUrl?: string;
+      userAgent?: string;
+      formatKey: string;
+      filename: string;
+      mimeType: string;
+      transcodeUrl?: string;
+      fallbackUrl?: string;
+      alreadyTranscoded?: boolean;
+      isAudio: boolean;
+      selectedSizeText?: string;
+      meta?: {
+        title: string;
+        author: string;
+        duration: string;
+        thumbnail?: string;
+        resolvedUrl?: string;
+        fallbackStreamUrl?: string;
+        fallbackAudioUrl?: string;
+        videoOptions?: ServerFormatOption[];
+        audioOptions?: ServerFormatOption[];
+      } | null;
+      customStem?: string;
+    },
+    resume = false
+  ): Promise<'completed' | 'paused' | 'cancelled' | 'error'> => {
+    const {
+      jobId,
+      cleanTarget,
+      videoUrl,
+      audioUrl,
+      userAgent,
+      formatKey,
+      filename,
+      mimeType,
+      transcodeUrl,
+      fallbackUrl,
+      alreadyTranscoded,
+      isAudio,
+      selectedSizeText,
+      meta,
+      customStem,
+    } = params;
+
+    activeJobIdRef.current = jobId;
+    activeSessionRef.current = {
+      engine: 'native',
+      jobId,
+      targetUrl: cleanTarget,
+      isAudio,
+      formatKey,
+      meta,
+      customStem,
+      videoUrl,
+      audioUrl,
+      userAgent,
+      filename,
+      mimeType,
+      transcodeUrl,
+      fallbackUrl,
+      alreadyTranscoded,
+      selectedSizeText,
+    };
+
+    let progressListenerHandle: { remove: () => Promise<void> } | null = null;
     try {
-      const curLang = langRef.current;
-      const optLabel =
-        (curLang === 'ar' ? selectedOption?.labelAr : selectedOption?.labelEn) ||
-        OPTIONS_I18N[curLang][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
-        formatKey;
-      setActiveDlMeta({
-        title: effectiveTitle,
-        thumbnail: meta?.thumbnail,
-        platform: inferPlatformLabel(cleanTarget),
-        qualityLabel: optLabel,
-        sizeText: selectedOption?.sizeText && selectedOption.sizeText !== '—' ? selectedOption.sizeText : undefined,
-        isAudio,
-        filename,
+      progressListenerHandle = await TanzeelatiMedia.addListener('downloadProgress', (ev) => {
+        if (ev.jobId !== jobId) return;
+        if (ev.phase === 'paused') {
+          setDlPhase('paused');
+          setIsDownloading(false);
+          setSpeedVal(null);
+          setEtaSec(null);
+          return;
+        }
+        if (typeof ev.progress === 'number' && ev.progress >= 0) setProgress(ev.progress);
+        if (ev.speedMBs) setSpeedVal(ev.speedMBs);
+        if (typeof ev.etaSec === 'number') setEtaSec(ev.etaSec);
+        if (ev.phase === 'extracting') setDlPhase('extracting');
+        else if (ev.phase === 'downloading') setDlPhase('downloading');
       });
-      setShowRes(false);
-      setProgress(5);
-      setSpeedVal(null);
-      setEtaSec(null);
-      setIsDownloading(true);
-      setDlPhase(isAudio ? 'extracting' : 'downloading');
 
-      const controller = new AbortController();
-      const res = await fetch(directMediaUrl, { signal: controller.signal });
-      if (!res.ok) throw new Error('STREAM_FETCH_FAILED');
+      const res = await TanzeelatiMedia.downloadMedia({
+        jobId,
+        url: cleanTarget,
+        videoUrl,
+        audioUrl,
+        userAgent,
+        qualityKey: formatKey,
+        filename,
+        mimeType,
+        transcodeUrl,
+        fallbackUrl,
+        alreadyTranscoded,
+        isAudio,
+        resume,
+      });
 
-      const upstreamCt = (res.headers.get('content-type') || '').toLowerCase();
-      const total = Number(res.headers.get('content-length')) || 0;
-      const reader = res.body?.getReader();
-      let rawBlob: Blob;
-
-      if (reader) {
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-        let lastTick = Date.now();
-        let lastBytes = 0;
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.byteLength;
-            const now = Date.now();
-            if (now - lastTick >= 200) {
-              const dt = (now - lastTick) / 1000;
-              const bps = dt > 0 ? (received - lastBytes) / dt : 0;
-              const mbps = (bps / (1024 * 1024)).toFixed(1);
-              setSpeedVal(Number(mbps) > 0 ? mbps : '0.1');
-              const dlCap = isAudio ? 82 : 98;
-              if (total > 0) {
-                setProgress(Math.min(dlCap, Math.round((received / total) * dlCap)));
-                setEtaSec(bps > 0 ? Math.max(1, Math.round((total - received) / bps)) : null);
-              } else {
-                setProgress((prev) => Math.min(dlCap - 3, prev + 3));
-              }
-              lastTick = now;
-              lastBytes = received;
-            }
-          }
-        }
-        rawBlob = new Blob(chunks as BlobPart[], {
-          type: upstreamCt || (isAudio ? 'application/octet-stream' : 'video/mp4'),
-        });
-      } else {
-        rawBlob = await res.blob();
-      }
-
-      let finalBlob = rawBlob;
-      let finalFilename = filename;
-
-      if (isAudio) {
-        setDlPhase('extracting');
-        setProgress(88);
-        setEtaSec(2);
-        let converted = false;
-        try {
-          const tcRes = await fetch(
-            apiUrl(`/api/audio/transcode?quality=${encodeURIComponent(formatKey)}`),
-            {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/octet-stream',
-                'X-Audio-Quality': formatKey,
-              },
-              body: rawBlob,
-              signal: AbortSignal.timeout(90000),
-            }
-          );
-          const tcCt = (tcRes.headers.get('content-type') || '').toLowerCase();
-          if (tcRes.ok && !tcCt.includes('application/json') && !tcCt.includes('text/html')) {
-            finalBlob = await tcRes.blob();
-            converted = finalBlob.size > 0;
-          }
-        } catch {}
-
-        if (!converted) {
-          // Preserve genuine container extension if transcoding service is unavailable
-          if (upstreamCt.includes('mp4') || /\.m4a(\?|$)/i.test(directMediaUrl)) {
-            finalFilename = `${safeTitle}.m4a`;
-          } else if (upstreamCt.includes('webm')) {
-            finalFilename = `${safeTitle}.webm`;
-          } else if (upstreamCt.includes('ogg') || upstreamCt.includes('opus')) {
-            finalFilename = `${safeTitle}.opus`;
-          }
-        }
-      }
-
-      const blobUrl = URL.createObjectURL(finalBlob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = finalFilename;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-
+      await progressListenerHandle?.remove().catch(() => {});
       activeJobIdRef.current = null;
+      activeSessionRef.current = null;
       setIsDownloading(false);
       setProgress(100);
       setDlPhase('complete');
       setEtaSec(0);
-      setActiveDlMeta((prev) => (prev ? { ...prev, filename: finalFilename } : prev));
       setShowRes(true);
 
+      const entryName = res.filename || filename;
+      setActiveDlMeta((prev) => (prev ? { ...prev, filename: entryName } : prev));
       const curT = UI_TEXT[langRef.current];
       const newEntry: HistoryEntry = {
         id: uid(),
-        n: finalFilename,
+        n: entryName,
         a: isAudio,
         fresh: true,
         sourceUrl: cleanTarget,
         platform: inferPlatformLabel(cleanTarget),
-        sizeText: selectedOption?.sizeText && selectedOption.sizeText !== '—' ? selectedOption.sizeText : undefined,
+        sizeText: selectedSizeText,
         thumb: meta?.thumbnail,
         createdAtMs: Date.now(),
       };
       recordNewHistoryEntry(newEntry);
-      triggerToast(curT.completedToastTitle, curT.completedToastBody(finalFilename.slice(0, 28)));
-    } catch {
-      activeJobIdRef.current = null;
-      setIsDownloading(false);
-      setDlPhase('idle');
-      setProgress(0);
-      setSpeedVal(null);
-      setEtaSec(null);
-      const curT = UI_TEXT[langRef.current];
-      triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
+      triggerToast(curT.completedToastTitle, curT.completedToastBody(entryName.slice(0, 28)));
+      return 'completed';
+    } catch (err: any) {
+      await progressListenerHandle?.remove().catch(() => {});
+      const msg = String(err?.message || '');
+      if (msg === 'PAUSED') {
+        setIsDownloading(false);
+        setSpeedVal(null);
+        setEtaSec(null);
+        setDlPhase('paused');
+        return 'paused';
+      }
+      if (msg === 'CANCELLED') {
+        activeJobIdRef.current = null;
+        activeSessionRef.current = null;
+        setIsDownloading(false);
+        setSpeedVal(null);
+        setEtaSec(null);
+        setDlPhase('cancelled');
+        return 'cancelled';
+      }
+      return 'error';
     }
+  };
+
+  // Server Status Polling Runner (supports initial run and resume)
+  const startServerPolling = (params: {
+    jobId: string;
+    filename: string;
+    title: string;
+    cleanTarget: string;
+    isAudio: boolean;
+    formatKey: string;
+    meta?: {
+      title: string;
+      author: string;
+      duration: string;
+      thumbnail?: string;
+      resolvedUrl?: string;
+      videoOptions?: ServerFormatOption[];
+      audioOptions?: ServerFormatOption[];
+    } | null;
+    customStem?: string;
+  }) => {
+    const { jobId, filename, title, cleanTarget, isAudio, formatKey, meta, customStem } = params;
+    const isNativeAndroid = Capacitor.isNativePlatform();
+    const curLangNowForExt = langRef.current;
+
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+
+    activeJobIdRef.current = jobId;
+    activeSessionRef.current = {
+      engine: 'server',
+      jobId,
+      targetUrl: cleanTarget,
+      isAudio,
+      formatKey,
+      meta,
+      customStem,
+      title,
+      filename,
+    };
+
+    timerRef.current = window.setInterval(async () => {
+      try {
+        const stRes = await fetch(apiUrl(`/api/download/status/${jobId}`));
+        if (!stRes.ok) return;
+        const st = await stRes.json();
+
+        if (st.status === 'paused' || st.phase === 'paused') {
+          if (timerRef.current) {
+            clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+          setIsDownloading(false);
+          setDlPhase('paused');
+          setSpeedVal(null);
+          setEtaSec(null);
+          return;
+        }
+
+        setProgress(typeof st.progress === 'number' ? Math.min(isNativeAndroid ? 92 : 100, st.progress) : 0);
+        setSpeedVal(st.speedMBs || null);
+        setEtaSec(typeof st.etaSec === 'number' ? st.etaSec : null);
+
+        if (st.phase === 'extracting') setDlPhase('extracting');
+        else if (st.phase === 'downloading') setDlPhase('downloading');
+
+        if (st.status === 'ready') {
+          if (timerRef.current) {
+            clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+
+          const entryName = st.filename || filename || `${title}.mp4`;
+          if (isNativeAndroid) {
+            try {
+              const fileEndpoint = apiUrl(`/api/download/file/${jobId}`);
+              const mimeType = isAudio
+                ? entryName.endsWith('.m4a')
+                  ? 'audio/mp4'
+                  : entryName.endsWith('.opus')
+                    ? 'audio/ogg'
+                    : 'audio/mpeg'
+                : 'video/mp4';
+              await TanzeelatiMedia.downloadMedia({
+                jobId,
+                url: fileEndpoint,
+                videoUrl: isAudio ? undefined : fileEndpoint,
+                audioUrl: isAudio ? fileEndpoint : undefined,
+                qualityKey: formatKey,
+                filename: entryName,
+                mimeType,
+                alreadyTranscoded: true,
+                isAudio,
+              });
+            } catch {
+              triggerDeviceSave(jobId, entryName);
+            }
+          } else {
+            triggerDeviceSave(jobId, entryName);
+          }
+
+          activeJobIdRef.current = null;
+          activeSessionRef.current = null;
+          setIsDownloading(false);
+          setProgress(100);
+          setDlPhase('complete');
+          setEtaSec(0);
+          setShowRes(true);
+
+          const curT = UI_TEXT[langRef.current];
+          const activeMetaObj = meta || customVideoMeta;
+          const activeOptList = isAudio
+            ? activeMetaObj?.audioOptions
+            : activeMetaObj?.videoOptions;
+          const matchedOpt = activeOptList?.find((o) => o.key === formatKey) || activeOptList?.[0];
+          setActiveDlMeta((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  title:
+                    activeMetaObj?.title ||
+                    title ||
+                    prev.title ||
+                    (curLangNowForExt === 'ar' ? 'ملف وسائط' : 'Media File'),
+                  filename: entryName,
+                }
+              : prev
+          );
+          const newEntry: HistoryEntry = {
+            id: uid(),
+            n: entryName,
+            a: isAudio,
+            fresh: true,
+            sourceUrl: cleanTarget,
+            platform: inferPlatformLabel(cleanTarget),
+            sizeText: matchedOpt?.sizeText && matchedOpt.sizeText !== '—' ? matchedOpt.sizeText : undefined,
+            thumb: activeMetaObj?.thumbnail,
+            createdAtMs: Date.now(),
+          };
+          recordNewHistoryEntry(newEntry);
+          triggerToast(curT.completedToastTitle, curT.completedToastBody(entryName.slice(0, 28)));
+        } else if (st.status === 'error' || st.status === 'cancelled') {
+          if (timerRef.current) {
+            clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+          activeJobIdRef.current = null;
+          activeSessionRef.current = null;
+          setIsDownloading(false);
+          setSpeedVal(null);
+          setEtaSec(null);
+          if (st.status === 'cancelled') {
+            setDlPhase('cancelled');
+          } else {
+            startDirectClientDownload(cleanTarget, isAudio, formatKey, customStem);
+          }
+        }
+      } catch {}
+    }, 280);
   };
 
   // Real Server / Native Android Download Job + Live Progress
@@ -2505,6 +3049,8 @@ export default function App() {
       duration: string;
       thumbnail?: string;
       resolvedUrl?: string;
+      fallbackStreamUrl?: string;
+      fallbackAudioUrl?: string;
       videoOptions?: ServerFormatOption[];
       audioOptions?: ServerFormatOption[];
     },
@@ -2544,127 +3090,84 @@ export default function App() {
     setDlPhase(isAudio ? 'extracting' : 'downloading');
 
     const isNativeAndroid = Capacitor.isNativePlatform();
-    const curLangNowForExt = langRef.current;
 
     // Path A: Native Android On-Device Direct Download & Mux Engine (when direct stream URLs are resolved natively)
     if (isNativeAndroid) {
-      let nativeCancelled = false;
       const nativeJobId = `apk_${Date.now().toString(36)}`;
-      activeJobIdRef.current = nativeJobId;
-      let progressListenerHandle: { remove: () => Promise<void> } | null = null;
+      let meta = overrideMeta || customVideoMeta;
+      const hasNativeDirectStream = Boolean(
+        meta &&
+          meta.resolvedUrl === cleanTarget &&
+          (isAudio ? meta.audioOptions : meta.videoOptions)?.some((o) => o.directUrl)
+      );
 
-      try {
-        let meta = overrideMeta || customVideoMeta;
-        const hasNativeDirectStream = Boolean(
-          meta &&
-            meta.resolvedUrl === cleanTarget &&
-            (isAudio ? meta.audioOptions : meta.videoOptions)?.some((o) => o.directUrl)
-        );
-
-        if (!meta || meta.resolvedUrl !== cleanTarget || !hasNativeDirectStream) {
-          try {
-            const fresh = await TanzeelatiMedia.resolveMedia({ url: cleanTarget });
-            if (fresh) {
-              meta = {
-                title: fresh.title,
-                author: fresh.author,
-                duration: fresh.duration,
-                thumbnail: fresh.thumbnail,
-                resolvedUrl: fresh.url,
-                videoOptions: fresh.videoOptions,
-                audioOptions: fresh.audioOptions,
-              };
-              setCustomVideoMeta(meta);
-            }
-          } catch {}
-        }
-
-        const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
-        const chosen = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
-
-        if (chosen?.directUrl) {
-          const safeTitle = sanitizeBaseFilename(
-            trimmedCustomStem || meta?.title || (isAudio ? 'audio' : 'video')
-          );
-          const ext = isAudio
-            ? formatKey === 'm4a'
-              ? 'm4a'
-              : formatKey === 'opus'
-                ? 'opus'
-                : 'mp3'
-            : 'mp4';
-          const mimeType = isAudio
-            ? ext === 'm4a'
-              ? 'audio/mp4'
-              : ext === 'opus'
-                ? 'audio/ogg'
-                : 'audio/mpeg'
-            : 'video/mp4';
-          const filename = `${safeTitle}.${ext}`;
-
-          progressListenerHandle = await TanzeelatiMedia.addListener('downloadProgress', (ev) => {
-            if (ev.jobId !== nativeJobId) return;
-            if (typeof ev.progress === 'number') setProgress(ev.progress);
-            if (ev.speedMBs) setSpeedVal(ev.speedMBs);
-            if (typeof ev.etaSec === 'number') setEtaSec(ev.etaSec);
-            if (ev.phase === 'extracting') setDlPhase('extracting');
-            else if (ev.phase === 'downloading') setDlPhase('downloading');
-          });
-
-          const res = await TanzeelatiMedia.downloadMedia({
-            jobId: nativeJobId,
-            url: cleanTarget,
-            videoUrl: isAudio ? undefined : chosen.directUrl,
-            audioUrl: isAudio ? chosen.directUrl : chosen.audioUrl,
-            userAgent: chosen.userAgent,
-            qualityKey: formatKey,
-            filename,
-            mimeType,
-            transcodeUrl: isAudio ? apiUrl('/api/audio/transcode') : undefined,
-            isAudio,
-          });
-
-          await progressListenerHandle?.remove().catch(() => {});
-          activeJobIdRef.current = null;
-          setIsDownloading(false);
-          setProgress(100);
-          setDlPhase('complete');
-          setEtaSec(0);
-          setShowRes(true);
-
-          const entryName = res.filename || filename;
-          setActiveDlMeta((prev) => (prev ? { ...prev, filename: entryName } : prev));
-          const curT = UI_TEXT[langRef.current];
-          const newEntry: HistoryEntry = {
-            id: uid(),
-            n: entryName,
-            a: isAudio,
-            fresh: true,
-            sourceUrl: cleanTarget,
-            platform: inferPlatformLabel(cleanTarget),
-            sizeText: chosen.sizeText && chosen.sizeText !== '—' ? chosen.sizeText : undefined,
-            thumb: meta?.thumbnail,
-            createdAtMs: Date.now(),
-          };
-          recordNewHistoryEntry(newEntry);
-          triggerToast(curT.completedToastTitle, curT.completedToastBody(entryName.slice(0, 28)));
-          return;
-        }
-      } catch (err: any) {
-        await progressListenerHandle?.remove().catch(() => {});
-        if (err?.message === 'CANCELLED') {
-          nativeCancelled = true;
-          activeJobIdRef.current = null;
-          setIsDownloading(false);
-          setSpeedVal(null);
-          setEtaSec(null);
-          setDlPhase('cancelled');
-          return;
-        }
-        // Non-cancelled on-device error (e.g. HTTP 403 or yt-dlp-only social link) -> seamlessly fall through to Path B server-backed engine!
+      if (!meta || meta.resolvedUrl !== cleanTarget || !hasNativeDirectStream) {
+        try {
+          const fresh = await TanzeelatiMedia.resolveMedia({ url: cleanTarget });
+          if (fresh) {
+            meta = {
+              title: fresh.title,
+              author: fresh.author,
+              duration: fresh.duration,
+              thumbnail: fresh.thumbnail,
+              resolvedUrl: fresh.url,
+              fallbackStreamUrl: fresh.fallbackStreamUrl,
+              fallbackAudioUrl: fresh.fallbackAudioUrl,
+              videoOptions: fresh.videoOptions,
+              audioOptions: fresh.audioOptions,
+            };
+            setCustomVideoMeta(meta);
+          }
+        } catch {}
       }
-      if (nativeCancelled) return;
-      await progressListenerHandle?.remove().catch(() => {});
+
+      const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
+      const chosen = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
+
+      if (chosen?.directUrl) {
+        const safeTitle = sanitizeBaseFilename(
+          trimmedCustomStem || meta?.title || (isAudio ? 'audio' : 'video')
+        );
+        const ext = isAudio
+          ? formatKey === 'm4a'
+            ? 'm4a'
+            : formatKey === 'opus'
+              ? 'opus'
+              : 'mp3'
+          : 'mp4';
+        const mimeType = isAudio
+          ? ext === 'm4a'
+            ? 'audio/mp4'
+            : ext === 'opus'
+              ? 'audio/ogg'
+              : 'audio/mpeg'
+          : 'video/mp4';
+        const filename = `${safeTitle}.${ext}`;
+        const progressiveVideoFb = meta?.videoOptions?.find((o) => o.directUrl && !o.audioUrl)?.directUrl;
+        const fallbackUrl = isAudio
+          ? (meta?.fallbackAudioUrl || meta?.fallbackStreamUrl || progressiveVideoFb)
+          : (meta?.fallbackStreamUrl || progressiveVideoFb);
+        const outcome = await runNativeDownloadJob({
+          jobId: nativeJobId,
+          cleanTarget,
+          videoUrl: isAudio ? undefined : chosen.directUrl,
+          audioUrl: isAudio ? chosen.directUrl : chosen.audioUrl,
+          userAgent: chosen.userAgent,
+          formatKey,
+          filename,
+          mimeType,
+          transcodeUrl: isAudio ? apiUrl('/api/audio/transcode') : undefined,
+          fallbackUrl,
+          isAudio,
+          selectedSizeText: chosen.sizeText && chosen.sizeText !== '—' ? chosen.sizeText : undefined,
+          meta,
+          customStem: trimmedCustomStem,
+        });
+        if (outcome === 'completed' || outcome === 'paused' || outcome === 'cancelled') {
+          return;
+        }
+        // Non-cancelled/non-paused on-device error -> fall through to Path B server-backed engine
+      }
     }
 
     // Path B: Server-Backed Download (yt-dlp + ffmpeg + Facebook/Instagram resolvers on server.ts)
@@ -2695,134 +3198,187 @@ export default function App() {
         filename: string;
         title: string;
       };
-      activeJobIdRef.current = jobId;
-
-      timerRef.current = window.setInterval(async () => {
-        try {
-          const stRes = await fetch(apiUrl(`/api/download/status/${jobId}`));
-          if (!stRes.ok) return;
-          const st = await stRes.json();
-
-          setProgress(typeof st.progress === 'number' ? Math.min(isNativeAndroid ? 92 : 100, st.progress) : 0);
-          setSpeedVal(st.speedMBs || null);
-          setEtaSec(typeof st.etaSec === 'number' ? st.etaSec : null);
-
-          if (st.phase === 'extracting') setDlPhase('extracting');
-          else if (st.phase === 'downloading') setDlPhase('downloading');
-
-          if (st.status === 'ready') {
-            if (timerRef.current) {
-              clearInterval(timerRef.current);
-              timerRef.current = null;
-            }
-
-            const entryName = st.filename || filename || `${title}.mp4`;
-            if (isNativeAndroid) {
-              try {
-                const fileEndpoint = apiUrl(`/api/download/file/${jobId}`);
-                const mimeType = isAudio
-                  ? entryName.endsWith('.m4a')
-                    ? 'audio/mp4'
-                    : entryName.endsWith('.opus')
-                      ? 'audio/ogg'
-                      : 'audio/mpeg'
-                  : 'video/mp4';
-                await TanzeelatiMedia.downloadMedia({
-                  jobId,
-                  url: fileEndpoint,
-                  videoUrl: isAudio ? undefined : fileEndpoint,
-                  audioUrl: isAudio ? fileEndpoint : undefined,
-                  qualityKey: formatKey,
-                  filename: entryName,
-                  mimeType,
-                  alreadyTranscoded: true,
-                  isAudio,
-                });
-              } catch {
-                triggerDeviceSave(jobId, entryName);
-              }
-            } else {
-              triggerDeviceSave(jobId, entryName);
-            }
-
-            activeJobIdRef.current = null;
-            setIsDownloading(false);
-            setProgress(100);
-            setDlPhase('complete');
-            setEtaSec(0);
-            setShowRes(true);
-
-            const curT = UI_TEXT[langRef.current];
-            const activeMetaObj = overrideMeta || customVideoMeta;
-            const activeOptList = isAudio
-              ? activeMetaObj?.audioOptions
-              : activeMetaObj?.videoOptions;
-            const matchedOpt = activeOptList?.find((o) => o.key === formatKey) || activeOptList?.[0];
-            setActiveDlMeta((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    title: activeMetaObj?.title || title || prev.title || (curLangNowForExt === 'ar' ? 'ملف وسائط' : 'Media File'),
-                    filename: entryName,
-                  }
-                : prev
-            );
-            const newEntry: HistoryEntry = {
-              id: uid(),
-              n: entryName,
-              a: isAudio,
-              fresh: true,
-              sourceUrl: cleanTarget,
-              platform: inferPlatformLabel(cleanTarget),
-              sizeText: matchedOpt?.sizeText && matchedOpt.sizeText !== '—' ? matchedOpt.sizeText : undefined,
-              thumb: activeMetaObj?.thumbnail,
-              createdAtMs: Date.now(),
-            };
-            recordNewHistoryEntry(newEntry);
-            triggerToast(curT.completedToastTitle, curT.completedToastBody(entryName.slice(0, 28)));
-          } else if (st.status === 'error' || st.status === 'cancelled') {
-            if (timerRef.current) {
-              clearInterval(timerRef.current);
-              timerRef.current = null;
-            }
-            activeJobIdRef.current = null;
-            setIsDownloading(false);
-            setSpeedVal(null);
-            setEtaSec(null);
-            if (st.status === 'error') {
-              startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem);
-            }
-          }
-        } catch {}
-      }, 280);
+      startServerPolling({
+        jobId,
+        filename,
+        title,
+        cleanTarget,
+        isAudio,
+        formatKey,
+        meta: overrideMeta || customVideoMeta,
+        customStem: trimmedCustomStem,
+      });
     } catch {
       startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem);
     }
   };
 
+  const handlePauseDownload = () => {
+    if (!isDownloading) return;
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    setIsDownloading(false);
+    setDlPhase('paused');
+    setSpeedVal(null);
+    setEtaSec(null);
+
+    const session = activeSessionRef.current;
+    const jid = session?.jobId || activeJobIdRef.current;
+
+    if (session?.engine === 'client') {
+      clientActionRef.current = 'pause';
+      try {
+        session.abortController?.abort();
+      } catch {}
+    } else if (jid) {
+      if (session?.engine === 'native' || (Capacitor.isNativePlatform() && jid.startsWith('apk_'))) {
+        TanzeelatiMedia.pauseDownload({ jobId: jid }).catch(() => {});
+      } else {
+        fetch(apiUrl(`/api/download/pause/${jid}`), { method: 'POST' }).catch(() => {});
+      }
+    }
+    triggerToast(t.pausedToastTitle, t.pausedToastBody, 'bell');
+  };
+
+  const handleResumeDownload = async () => {
+    const session = activeSessionRef.current;
+    if (!session) return;
+
+    setShowRes(false);
+    setSpeedVal(null);
+    setEtaSec(null);
+    setIsDownloading(true);
+    setDlPhase(session.isAudio && progress >= 80 ? 'extracting' : 'downloading');
+
+    if (session.engine === 'native') {
+      const outcome = await runNativeDownloadJob(
+        {
+          jobId: session.jobId,
+          cleanTarget: session.targetUrl,
+          videoUrl: session.videoUrl,
+          audioUrl: session.audioUrl,
+          userAgent: session.userAgent,
+          formatKey: session.formatKey,
+          filename: session.filename || 'tanzeelati-media.mp4',
+          mimeType: session.mimeType || (session.isAudio ? 'audio/mpeg' : 'video/mp4'),
+          transcodeUrl: session.transcodeUrl,
+          fallbackUrl: session.fallbackUrl,
+          alreadyTranscoded: session.alreadyTranscoded,
+          isAudio: session.isAudio,
+          selectedSizeText: session.selectedSizeText,
+          meta: session.meta,
+          customStem: session.customStem,
+        },
+        true
+      );
+      if (outcome === 'error') {
+        startRealDownload(
+          session.targetUrl,
+          session.isAudio,
+          session.formatKey,
+          session.meta || undefined,
+          session.customStem
+        );
+      }
+      return;
+    }
+
+    if (session.engine === 'client' && session.directMediaUrl) {
+      await runClientDirectDownload(
+        {
+          directMediaUrl: session.directMediaUrl,
+          cleanTarget: session.targetUrl,
+          isAudio: session.isAudio,
+          formatKey: session.formatKey,
+          effectiveTitle: session.customStem || session.meta?.title || (session.isAudio ? 'audio' : 'video'),
+          filename: session.filename || 'tanzeelati-media.mp4',
+          selectedSizeText: session.selectedSizeText,
+          thumbnail: session.meta?.thumbnail,
+          meta: session.meta,
+          customStem: session.customStem,
+          chunks: session.chunks,
+          receivedBytes: session.receivedBytes,
+          totalBytes: session.totalBytes,
+          upstreamCt: session.upstreamCt,
+        },
+        true
+      );
+      return;
+    }
+
+    // Engine: server
+    try {
+      const res = await fetch(apiUrl(`/api/download/resume/${session.jobId}`), { method: 'POST' });
+      if (!res.ok) throw new Error('RESUME_NOT_FOUND');
+      startServerPolling({
+        jobId: session.jobId,
+        filename: session.filename || 'tanzeelati-media.mp4',
+        title: session.title || session.meta?.title || 'Media',
+        cleanTarget: session.targetUrl,
+        isAudio: session.isAudio,
+        formatKey: session.formatKey,
+        meta: session.meta,
+        customStem: session.customStem,
+      });
+    } catch {
+      startRealDownload(
+        session.targetUrl,
+        session.isAudio,
+        session.formatKey,
+        session.meta || undefined,
+        session.customStem
+      );
+    }
+  };
+
+  const handleCancelDownload = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    const session = activeSessionRef.current;
+    const jid = session?.jobId || activeJobIdRef.current;
+
+    if (session?.engine === 'client') {
+      clientActionRef.current = 'cancel';
+      try {
+        session.abortController?.abort();
+      } catch {}
+    } else if (jid) {
+      if (session?.engine === 'native' || (Capacitor.isNativePlatform() && jid.startsWith('apk_'))) {
+        TanzeelatiMedia.cancelDownload({ jobId: jid }).catch(() => {});
+      } else {
+        fetch(apiUrl(`/api/download/cancel/${jid}`), { method: 'POST' }).catch(() => {});
+      }
+    }
+
+    activeJobIdRef.current = null;
+    activeSessionRef.current = null;
+    setIsDownloading(false);
+    setDlPhase('cancelled');
+    setSpeedVal(null);
+    setEtaSec(null);
+  };
+
   const handleDownloadToggle = () => {
     if (isDownloading) {
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-      if (activeJobIdRef.current) {
-        const jid = activeJobIdRef.current;
-        activeJobIdRef.current = null;
-        if (Capacitor.isNativePlatform()) {
-          TanzeelatiMedia.cancelDownload({ jobId: jid }).catch(() => {});
-        } else {
-          fetch(apiUrl(`/api/download/cancel/${jid}`), { method: 'POST' }).catch(() => {});
-        }
-      }
-      setIsDownloading(false);
-      setDlPhase('cancelled');
-      setSpeedVal(null);
-      setEtaSec(null);
+      handleCancelDownload();
       return;
     }
 
     const targetUrl = url.trim() || customVideoMeta?.resolvedUrl || '';
+    if (dlPhase === 'paused' && activeSessionRef.current) {
+      const cleanInput = targetUrl ? (extractUrlFromText(targetUrl) || targetUrl) : '';
+      if (!cleanInput || cleanInput === activeSessionRef.current.targetUrl) {
+        handleResumeDownload();
+        return;
+      }
+      // User pasted a different URL: clean up the old paused job before starting the new one
+      handleCancelDownload();
+    }
+
     if (!targetUrl) {
       triggerToast(t.warningTitle, t.pasteUrlFirst, 'bell');
       document.getElementById('url')?.focus();
@@ -2843,6 +3399,8 @@ export default function App() {
       previewUrl: caughtVideo.previewUrl,
       embedUrl: caughtVideo.embedUrl,
       resolvedUrl: caughtVideo.url,
+      fallbackStreamUrl: caughtVideo.fallbackStreamUrl,
+      fallbackAudioUrl: caughtVideo.fallbackAudioUrl,
       videoOptions: caughtVideo.videoOptions,
       audioOptions: caughtVideo.audioOptions,
     };
@@ -2875,6 +3433,8 @@ export default function App() {
       previewUrl: caughtVideo.previewUrl,
       embedUrl: caughtVideo.embedUrl,
       resolvedUrl: caughtVideo.url,
+      fallbackStreamUrl: caughtVideo.fallbackStreamUrl,
+      fallbackAudioUrl: caughtVideo.fallbackAudioUrl,
       videoOptions: caughtVideo.videoOptions,
       audioOptions: caughtVideo.audioOptions,
     });
@@ -3196,16 +3756,6 @@ export default function App() {
     (linkedEmail && linkedEmail.includes('@') ? linkedEmail.split('@')[0] : linkedEmail) ||
     '';
 
-  // Close dropdown on outside click
-  useEffect(() => {
-    const close = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (!target.closest('#dd')) setDdOpen(false);
-    };
-    document.addEventListener('click', close);
-    return () => document.removeEventListener('click', close);
-  }, []);
-
   const backArrowTransform = lang === 'en' ? 'rotate(90deg)' : 'rotate(-90deg)';
   const rowChevronTransform = lang === 'en' ? 'rotate(-90deg)' : 'rotate(90deg)';
 
@@ -3482,69 +4032,47 @@ export default function App() {
               </button>
             </div>
 
-            <div className={`dd ${ddOpen ? 'open' : ''}`} id="dd">
-              <button
-                className="dd-btn"
-                id="ddBtn"
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded={ddOpen}
-                aria-label={t.qualityLabel}
-                onClick={() => setDdOpen(!ddOpen)}
-              >
-                <span className="dd-btn-val" id="ddVal">
-                  <span>{getQualityLabel(qv)}</span>
-                  {getQualityTuple(qv)[3] !== '—' && (
-                    <span className="dd-size">{getQualityTuple(qv)[3]}</span>
-                  )}
-                </span>
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M6 9l6 6 6-6" />
-                </svg>
-              </button>
-              <div className="dd-list">
-                <ul id="ddList" role="listbox" aria-label={t.qualityLabel}>
-                  {activeQualityList().map(([v, labelText, , sizeText]) => (
-                    <li
-                      key={v}
-                      role="option"
-                      tabIndex={0}
-                      data-v={v}
-                      aria-selected={v === qv}
-                      onClick={() => {
-                        setQv(v);
-                        setDdOpen(false);
-                      }}
-                    >
-                      <span className="dd-opt-main">
-                        <span>{labelText}</span>
-                        {sizeText && sizeText !== '—' && <span className="dd-size">{sizeText}</span>}
+            <div className="q-rect-list" id="ddList" role="radiogroup" aria-label={t.qualityLabel}>
+              {activeQualityList().map(([v, labelText, descText, sizeText]) => {
+                const selected = v === qv;
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    data-v={v}
+                    className={`q-rect-item ${selected ? 'on' : ''}`}
+                    onClick={() => setQv(v)}
+                  >
+                    <span className="q-rect-main">
+                      <span className="q-rect-radio" aria-hidden="true">
+                        {selected && (
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="3.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M5 12l5 5 9-10" />
+                          </svg>
+                        )}
                       </span>
-                      <svg
-                        width="18"
-                        height="18"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M5 12l5 5 9-10" />
-                      </svg>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+                      <span className="q-rect-text">
+                        <span className="q-rect-title">{labelText}</span>
+                        {descText && <span className="q-rect-desc">{descText}</span>}
+                      </span>
+                    </span>
+                    {sizeText && sizeText !== '—' && (
+                      <span className="q-rect-size">{sizeText}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             {(url.trim().length > 0 || isRevealed || Boolean(customVideoMeta)) && (() => {
@@ -3652,23 +4180,48 @@ export default function App() {
             id="go"
             onClick={handleDownloadToggle}
           >
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-            </svg>
-            <span id="goT">{isDownloading ? t.cancel : t.download}</span>
+            {isDownloading ? (
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M18 6L6 18M6 6l12 12" />
+              </svg>
+            ) : dlPhase === 'paused' ? (
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+            ) : (
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
+              </svg>
+            )}
+            <span id="goT">
+              {isDownloading ? t.cancel : dlPhase === 'paused' ? t.resumeBtn : t.download}
+            </span>
           </button>
 
           {(isDownloading || dlPhase !== 'idle') && (
-            <section className="card dl-live-card" aria-live="polite" style={{ animation: 'pop 0.3s cubic-bezier(0.2, 0.8, 0.2, 1)' }}>
+            <section
+              className={`card dl-live-card ${dlPhase === 'paused' ? 'is-paused' : ''}`}
+              aria-live="polite"
+              style={{ animation: 'pop 0.3s cubic-bezier(0.2, 0.8, 0.2, 1)' }}
+            >
               <div className="dl-media-row">
                 <div className="dl-thumb">
                   {activeDlMeta?.thumbnail ? (
@@ -3686,7 +4239,14 @@ export default function App() {
                 </div>
                 <div className="dl-info">
                   <div className="top">
-                    <span id="state" style={{ fontSize: '13.5px', fontWeight: 700, color: 'var(--acc)' }}>
+                    <span
+                      id="state"
+                      style={{
+                        fontSize: '13.5px',
+                        fontWeight: 700,
+                        color: dlPhase === 'paused' ? '#d97706' : 'var(--acc)',
+                      }}
+                    >
                       {stateText}
                     </span>
                     <b id="pct">{Math.floor(progress)}%</b>
@@ -3705,7 +4265,7 @@ export default function App() {
               </div>
               <div className="bar">
                 <div
-                  className={`fill ${isDownloading ? 'run' : ''}`}
+                  className={`fill ${isDownloading ? 'run' : dlPhase === 'paused' ? 'paused' : ''}`}
                   id="bar"
                   style={{ width: `${progress}%` }}
                 ></div>
@@ -3714,6 +4274,41 @@ export default function App() {
                 <span id="speed">{speedText}</span>
                 <span id="eta">{etaText}</span>
               </div>
+              {(isDownloading || dlPhase === 'paused') && (
+                <div className="dl-live-actions">
+                  {isDownloading ? (
+                    <button
+                      type="button"
+                      className="ghost dl-live-btn"
+                      onClick={handlePauseDownload}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <rect x="6" y="4" width="4" height="16" rx="1" />
+                        <rect x="14" y="4" width="4" height="16" rx="1" />
+                      </svg>
+                      <span>{t.pauseBtn}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dl-live-btn resume"
+                      onClick={handleResumeDownload}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M8 5v14l11-7z" />
+                      </svg>
+                      <span>{t.resumeBtn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ghost dl-live-cancel"
+                    onClick={handleCancelDownload}
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              )}
               <div className={`result ${showRes ? 'show' : ''}`} id="res">
                 <EmojiIcon name="check" size={18} />
                 <span>{t.savedResult}</span>
@@ -4070,14 +4665,22 @@ export default function App() {
 
         {/* Tab: History / Downloads (#pS) */}
         <div id="pS" className={`${curTab === 'S' ? '' : 'hide'} ${tabDirection}`}>
-          {(isDownloading || (dlPhase !== 'idle' && dlPhase !== 'cancelled' && activeDlMeta)) && (
-            <section className="card dl-live-card" aria-live="polite">
+          {(isDownloading || dlPhase === 'paused' || (dlPhase !== 'idle' && dlPhase !== 'cancelled' && activeDlMeta)) && (
+            <section className={`card dl-live-card ${dlPhase === 'paused' ? 'is-paused' : ''}`} aria-live="polite">
               <div className="top" style={{ marginBottom: '10px' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '15px', fontWeight: 700 }}>
-                  <EmojiIcon name="download" size={18} />
-                  <span>{t.downloadingNowTitle}</span>
+                  <EmojiIcon name={dlPhase === 'complete' ? 'check' : 'download'} size={18} />
+                  <span>
+                    {dlPhase === 'paused'
+                      ? t.pausedStatus
+                      : dlPhase === 'complete'
+                        ? t.downloadComplete
+                        : t.downloadingNowTitle}
+                  </span>
                 </span>
-                <b style={{ fontSize: '16px', color: 'var(--acc)' }}>{Math.floor(progress)}%</b>
+                <b style={{ fontSize: '16px', color: dlPhase === 'paused' ? '#d97706' : 'var(--acc)' }}>
+                  {Math.floor(progress)}%
+                </b>
               </div>
               <div className="dl-media-row">
                 <div className="dl-thumb">
@@ -4102,31 +4705,59 @@ export default function App() {
                     {[
                       activeDlMeta?.platform,
                       activeDlMeta?.sizeText,
-                      speedVal ? `${speedVal} MB/s` : null,
-                      etaSec !== null && etaSec > 0 ? `${etaSec} ${t.secUnit}` : null,
+                      dlPhase === 'paused' ? t.pausedStatus : null,
+                      isDownloading && speedVal ? `${speedVal} MB/s` : null,
+                      isDownloading && etaSec !== null && etaSec > 0 ? `${etaSec} ${t.secUnit}` : null,
                     ]
                       .filter(Boolean)
                       .join(' · ') || stateText}
                   </div>
                   <div className="bar" style={{ margin: '7px 0 0', height: '8px' }}>
                     <div
-                      className={`fill ${isDownloading ? 'run' : ''}`}
+                      className={`fill ${isDownloading ? 'run' : dlPhase === 'paused' ? 'paused' : ''}`}
                       style={{ width: `${progress}%` }}
                     ></div>
                   </div>
                 </div>
-                {isDownloading ? (
-                  <button
-                    type="button"
-                    className="ghost dl-live-cancel"
-                    onClick={handleDownloadToggle}
-                  >
-                    {t.cancel}
-                  </button>
-                ) : (
+                {dlPhase === 'complete' && !isDownloading && (
                   <EmojiIcon name="check" size={20} />
                 )}
               </div>
+              {(isDownloading || dlPhase === 'paused') && (
+                <div className="dl-live-actions">
+                  {isDownloading ? (
+                    <button
+                      type="button"
+                      className="ghost dl-live-btn"
+                      onClick={handlePauseDownload}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <rect x="6" y="4" width="4" height="16" rx="1" />
+                        <rect x="14" y="4" width="4" height="16" rx="1" />
+                      </svg>
+                      <span>{t.pauseBtn}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dl-live-btn resume"
+                      onClick={handleResumeDownload}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M8 5v14l11-7z" />
+                      </svg>
+                      <span>{t.resumeBtn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ghost dl-live-cancel"
+                    onClick={handleCancelDownload}
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              )}
             </section>
           )}
 
@@ -5269,7 +5900,7 @@ export default function App() {
             onClick={() => switchTab('S')}
             style={{ position: 'relative' }}
           >
-            {isDownloading && (
+            {(isDownloading || dlPhase === 'paused') && (
               <span
                 style={{
                   position: 'absolute',
@@ -5278,7 +5909,7 @@ export default function App() {
                   width: '8px',
                   height: '8px',
                   borderRadius: '50%',
-                  background: curTab === 'S' ? '#fff' : 'var(--ok)',
+                  background: curTab === 'S' ? '#fff' : dlPhase === 'paused' ? '#f59e0b' : 'var(--ok)',
                 }}
                 aria-hidden="true"
               />
@@ -6116,6 +6747,154 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* --- Share Apps Sheet (Desktop / WebView fallback) --- */}
+      {shareSheetOpen && (() => {
+        const { shareUrl, shareTitle, shareText } = getAppShareInfo();
+        const combinedText = `${shareText}\n${shareUrl}`;
+        const shareTargets = [
+          {
+            id: 'whatsapp',
+            label: t.shareWhatsApp,
+            href: `https://wa.me/?text=${encodeURIComponent(combinedText)}`,
+            bg: 'rgba(37, 211, 102, 0.14)',
+            color: '#25d366',
+            icon: (
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+              </svg>
+            ),
+          },
+          {
+            id: 'telegram',
+            label: t.shareTelegram,
+            href: `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareText)}`,
+            bg: 'rgba(34, 158, 217, 0.14)',
+            color: '#229ed9',
+            icon: (
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m22 2-7 20-4-9-9-4Z" />
+                <path d="M22 2 11 13" />
+              </svg>
+            ),
+          },
+          {
+            id: 'x',
+            label: t.shareX,
+            href: `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(shareUrl)}`,
+            bg: 'rgba(148, 163, 184, 0.16)',
+            color: 'var(--text)',
+            icon: (
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+            ),
+          },
+          {
+            id: 'facebook',
+            label: t.shareFacebook,
+            href: `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`,
+            bg: 'rgba(24, 119, 242, 0.14)',
+            color: '#1877f2',
+            icon: (
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
+              </svg>
+            ),
+          },
+          {
+            id: 'email',
+            label: t.shareEmail,
+            href: `mailto:?subject=${encodeURIComponent(shareTitle)}&body=${encodeURIComponent(`${shareText}\n\n${shareUrl}`)}`,
+            bg: 'rgba(16, 185, 129, 0.14)',
+            color: '#10b981',
+            icon: (
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect width="20" height="16" x="2" y="4" rx="2" />
+                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+              </svg>
+            ),
+          },
+        ];
+
+        return (
+          <div
+            className="sheet-backdrop"
+            style={{ zIndex: 185 }}
+            onClick={() => setShareSheetOpen(false)}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              className="sheet-container"
+              onClick={(e) => e.stopPropagation()}
+              dir={lang === 'ar' ? 'rtl' : 'ltr'}
+            >
+              <div className="sheet-handle"></div>
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <div style={{ minWidth: 0 }}>
+                  <div className="sheet-meta-kicker">{t.appName}</div>
+                  <b style={{ fontSize: '17px', display: 'block' }}>{t.shareSheetTitle}</b>
+                  <span style={{ fontSize: '12.5px', color: 'var(--mute)', display: 'block', marginTop: '2px' }}>
+                    {t.shareSheetSubtitle}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="ghost sheet-close"
+                  onClick={() => setShareSheetOpen(false)}
+                >
+                  {t.close}
+                </button>
+              </div>
+
+              <div className="share-link-box" title={shareUrl}>
+                <span>{shareUrl}</span>
+              </div>
+
+              <div className="share-apps-grid">
+                {shareTargets.map((item) => (
+                  <a
+                    key={item.id}
+                    className="share-app-btn"
+                    href={item.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      setShareSheetOpen(false);
+                      triggerToast(t.shareSuccessToast, item.label);
+                    }}
+                  >
+                    <div className="share-app-ico" style={{ background: item.bg, color: item.color }}>
+                      {item.icon}
+                    </div>
+                    <span>{item.label}</span>
+                  </a>
+                ))}
+
+                <button
+                  type="button"
+                  className="share-app-btn"
+                  onClick={async () => {
+                    const copied = await writeClipboardSafely(shareUrl);
+                    setShareSheetOpen(false);
+                    if (copied) {
+                      triggerToast(t.shareSuccessToast, t.shareCopiedToast);
+                    } else {
+                      triggerToast(t.shareSuccessToast, shareUrl);
+                    }
+                  }}
+                >
+                  <div className="share-app-ico" style={{ background: 'var(--accbg)', color: 'var(--acc)' }}>
+                    <EmojiIcon name="clipboard" size={22} />
+                  </div>
+                  <span>{t.shareCopyLinkBtn}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Floating Toast Notification (.nbn) */}
       {toastMsg && (

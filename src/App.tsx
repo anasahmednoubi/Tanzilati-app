@@ -4,8 +4,10 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Clipboard } from '@capacitor/clipboard';
 import type { User } from 'firebase/auth';
 import {
+  FIREBASE_PUBLIC_CONFIG,
   subscribeAuthState,
   signInWithGoogle,
+  checkRedirectSignInResult,
   signInWithEmail,
   signUpWithEmail,
   resetPasswordWithEmail,
@@ -15,10 +17,13 @@ import {
   syncUserProfile,
   uploadDownloadItems,
   subscribeUserDownloads,
+  saveUserPreferences,
+  subscribeUserPreferences,
   deleteAllUserDownloads,
   eraseAllCloudUserData,
   sanitizeDownloadId,
   type CloudDownloadInput,
+  type CloudPreferences,
 } from './firebase';
 import { EmojiIcon } from './components/EmojiIcon';
 import {
@@ -154,6 +159,32 @@ interface ActiveDownloadMeta {
   sizeText?: string;
   isAudio: boolean;
   filename?: string;
+}
+
+interface QueuedDownloadJob {
+  id: string;
+  targetUrl: string;
+  isAudio: boolean;
+  formatKey: string;
+  title: string;
+  thumbnail?: string;
+  platform?: string;
+  qualityLabel: string;
+  sizeText?: string;
+  customStem?: string;
+  meta?: {
+    title: string;
+    author: string;
+    duration: string;
+    thumbnail?: string;
+    previewUrl?: string;
+    embedUrl?: string;
+    resolvedUrl?: string;
+    fallbackStreamUrl?: string;
+    fallbackAudioUrl?: string;
+    videoOptions?: ServerFormatOption[];
+    audioOptions?: ServerFormatOption[];
+  } | null;
 }
 
 const renderFileName = (rawName: string) => {
@@ -331,6 +362,30 @@ interface TanzeelatiMediaPlugin {
     filename: string;
     mimeType: string;
   }): Promise<{ ok: boolean; filename: string; savedPath?: string; fileSize?: number }>;
+  signInWithGoogleNative(options: {
+    apiKey: string;
+    authDomain: string;
+    projectId: string;
+    appId: string;
+  }): Promise<{ idToken?: string; accessToken?: string }>;
+  syncUiPrefs(options: {
+    lang: AppLang;
+    theme: 'auto' | 'light' | 'dark';
+    accKey: string;
+  }): Promise<{ ok: boolean }>;
+  drainPendingNativeHistory(): Promise<{
+    items: Array<{
+      id: string;
+      n: string;
+      a: boolean;
+      sourceUrl?: string;
+      platform?: string;
+      sizeText?: string;
+      thumb?: string;
+      createdAtMs?: number;
+    }>;
+  }>;
+  getBgQueueCount(): Promise<{ count: number }>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (data: {
@@ -344,6 +399,19 @@ interface TanzeelatiMediaPlugin {
   addListener(
     eventName: 'sharedLinkReceived',
     listenerFunc: (data: { url: string; subject?: string }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'nativeHistoryAdded',
+    listenerFunc: (data: {
+      id: string;
+      n: string;
+      a: boolean;
+      sourceUrl?: string;
+      platform?: string;
+      sizeText?: string;
+      thumb?: string;
+      createdAtMs?: number;
+    }) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -1047,6 +1115,22 @@ export default function App() {
   const [etaSec, setEtaSec] = useState<number | null>(null);
   const [showRes, setShowRes] = useState(false);
   const [activeDlMeta, setActiveDlMeta] = useState<ActiveDownloadMeta | null>(null);
+  const [downloadQueue, setDownloadQueue] = useState<QueuedDownloadJob[]>([]);
+  const downloadQueueRef = useRef<QueuedDownloadJob[]>([]);
+  downloadQueueRef.current = downloadQueue;
+  const startRealDownloadRef = useRef<
+    | ((
+        targetUrl: string,
+        isAudio: boolean,
+        formatKey: string,
+        overrideMeta?: QueuedDownloadJob['meta'] extends infer M ? Exclude<M, null> : never,
+        customStem?: string
+      ) => Promise<void>)
+    | null
+  >(null);
+  const resolveEpochRef = useRef(0);
+  const autoResolveTimerRef = useRef<number | null>(null);
+  const lastAutoResolvedUrlRef = useRef('');
   const timerRef = useRef<number | null>(null);
   const activeJobIdRef = useRef<string | null>(null);
   const clientActionRef = useRef<'none' | 'pause' | 'cancel'>('none');
@@ -1157,6 +1241,7 @@ export default function App() {
   const [verifyTick, setVerifyTick] = useState(0);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+  const [syncError, setSyncError] = useState('');
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [authError, setAuthError] = useState('');
   const [toastMsg, setToastMsg] = useState<{ title: string; body: string; icon?: 'check' | 'bell' | 'clipboard' } | null>(null);
@@ -1167,6 +1252,8 @@ export default function App() {
   firebaseUserRef.current = firebaseUser;
   const cloudIdsRef = useRef<Set<string>>(new Set());
   const hasMergedLocalOnLoginRef = useRef<boolean>(false);
+  const applyingCloudPrefsRef = useRef<boolean>(false);
+  const hasInitialPrefsSnapshotRef = useRef<boolean>(false);
 
   const toCloudDownload = (entry: HistoryEntry): CloudDownloadInput => ({
     id: sanitizeDownloadId(entry.id),
@@ -1180,23 +1267,34 @@ export default function App() {
   });
 
   const recordNewHistoryEntry = (entry: HistoryEntry) => {
+    const entryId = sanitizeDownloadId(entry.id);
+    if (historyRef.current.some((h) => sanitizeDownloadId(h.id) === entryId)) {
+      return;
+    }
     const activeUser = firebaseUserRef.current;
     const canCloudSync = Boolean(activeUser && activeUser.emailVerified);
     const normalized: HistoryEntry = {
       ...entry,
       createdAtMs: entry.createdAtMs || Date.now(),
-      synced: canCloudSync,
+      synced: false,
     };
     setHistory((prev) => [normalized, ...prev]);
 
     if (canCloudSync && activeUser) {
       setIsSyncingCloud(true);
+      setSyncError('');
       uploadDownloadItems(activeUser.uid, [toCloudDownload(normalized)], cloudIdsRef.current)
         .then(() => {
+          cloudIdsRef.current.add(entryId);
+          setHistory((prev) =>
+            prev.map((h) => (sanitizeDownloadId(h.id) === entryId ? { ...h, synced: true } : h))
+          );
           setLastSyncedAt(Date.now());
+          setSyncError('');
         })
         .catch(() => {
           const curT = UI_TEXT[langRef.current];
+          setSyncError(curT.syncErrorStatus);
           triggerToast(curT.syncToastTitle, curT.syncErrorBody, 'bell');
         })
         .finally(() => {
@@ -1209,10 +1307,12 @@ export default function App() {
     const unsubAuth = subscribeAuthState((user) => {
       setFirebaseUser(user);
       hasMergedLocalOnLoginRef.current = false;
+      hasInitialPrefsSnapshotRef.current = false;
       if (!user) {
         cloudIdsRef.current = new Set();
         setLastSyncedAt(null);
         setIsSyncingCloud(false);
+        setSyncError('');
       } else {
         setAuthError('');
       }
@@ -1221,43 +1321,71 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    checkRedirectSignInResult()
+      .then((cred) => {
+        if (cred?.user) {
+          const curT = UI_TEXT[langRef.current];
+          triggerToast(curT.accountToastTitle, curT.googleLinked);
+        }
+      })
+      .catch((err: any) => {
+        const curT = UI_TEXT[langRef.current];
+        const code = typeof err?.code === 'string' ? err.code : '';
+        if (code === 'auth/unauthorized-domain') setAuthError(curT.googleAuthUnauthorizedDomain);
+        else if (code === 'auth/network-request-failed') setAuthError(curT.googleAuthNetwork);
+        else if (code === 'auth/operation-not-allowed') setAuthError(curT.googleAuthNotEnabled);
+        else setAuthError(curT.googleAuthFailed);
+      });
+  }, []);
+
+  useEffect(() => {
     if (!firebaseUser || !firebaseUser.emailVerified) {
       cloudIdsRef.current = new Set();
       setIsSyncingCloud(false);
+      setSyncError('');
+      hasInitialPrefsSnapshotRef.current = false;
       return;
     }
 
     setIsSyncingCloud(true);
-    void syncUserProfile(firebaseUser).catch(() => {});
+    setSyncError('');
+    void syncUserProfile(firebaseUser).catch(() => {
+      setSyncError(UI_TEXT[langRef.current].syncErrorStatus);
+    });
 
     const unsubDownloads = subscribeUserDownloads(
       firebaseUser.uid,
-      (cloudRecords) => {
+      (cloudRecords, meta) => {
         const cloudIds = new Set(cloudRecords.map((r) => r.id));
         cloudIdsRef.current = cloudIds;
 
         const existingLocal = historyRef.current;
-        if (!hasMergedLocalOnLoginRef.current) {
+        if (!meta.fromCache && !hasMergedLocalOnLoginRef.current) {
           hasMergedLocalOnLoginRef.current = true;
           const localToUpload = existingLocal
-            .filter((item) => !cloudIds.has(sanitizeDownloadId(item.id)))
+            .filter((item) => !item.synced && !cloudIds.has(sanitizeDownloadId(item.id)))
             .map((item) => toCloudDownload(item));
 
           if (localToUpload.length > 0) {
             void uploadDownloadItems(firebaseUser.uid, localToUpload, cloudIds)
               .then(() => {
                 setLastSyncedAt(Date.now());
+                setSyncError('');
               })
-              .catch(() => {})
+              .catch(() => {
+                setSyncError(UI_TEXT[langRef.current].syncErrorStatus);
+              })
               .finally(() => {
                 setIsSyncingCloud(false);
               });
           } else {
             setLastSyncedAt(Date.now());
+            setSyncError('');
             setIsSyncingCloud(false);
           }
-        } else {
+        } else if (!meta.fromCache) {
           setLastSyncedAt(Date.now());
+          setSyncError('');
           setIsSyncingCloud(false);
         }
 
@@ -1283,8 +1411,9 @@ export default function App() {
           synced: true,
         }));
 
+        // Preserve ONLY genuinely unsynced local entries; already-synced items removed on another device stay deleted.
         const pendingLocals = existingLocal
-          .filter((item) => !cloudIds.has(sanitizeDownloadId(item.id)))
+          .filter((item) => !item.synced && !cloudIds.has(sanitizeDownloadId(item.id)))
           .map((item) => ({
             ...item,
             createdAtMs: item.createdAtMs || Date.now(),
@@ -1297,13 +1426,68 @@ export default function App() {
       },
       () => {
         setIsSyncingCloud(false);
+        setSyncError(UI_TEXT[langRef.current].syncErrorStatus);
       }
+    );
+
+    const unsubPrefs = subscribeUserPreferences(
+      firebaseUser.uid,
+      (cloudPrefs, meta) => {
+        if (!meta.fromCache && !hasInitialPrefsSnapshotRef.current) {
+          hasInitialPrefsSnapshotRef.current = true;
+          if (!cloudPrefs) {
+            void saveUserPreferences(firebaseUser.uid, {
+              lang: langRef.current,
+              theme,
+              accKey: (ACC_LABELS[accKey] ? accKey : 'green') as CloudPreferences['accKey'],
+              dockPos,
+              fontFamily,
+              fontSizeScale,
+            }).catch(() => {});
+            return;
+          }
+        }
+        if (cloudPrefs) {
+          applyingCloudPrefsRef.current = true;
+          if (cloudPrefs.lang === 'ar' || cloudPrefs.lang === 'en') setLang(cloudPrefs.lang);
+          if (cloudPrefs.theme === 'auto' || cloudPrefs.theme === 'light' || cloudPrefs.theme === 'dark') {
+            setThemeState(cloudPrefs.theme);
+          }
+          if (cloudPrefs.accKey && ACC_LABELS[cloudPrefs.accKey]) setAccKey(cloudPrefs.accKey);
+          if (cloudPrefs.dockPos === 'bottom' || cloudPrefs.dockPos === 'top') setDockPos(cloudPrefs.dockPos);
+          if (typeof cloudPrefs.fontFamily === 'string') setFontFamily(cloudPrefs.fontFamily);
+          if (typeof cloudPrefs.fontSizeScale === 'number') setFontSizeScale(cloudPrefs.fontSizeScale);
+          window.setTimeout(() => {
+            applyingCloudPrefsRef.current = false;
+          }, 250);
+        }
+      },
+      () => {}
     );
 
     return () => {
       unsubDownloads();
+      unsubPrefs();
     };
   }, [firebaseUser?.uid, firebaseUser?.emailVerified, verifyTick]);
+
+  // Debounced cross-device preference upload when signed in & verified
+  useEffect(() => {
+    if (!firebaseUser?.uid || !firebaseUser.emailVerified) return;
+    if (!hasInitialPrefsSnapshotRef.current || applyingCloudPrefsRef.current) return;
+    const tId = window.setTimeout(() => {
+      if (applyingCloudPrefsRef.current) return;
+      void saveUserPreferences(firebaseUser.uid, {
+        lang,
+        theme,
+        accKey: (ACC_LABELS[accKey] ? accKey : 'green') as CloudPreferences['accKey'],
+        dockPos,
+        fontFamily,
+        fontSizeScale,
+      }).catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(tId);
+  }, [lang, theme, accKey, dockPos, fontFamily, fontSizeScale, firebaseUser?.uid, firebaseUser?.emailVerified]);
 
   // --- Clipboard & Share Sheet Catcher State ---
   const [caughtVideo, setCaughtVideo] = useState<CaughtVideoInfo | null>(null);
@@ -1716,7 +1900,12 @@ export default function App() {
 
     fetchServerInfo(cleanTarget)
       .then((real) => {
-        if (!real) return;
+        if (
+          !real ||
+          ((real.videoOptions?.length || 0) === 0 && (real.audioOptions?.length || 0) === 0)
+        ) {
+          return;
+        }
         const isEn = langRef.current === 'en';
         setCaughtVideo((prev) =>
           prev && prev.url === cleanTarget
@@ -1739,7 +1928,11 @@ export default function App() {
         );
         setCaughtPreviewMode(real.previewUrl ? 'video' : real.embedUrl ? 'embed' : 'none');
         if (real.videoOptions.length > 0) {
+          setCaughtMode('video');
           setCaughtQuality(real.videoOptions[0].key);
+        } else if (real.audioOptions.length > 0) {
+          setCaughtMode('audio');
+          setCaughtQuality(real.audioOptions[0].key);
         }
       })
       .finally(() => {
@@ -1811,9 +2004,45 @@ export default function App() {
       }
     } catch {}
 
-    // 2. Native Android ACTION_SEND Share Sheet (cold start + warm onNewIntent)
+    // 2. Native Android ACTION_SEND Share Sheet (cold start + warm onNewIntent) + SharePopupActivity history drain
     let shareListenerHandle: { remove: () => Promise<void> } | null = null;
+    let nativeHistListenerHandle: { remove: () => Promise<void> } | null = null;
+
+    const drainNativePopupHistory = () => {
+      if (!Capacitor.isNativePlatform()) return;
+      TanzeelatiMedia.drainPendingNativeHistory()
+        .then((res) => {
+          const items = Array.isArray(res?.items) ? res.items : [];
+          for (const it of items) {
+            if (!it?.id || !it?.n) continue;
+            recordNewHistoryEntry({
+              id: it.id,
+              n: it.n,
+              a: Boolean(it.a),
+              fresh: true,
+              sourceUrl: it.sourceUrl,
+              platform: it.platform,
+              sizeText: it.sizeText,
+              thumb: it.thumb,
+              createdAtMs: it.createdAtMs || Date.now(),
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    const handleResumeOrFocus = () => {
+      checkClipboard(true);
+      drainNativePopupHistory();
+    };
+    window.removeEventListener('focus', handleFocus);
+    document.removeEventListener('visibilitychange', handleFocus);
+    window.addEventListener('focus', handleResumeOrFocus);
+    document.addEventListener('visibilitychange', handleResumeOrFocus);
+
     if (Capacitor.isNativePlatform()) {
+      drainNativePopupHistory();
+
       TanzeelatiMedia.getPendingSharedUrl()
         .then((res) => {
           const clean = extractUrlFromText(res?.url);
@@ -1834,12 +2063,33 @@ export default function App() {
           shareListenerHandle = handle;
         })
         .catch(() => {});
+
+      TanzeelatiMedia.addListener('nativeHistoryAdded', (it) => {
+        if (it?.id && it?.n) {
+          recordNewHistoryEntry({
+            id: it.id,
+            n: it.n,
+            a: Boolean(it.a),
+            fresh: true,
+            sourceUrl: it.sourceUrl,
+            platform: it.platform,
+            sizeText: it.sizeText,
+            thumb: it.thumb,
+            createdAtMs: it.createdAtMs || Date.now(),
+          });
+        }
+      })
+        .then((handle) => {
+          nativeHistListenerHandle = handle;
+        })
+        .catch(() => {});
     }
 
     return () => {
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleFocus);
+      window.removeEventListener('focus', handleResumeOrFocus);
+      document.removeEventListener('visibilitychange', handleResumeOrFocus);
       shareListenerHandle?.remove().catch(() => {});
+      nativeHistListenerHandle?.remove().catch(() => {});
     };
   }, []);
 
@@ -1920,6 +2170,12 @@ export default function App() {
       localStorage.setItem('tanzeelati-acc', accKey);
     } catch {}
   }, [accKey]);
+
+  // Keep native Android UI prefs aligned so SharePopupActivity mirrors theme, language, and accent
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    void TanzeelatiMedia.syncUiPrefs({ lang, theme, accKey }).catch(() => {});
+  }, [lang, theme, accKey]);
 
   // Sync Tab Dock Position
   useEffect(() => {
@@ -2304,9 +2560,11 @@ export default function App() {
     };
   }, []);
 
-  // Active quality options (server-resolved formats when fetched, else localized defaults)
+  // Active quality options (strictly from resolved media metadata — never show dummy options without a link)
   const activeQualityList = (): [string, string, string, string][] => {
-    const serverList = mode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
+    const primary = mode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
+    const secondary = mode === 'video' ? customVideoMeta?.audioOptions : customVideoMeta?.videoOptions;
+    const serverList = primary && primary.length > 0 ? primary : secondary;
     if (serverList && serverList.length > 0) {
       return serverList.map((o) => [
         o.key,
@@ -2315,13 +2573,16 @@ export default function App() {
         o.sizeText,
       ]);
     }
-    return OPTIONS[mode];
+    return [];
   };
 
   // Quality label & selected option lookup
   const getQualityTuple = (val: string): [string, string, string, string] => {
     const opts = activeQualityList();
-    return opts.find((o) => o[0] === val) || opts[0];
+    if (opts.length > 0) {
+      return opts.find((o) => o[0] === val) || opts[0];
+    }
+    return OPTIONS[mode].find((o) => o[0] === val) || OPTIONS[mode][0];
   };
 
   const getQualityLabel = (val: string) => getQualityTuple(val)[1];
@@ -2337,29 +2598,21 @@ export default function App() {
     }
   };
 
-  // Handle real URL fetch via /api/info with automatic client-side fallback
-  const handleFetch = async () => {
-    const raw = url.trim();
-    if (!raw) {
-      triggerToast(t.warningTitle, t.pasteUrlFirst, 'bell');
-      document.getElementById('url')?.focus();
-      return;
+  const isDownloadableUrlCandidate = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (extractUrlFromText(trimmed)) return true;
+    try {
+      const parsed = new URL(trimmed);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.includes('.');
+    } catch {
+      return false;
     }
-    const cleanUrl = extractUrlFromText(raw) || raw;
-    setUrl(cleanUrl);
+  };
 
-    setMainPreviewActive(false);
-    setMainPreviewMode('video');
-    setIsFetching(true);
-    const info = await fetchServerInfo(cleanUrl);
-    setIsFetching(false);
-
-    if (!info) {
-      triggerToast(t.warningTitle, t.fetchErrorBody, 'bell');
-      return;
-    }
-
+  const applyResolvedMetaToComposer = (info: ServerMediaInfo, silentToast = false) => {
     setUrl(info.url);
+    lastAutoResolvedUrlRef.current = info.url;
     setCustomVideoMeta({
       title: info.title,
       author: info.author,
@@ -2376,12 +2629,122 @@ export default function App() {
     setCustomFilenameStem('');
     setIsEditingFilename(false);
     setMainPreviewMode(info.previewUrl ? 'video' : info.embedUrl ? 'embed' : 'none');
-    const list = mode === 'video' ? info.videoOptions : info.audioOptions;
+
+    const hasVid = (info.videoOptions?.length || 0) > 0;
+    const hasAud = (info.audioOptions?.length || 0) > 0;
+    let nextMode: 'video' | 'audio' = mode;
+    if (nextMode === 'video' && !hasVid && hasAud) {
+      nextMode = 'audio';
+      setMode('audio');
+    } else if (nextMode === 'audio' && !hasAud && hasVid) {
+      nextMode = 'video';
+      setMode('video');
+    }
+    const list = nextMode === 'video' ? info.videoOptions : info.audioOptions;
     if (list && list.length > 0) {
       setQv(list[0].key);
     }
     setIsRevealed(true);
-    triggerToast(t.fetchSuccessToast, t.fetchSuccessBody(info.title.slice(0, 32)));
+    if (!silentToast) {
+      const curT = UI_TEXT[langRef.current];
+      triggerToast(curT.fetchSuccessToast, curT.fetchSuccessBody(info.title.slice(0, 32)));
+    }
+  };
+
+  const handleUrlInputChange = (nextVal: string) => {
+    setUrl(nextVal);
+    const cleanNext = extractUrlFromText(nextVal) || nextVal.trim();
+    if (customVideoMeta && customVideoMeta.resolvedUrl !== cleanNext) {
+      setCustomVideoMeta(null);
+      setCustomFilenameStem('');
+      setIsEditingFilename(false);
+      setMainPreviewActive(false);
+      setMainPreviewMode('video');
+      setIsRevealed(false);
+    }
+  };
+
+  // Debounced auto-resolve whenever a valid link is entered/pasted so quality options & sizes appear automatically
+  useEffect(() => {
+    if (autoResolveTimerRef.current) {
+      clearTimeout(autoResolveTimerRef.current);
+      autoResolveTimerRef.current = null;
+    }
+    const raw = url.trim();
+    if (!raw || !isDownloadableUrlCandidate(raw)) {
+      lastAutoResolvedUrlRef.current = '';
+      if (customVideoMeta !== null) {
+        setCustomVideoMeta(null);
+        setCustomFilenameStem('');
+        setIsEditingFilename(false);
+        setMainPreviewActive(false);
+        setMainPreviewMode('video');
+        setIsRevealed(false);
+      }
+      return;
+    }
+    const cleanTarget = extractUrlFromText(raw) || raw;
+    if (
+      (customVideoMeta && customVideoMeta.resolvedUrl === cleanTarget) ||
+      lastAutoResolvedUrlRef.current === cleanTarget
+    ) {
+      return;
+    }
+
+    autoResolveTimerRef.current = window.setTimeout(async () => {
+      const epoch = ++resolveEpochRef.current;
+      lastAutoResolvedUrlRef.current = cleanTarget;
+      setIsFetching(true);
+      try {
+        const info = await fetchServerInfo(cleanTarget);
+        if (epoch !== resolveEpochRef.current) return;
+        const latestClean = extractUrlFromText(url) || url.trim();
+        if (info && (latestClean === cleanTarget || cleanTarget === info.url)) {
+          applyResolvedMetaToComposer(info, true);
+        }
+      } finally {
+        if (epoch === resolveEpochRef.current) {
+          setIsFetching(false);
+        }
+      }
+    }, 450);
+
+    return () => {
+      if (autoResolveTimerRef.current) {
+        clearTimeout(autoResolveTimerRef.current);
+        autoResolveTimerRef.current = null;
+      }
+    };
+  }, [url]);
+
+  // Handle real URL fetch via /api/info with automatic client-side fallback
+  const handleFetch = async () => {
+    const raw = url.trim();
+    if (!raw) {
+      triggerToast(t.warningTitle, t.pasteUrlFirst, 'bell');
+      document.getElementById('url')?.focus();
+      return;
+    }
+    const cleanUrl = extractUrlFromText(raw) || raw;
+    setUrl(cleanUrl);
+    lastAutoResolvedUrlRef.current = cleanUrl;
+    const epoch = ++resolveEpochRef.current;
+
+    setMainPreviewActive(false);
+    setMainPreviewMode('video');
+    setIsFetching(true);
+    const info = await fetchServerInfo(cleanUrl);
+    if (epoch !== resolveEpochRef.current) return;
+    setIsFetching(false);
+
+    if (!info || ((info.videoOptions?.length || 0) === 0 && (info.audioOptions?.length || 0) === 0)) {
+      setCustomVideoMeta(null);
+      setIsRevealed(false);
+      triggerToast(t.warningTitle, t.fetchErrorBody, 'bell');
+      return;
+    }
+
+    applyResolvedMetaToComposer(info, false);
   };
 
   // Trigger real browser/device download of completed server file
@@ -2610,6 +2973,7 @@ export default function App() {
       };
       recordNewHistoryEntry(newEntry);
       triggerToast(curT.completedToastTitle, curT.completedToastBody(finalFilename.slice(0, 28)));
+      processNextInQueue();
     } catch {
       const action = clientActionRef.current as 'none' | 'pause' | 'cancel';
       clientActionRef.current = 'none';
@@ -2638,6 +3002,7 @@ export default function App() {
       setEtaSec(null);
       const curT = UI_TEXT[langRef.current];
       triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
+      processNextInQueue();
     }
   };
 
@@ -2685,6 +3050,7 @@ export default function App() {
       setEtaSec(null);
       const curT = UI_TEXT[langRef.current];
       triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
+      processNextInQueue();
       return;
     }
 
@@ -2853,6 +3219,7 @@ export default function App() {
       };
       recordNewHistoryEntry(newEntry);
       triggerToast(curT.completedToastTitle, curT.completedToastBody(entryName.slice(0, 28)));
+      processNextInQueue();
       return 'completed';
     } catch (err: any) {
       await progressListenerHandle?.remove().catch(() => {});
@@ -3018,6 +3385,7 @@ export default function App() {
           };
           recordNewHistoryEntry(newEntry);
           triggerToast(curT.completedToastTitle, curT.completedToastBody(entryName.slice(0, 28)));
+          processNextInQueue();
         } else if (st.status === 'error' || st.status === 'cancelled') {
           if (timerRef.current) {
             clearInterval(timerRef.current);
@@ -3213,6 +3581,109 @@ export default function App() {
     }
   };
 
+  startRealDownloadRef.current = startRealDownload;
+
+  const processNextInQueue = (): boolean => {
+    const curQueue = downloadQueueRef.current;
+    if (!curQueue.length) return false;
+    const [nextJob, ...rest] = curQueue;
+    downloadQueueRef.current = rest;
+    setDownloadQueue(rest);
+    window.setTimeout(() => {
+      void startRealDownloadRef.current?.(
+        nextJob.targetUrl,
+        nextJob.isAudio,
+        nextJob.formatKey,
+        nextJob.meta || undefined,
+        nextJob.customStem
+      );
+    }, 180);
+    return true;
+  };
+
+  const buildQueuedJobFromState = (
+    targetUrl: string,
+    isAudio: boolean,
+    formatKey: string,
+    metaObj: QueuedDownloadJob['meta'],
+    customStem?: string
+  ): QueuedDownloadJob => {
+    const cleanUrl = extractUrlFromText(targetUrl) || targetUrl.trim();
+    const list = isAudio ? metaObj?.audioOptions : metaObj?.videoOptions;
+    const opt = list?.find((o) => o.key === formatKey) || list?.[0];
+    const curLang = langRef.current;
+    const qLabel =
+      (curLang === 'ar' ? opt?.labelAr : opt?.labelEn) ||
+      OPTIONS_I18N[curLang][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
+      formatKey;
+    const cleanTitle = (customStem || '').trim() || metaObj?.title || cleanUrl;
+    return {
+      id: `q_${uid()}`,
+      targetUrl: cleanUrl,
+      isAudio,
+      formatKey,
+      title: cleanTitle,
+      thumbnail: metaObj?.thumbnail,
+      platform: inferPlatformLabel(cleanUrl),
+      qualityLabel: qLabel,
+      sizeText: opt?.sizeText && opt.sizeText !== '—' ? opt.sizeText : undefined,
+      customStem: stripMediaExt(customStem || ''),
+      meta: metaObj,
+    };
+  };
+
+  const enqueueDownloadJob = (job: QueuedDownloadJob, clearComposer = false) => {
+    const isBusy =
+      isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
+    if (!isBusy) {
+      if (clearComposer) {
+        setUrl('');
+        setCustomVideoMeta(null);
+        setCustomFilenameStem('');
+        setIsEditingFilename(false);
+        setMainPreviewActive(false);
+        setIsRevealed(false);
+      }
+      void startRealDownload(
+        job.targetUrl,
+        job.isAudio,
+        job.formatKey,
+        job.meta || undefined,
+        job.customStem
+      );
+      return;
+    }
+
+    const nextQueue = [...downloadQueueRef.current, job];
+    downloadQueueRef.current = nextQueue;
+    setDownloadQueue(nextQueue);
+    const curT = UI_TEXT[langRef.current];
+    triggerToast(
+      curT.queueAddedToastTitle,
+      curT.queueAddedToastBody(job.title.slice(0, 26), nextQueue.length)
+    );
+    if (clearComposer) {
+      setUrl('');
+      setCustomVideoMeta(null);
+      setCustomFilenameStem('');
+      setIsEditingFilename(false);
+      setMainPreviewActive(false);
+      setIsRevealed(false);
+    }
+  };
+
+  const removeQueuedJob = (jobId: string) => {
+    const filtered = downloadQueueRef.current.filter((q) => q.id !== jobId);
+    downloadQueueRef.current = filtered;
+    setDownloadQueue(filtered);
+  };
+
+  const clearDownloadQueue = () => {
+    downloadQueueRef.current = [];
+    setDownloadQueue([]);
+    triggerToast(t.queueCardTitle(0), t.queueEmptyCleared);
+  };
+
   const handlePauseDownload = () => {
     if (!isDownloading) return;
     if (timerRef.current) {
@@ -3360,23 +3831,28 @@ export default function App() {
     setDlPhase('cancelled');
     setSpeedVal(null);
     setEtaSec(null);
+    processNextInQueue();
   };
 
   const handleDownloadToggle = () => {
-    if (isDownloading) {
-      handleCancelDownload();
-      return;
-    }
-
     const targetUrl = url.trim() || customVideoMeta?.resolvedUrl || '';
-    if (dlPhase === 'paused' && activeSessionRef.current) {
-      const cleanInput = targetUrl ? (extractUrlFromText(targetUrl) || targetUrl) : '';
-      if (!cleanInput || cleanInput === activeSessionRef.current.targetUrl) {
+    const isBusy = isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
+
+    if (isBusy) {
+      const cleanInput = targetUrl ? extractUrlFromText(targetUrl) || targetUrl : '';
+      if (cleanInput && customVideoMeta && customVideoMeta.resolvedUrl === cleanInput) {
+        const job = buildQueuedJobFromState(cleanInput, mode === 'audio', qv, customVideoMeta, customFilenameStem);
+        enqueueDownloadJob(job, true);
+        return;
+      }
+      if (dlPhase === 'paused' && activeSessionRef.current) {
         handleResumeDownload();
         return;
       }
-      // User pasted a different URL: clean up the old paused job before starting the new one
-      handleCancelDownload();
+      if (isDownloading) {
+        handleCancelDownload();
+        return;
+      }
     }
 
     if (!targetUrl) {
@@ -3388,7 +3864,7 @@ export default function App() {
     startRealDownload(targetUrl, mode === 'audio', qv, undefined, customFilenameStem);
   };
 
-  // Apply and start download directly from Share / Caught Video Sheet
+  // Apply and start/queue download directly from Share / Caught Video Sheet
   const handleDownloadFromCaught = () => {
     if (!caughtVideo) return;
     const nextMeta = {
@@ -3405,20 +3881,30 @@ export default function App() {
       audioOptions: caughtVideo.audioOptions,
     };
     const chosenRename = caughtFilenameStem;
-    setUrl(caughtVideo.url);
-    setCustomVideoMeta(nextMeta);
-    setCustomFilenameStem(chosenRename);
-    setIsEditingFilename(false);
-    setMainPreviewActive(false);
-    setMainPreviewMode(caughtVideo.previewUrl ? 'video' : caughtVideo.embedUrl ? 'embed' : 'none');
-    setIsRevealed(true);
-    setMode(caughtMode);
-    setQv(caughtQuality);
+    const job = buildQueuedJobFromState(
+      caughtVideo.url,
+      caughtMode === 'audio',
+      caughtQuality,
+      nextMeta,
+      chosenRename
+    );
+    const isBusy = isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
     setCaughtPreviewActive(false);
     setIsEditingCaughtFilename(false);
     setCaughtVideo(null);
     switchTab('D');
-    startRealDownload(caughtVideo.url, caughtMode === 'audio', caughtQuality, nextMeta, chosenRename);
+    if (!isBusy) {
+      setUrl(caughtVideo.url);
+      setCustomVideoMeta(nextMeta);
+      setCustomFilenameStem(chosenRename);
+      setIsEditingFilename(false);
+      setMainPreviewActive(false);
+      setMainPreviewMode(caughtVideo.previewUrl ? 'video' : caughtVideo.embedUrl ? 'embed' : 'none');
+      setIsRevealed(true);
+      setMode(caughtMode);
+      setQv(caughtQuality);
+    }
+    enqueueDownloadJob(job, isBusy);
   };
 
   // Just load the caught video into the input
@@ -3687,24 +4173,39 @@ export default function App() {
     }
   };
 
+  const mapGoogleAuthError = (err: any): string => {
+    const code = typeof err?.code === 'string' ? err.code : '';
+    const msg = typeof err?.message === 'string' ? err.message : '';
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      msg === 'CANCELLED'
+    ) {
+      return t.googleAuthCancelled;
+    }
+    if (code === 'auth/popup-blocked') return t.googleAuthBlocked;
+    if (code === 'auth/unauthorized-domain') return t.googleAuthUnauthorizedDomain;
+    if (code === 'auth/operation-not-allowed') return t.googleAuthNotEnabled;
+    if (code === 'auth/network-request-failed') return t.googleAuthNetwork;
+    return t.googleAuthFailed;
+  };
+
   // Firebase Google Account handlers
   const handleGoogleAuth = async () => {
     if (isSigningInGoogle) return;
     setAuthError('');
     setAuthInfo('');
+    setSyncError('');
     setIsSigningInGoogle(true);
     try {
-      await signInWithGoogle();
-      triggerToast(t.accountToastTitle, t.googleLinked);
-    } catch (err: any) {
-      const code = typeof err?.code === 'string' ? err.code : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError(t.googleAuthCancelled);
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError(t.googleAuthBlocked);
-      } else {
-        setAuthError(t.googleAuthFailed);
+      const cred = await signInWithGoogle(() =>
+        TanzeelatiMedia.signInWithGoogleNative(FIREBASE_PUBLIC_CONFIG)
+      );
+      if (cred?.user) {
+        triggerToast(t.accountToastTitle, t.googleLinked);
       }
+    } catch (err: any) {
+      setAuthError(mapGoogleAuthError(err));
     } finally {
       setIsSigningInGoogle(false);
     }
@@ -3713,17 +4214,29 @@ export default function App() {
   const handleSyncNow = async () => {
     if (!firebaseUser || !firebaseUser.emailVerified || isSyncingCloud) return;
     setIsSyncingCloud(true);
+    setSyncError('');
     try {
       await syncUserProfile(firebaseUser);
       const pending = historyRef.current
-        .filter((h) => !cloudIdsRef.current.has(sanitizeDownloadId(h.id)))
+        .filter((h) => !h.synced || !cloudIdsRef.current.has(sanitizeDownloadId(h.id)))
         .map((h) => toCloudDownload(h));
       if (pending.length > 0) {
         await uploadDownloadItems(firebaseUser.uid, pending, cloudIdsRef.current);
+        setHistory((prev) => prev.map((h) => ({ ...h, synced: true })));
       }
+      await saveUserPreferences(firebaseUser.uid, {
+        lang,
+        theme,
+        accKey: (ACC_LABELS[accKey] ? accKey : 'green') as CloudPreferences['accKey'],
+        dockPos,
+        fontFamily,
+        fontSizeScale,
+      });
       setLastSyncedAt(Date.now());
+      setSyncError('');
       triggerToast(t.syncToastTitle, t.syncToastBody);
     } catch {
+      setSyncError(t.syncErrorStatus);
       triggerToast(t.syncToastTitle, t.syncErrorBody, 'bell');
     } finally {
       setIsSyncingCloud(false);
@@ -3843,7 +4356,7 @@ export default function App() {
                   inputMode="url"
                   autoComplete="off"
                   value={url}
-                  onChange={(e) => setUrl(e.target.value)}
+                  onChange={(e) => handleUrlInputChange(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleFetch()}
                 />
                 {url.trim().length > 0 ? (
@@ -3853,6 +4366,8 @@ export default function App() {
                     aria-label={t.clearUrlLabel}
                     title={t.clearUrlLabel}
                     onClick={() => {
+                      resolveEpochRef.current += 1;
+                      lastAutoResolvedUrlRef.current = '';
                       setUrl('');
                       setCustomVideoMeta(null);
                       setCustomFilenameStem('');
@@ -4009,73 +4524,36 @@ export default function App() {
               </div>
             </div>
 
-            <div className="dl-card-sep" />
+            {(() => {
+              const hasAnyInput = url.trim().length > 0;
+              const isValidCandidate = hasAnyInput && isDownloadableUrlCandidate(url);
+              const cleanUrlNow = extractUrlFromText(url) || url.trim();
+              const matchesResolved =
+                !customVideoMeta?.resolvedUrl || customVideoMeta.resolvedUrl === cleanUrlNow;
+              const hasVideoOpts = (customVideoMeta?.videoOptions?.length || 0) > 0;
+              const hasAudioOpts = (customVideoMeta?.audioOptions?.length || 0) > 0;
+              const canShowQualityOptions = Boolean(
+                isValidCandidate &&
+                  customVideoMeta &&
+                  matchesResolved &&
+                  (hasVideoOpts || hasAudioOpts)
+              );
 
-            {/* Segmented control with animated sliding pill */}
-            <div className="mt" id="mt" data-m={mode} role="tablist">
-              <span className="pill"></span>
-              <button
-                className={mode === 'video' ? 'on' : ''}
-                data-m="video"
-                role="tab"
-                onClick={() => handleModeChange('video')}
-              >
-                {t.videoTab}
-              </button>
-              <button
-                className={mode === 'audio' ? 'on' : ''}
-                data-m="audio"
-                role="tab"
-                onClick={() => handleModeChange('audio')}
-              >
-                {t.audioTab}
-              </button>
-            </div>
-
-            <div className="q-rect-list" id="ddList" role="radiogroup" aria-label={t.qualityLabel}>
-              {activeQualityList().map(([v, labelText, descText, sizeText]) => {
-                const selected = v === qv;
+              if (!canShowQualityOptions) {
                 return (
-                  <button
-                    key={v}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-v={v}
-                    className={`q-rect-item ${selected ? 'on' : ''}`}
-                    onClick={() => setQv(v)}
-                  >
-                    <span className="q-rect-main">
-                      <span className="q-rect-radio" aria-hidden="true">
-                        {selected && (
-                          <svg
-                            width="13"
-                            height="13"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="3.2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M5 12l5 5 9-10" />
-                          </svg>
-                        )}
-                      </span>
-                      <span className="q-rect-text">
-                        <span className="q-rect-title">{labelText}</span>
-                        {descText && <span className="q-rect-desc">{descText}</span>}
-                      </span>
+                  <div className="q-composer-hint" role="status">
+                    <EmojiIcon name="sparkles" size={18} />
+                    <span>
+                      {isFetching
+                        ? t.resolvingQualities
+                        : hasAnyInput && !isValidCandidate
+                          ? t.invalidUrlHint
+                          : t.qualityHiddenUntilLink}
                     </span>
-                    {sizeText && sizeText !== '—' && (
-                      <span className="q-rect-size">{sizeText}</span>
-                    )}
-                  </button>
+                  </div>
                 );
-              })}
-            </div>
+              }
 
-            {(url.trim().length > 0 || isRevealed || Boolean(customVideoMeta)) && (() => {
               const selectedTuple = getQualityTuple(qv);
               const rawOpts = mode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
               const matchedOpt = rawOpts?.find((o) => o.key === qv) || rawOpts?.[0];
@@ -4088,133 +4566,227 @@ export default function App() {
               const activeStem = stripMediaExt(customFilenameStem) || defaultStem;
               const predictedName = `${sanitizeBaseFilename(activeStem)}.${predictedExt}`;
               const realSize =
-                customVideoMeta && selectedTuple[3] && selectedTuple[3] !== '—'
+                selectedTuple[3] && selectedTuple[3] !== '—'
                   ? selectedTuple[3]
-                  : customVideoMeta
-                    ? '—'
-                    : t.sizeAfterFetch;
+                  : '—';
 
               return (
-                <div className="file-summary" aria-label={t.outputPreviewTitle}>
-                  <div className="file-summary-title">
-                    <EmojiIcon name={mode === 'audio' ? 'music' : 'video'} size={16} />
-                    <span>{t.outputPreviewTitle}</span>
-                  </div>
-                  <div className="file-summary-row">
-                    <span className="k">{t.outputFileNameLabel}</span>
-                    <div className="file-name-inline">
-                      <span className="v" title={predictedName}>
-                        {renderFileName(predictedName)}
-                      </span>
+                <>
+                  <div className="dl-card-sep" />
+
+                  {hasVideoOpts && hasAudioOpts && (
+                    <div className="mt" id="mt" data-m={mode} role="tablist">
+                      <span className="pill"></span>
                       <button
-                        type="button"
-                        className="file-rename-btn"
-                        aria-label={t.renameInputAria}
-                        onClick={() => {
-                          if (!isEditingFilename && !customFilenameStem) {
-                            setCustomFilenameStem(defaultStem);
-                          }
-                          setIsEditingFilename((v) => !v);
-                        }}
+                        className={mode === 'video' ? 'on' : ''}
+                        data-m="video"
+                        role="tab"
+                        onClick={() => handleModeChange('video')}
                       >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M12 20h9" />
-                          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                        </svg>
-                        <span>{isEditingFilename ? t.renameDoneBtn : t.renameBtn}</span>
+                        {t.videoTab}
+                      </button>
+                      <button
+                        className={mode === 'audio' ? 'on' : ''}
+                        data-m="audio"
+                        role="tab"
+                        onClick={() => handleModeChange('audio')}
+                      >
+                        {t.audioTab}
                       </button>
                     </div>
+                  )}
+
+                  <div className="q-rect-list" id="ddList" role="radiogroup" aria-label={t.qualityLabel}>
+                    {activeQualityList().map(([v, labelText, descText, sizeText]) => {
+                      const selected = v === qv;
+                      return (
+                        <button
+                          key={v}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          data-v={v}
+                          className={`q-rect-item ${selected ? 'on' : ''}`}
+                          onClick={() => setQv(v)}
+                        >
+                          <span className="q-rect-main">
+                            <span className="q-rect-radio" aria-hidden="true">
+                              {selected && (
+                                <svg
+                                  width="13"
+                                  height="13"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="3.2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <path d="M5 12l5 5 9-10" />
+                                </svg>
+                              )}
+                            </span>
+                            <span className="q-rect-text">
+                              <span className="q-rect-title">{labelText}</span>
+                              {descText && <span className="q-rect-desc">{descText}</span>}
+                            </span>
+                          </span>
+                          {sizeText && sizeText !== '—' && (
+                            <span className="q-rect-size">{sizeText}</span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
-                  {isEditingFilename && (
-                    <div className="file-rename-box">
-                      <div className="file-rename-field">
-                        <input
-                          type="text"
-                          className="file-rename-input"
-                          dir="auto"
-                          autoFocus
-                          aria-label={t.renameInputAria}
-                          placeholder={t.renamePlaceholder}
-                          value={customFilenameStem}
-                          onChange={(e) => setCustomFilenameStem(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') setIsEditingFilename(false);
-                          }}
-                        />
-                        <span className="file-rename-ext">.{predictedExt}</span>
-                      </div>
-                      <div className="file-rename-actions">
-                        {customFilenameStem.trim() !== '' && customFilenameStem.trim() !== defaultStem && (
-                          <button
-                            type="button"
-                            className="ghost"
-                            onClick={() => setCustomFilenameStem('')}
-                          >
-                            {t.renameResetBtn}
-                          </button>
-                        )}
+
+                  <div className="file-summary" aria-label={t.outputPreviewTitle}>
+                    <div className="file-summary-title">
+                      <EmojiIcon name={mode === 'audio' ? 'music' : 'video'} size={16} />
+                      <span>{t.outputPreviewTitle}</span>
+                    </div>
+                    <div className="file-summary-row">
+                      <span className="k">{t.outputFileNameLabel}</span>
+                      <div className="file-name-inline">
+                        <span className="v" title={predictedName}>
+                          {renderFileName(predictedName)}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => setIsEditingFilename(false)}
+                          className="file-rename-btn"
+                          aria-label={t.renameInputAria}
+                          onClick={() => {
+                            if (!isEditingFilename && !customFilenameStem) {
+                              setCustomFilenameStem(defaultStem);
+                            }
+                            setIsEditingFilename((v) => !v);
+                          }}
                         >
-                          {t.renameDoneBtn}
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                          </svg>
+                          <span>{isEditingFilename ? t.renameDoneBtn : t.renameBtn}</span>
                         </button>
                       </div>
                     </div>
-                  )}
-                  <div className="file-summary-row">
-                    <span className="k">{t.outputFormatLabel}</span>
-                    <span className="v">{selectedTuple[1]}</span>
+                    {isEditingFilename && (
+                      <div className="file-rename-box">
+                        <div className="file-rename-field">
+                          <input
+                            type="text"
+                            className="file-rename-input"
+                            dir="auto"
+                            autoFocus
+                            aria-label={t.renameInputAria}
+                            placeholder={t.renamePlaceholder}
+                            value={customFilenameStem}
+                            onChange={(e) => setCustomFilenameStem(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') setIsEditingFilename(false);
+                            }}
+                          />
+                          <span className="file-rename-ext">.{predictedExt}</span>
+                        </div>
+                        <div className="file-rename-actions">
+                          {customFilenameStem.trim() !== '' && customFilenameStem.trim() !== defaultStem && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => setCustomFilenameStem('')}
+                            >
+                              {t.renameResetBtn}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingFilename(false)}
+                          >
+                            {t.renameDoneBtn}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="file-summary-row">
+                      <span className="k">{t.outputFormatLabel}</span>
+                      <span className="v">{selectedTuple[1]}</span>
+                    </div>
+                    <div className="file-summary-row">
+                      <span className="k">{t.outputRealSizeLabel}</span>
+                      <span className="v size">{realSize}</span>
+                    </div>
                   </div>
-                  <div className="file-summary-row">
-                    <span className="k">{t.outputRealSizeLabel}</span>
-                    <span className="v size">{realSize}</span>
-                  </div>
-                </div>
+                </>
               );
             })()}
           </section>
 
-          <button
-            className={`go ${isDownloading ? 'ghost' : ''}`}
-            id="go"
-            onClick={handleDownloadToggle}
-          >
-            {isDownloading ? (
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M18 6L6 18M6 6l12 12" />
-              </svg>
-            ) : dlPhase === 'paused' ? (
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-                <path d="M8 5v14l11-7z" />
-              </svg>
-            ) : (
-              <svg
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-              </svg>
-            )}
-            <span id="goT">
-              {isDownloading ? t.cancel : dlPhase === 'paused' ? t.resumeBtn : t.download}
-            </span>
-          </button>
+          {(() => {
+            const hasAnyInput = url.trim().length > 0;
+            const isValidCandidate = hasAnyInput && isDownloadableUrlCandidate(url);
+            const cleanUrlNow = extractUrlFromText(url) || url.trim();
+            const matchesResolved =
+              !customVideoMeta?.resolvedUrl || customVideoMeta.resolvedUrl === cleanUrlNow;
+            const hasResolvedOpts = Boolean(
+              isValidCandidate &&
+                customVideoMeta &&
+                matchesResolved &&
+                ((customVideoMeta.videoOptions?.length || 0) > 0 ||
+                  (customVideoMeta.audioOptions?.length || 0) > 0)
+            );
+            if (!hasResolvedOpts) return null;
+
+            const isBusy = isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
+            const selectedTuple = getQualityTuple(qv);
+            const sizeBadge = selectedTuple[3] && selectedTuple[3] !== '—' ? selectedTuple[3] : null;
+            const targetUrl = customVideoMeta?.resolvedUrl || url.trim();
+
+            return (
+              <div className="go-actions-row">
+                <button
+                  className="go"
+                  id="go"
+                  onClick={handleDownloadToggle}
+                >
+                  <svg
+                    width="20"
+                    height="20"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
+                  </svg>
+                  <span id="goT">
+                    {isBusy ? t.addToQueueBtn : t.download}
+                  </span>
+                  {sizeBadge && <span className="go-size-badge">{sizeBadge}</span>}
+                </button>
+                <button
+                  type="button"
+                  className="ghost go-queue-btn"
+                  onClick={() => {
+                    const job = buildQueuedJobFromState(
+                      targetUrl,
+                      mode === 'audio',
+                      qv,
+                      customVideoMeta,
+                      customFilenameStem
+                    );
+                    enqueueDownloadJob(job, true);
+                    window.setTimeout(() => {
+                      document.getElementById('url')?.focus();
+                    }, 60);
+                  }}
+                >
+                  <EmojiIcon name="sparkles" size={15} />
+                  <span>{t.queueNextAndAddAnother}</span>
+                </button>
+              </div>
+            );
+          })()}
 
           {(isDownloading || dlPhase !== 'idle') && (
             <section
@@ -4312,6 +4884,51 @@ export default function App() {
               <div className={`result ${showRes ? 'show' : ''}`} id="res">
                 <EmojiIcon name="check" size={18} />
                 <span>{t.savedResult}</span>
+              </div>
+            </section>
+          )}
+
+          {downloadQueue.length > 0 && (
+            <section className="card queue-card" aria-label={t.queueCardTitle(downloadQueue.length)}>
+              <div className="queue-head">
+                <div className="queue-head-title">
+                  <span>{t.queueCardTitle(downloadQueue.length)}</span>
+                  <span className="queue-count-pill">{downloadQueue.length}</span>
+                </div>
+                <button type="button" className="ghost danger queue-clear-btn" onClick={clearDownloadQueue}>
+                  {t.clearQueueBtn}
+                </button>
+              </div>
+              <div className="queue-list">
+                {downloadQueue.map((item, idx) => (
+                  <div key={item.id} className="queue-item">
+                    <div className="queue-item-thumb" aria-hidden="true">
+                      {item.thumbnail ? (
+                        <img src={item.thumbnail} alt={item.title} referrerPolicy="no-referrer" />
+                      ) : (
+                        <EmojiIcon name={item.isAudio ? 'music' : 'video'} size={18} />
+                      )}
+                    </div>
+                    <div className="queue-item-info">
+                      <div className="queue-item-title" dir="auto">{item.title}</div>
+                      <div className="queue-item-meta">
+                        <span className="queue-item-pos">#{idx + 1}</span>
+                        <span>{[item.platform, item.qualityLabel, item.sizeText, t.queueItemWaiting].filter(Boolean).join(' · ')}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost queue-item-remove"
+                      aria-label={t.removeFromQueue}
+                      title={t.removeFromQueue}
+                      onClick={() => removeQueuedJob(item.id)}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                        <path d="M18 6L6 18M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </div>
+                ))}
               </div>
             </section>
           )}
@@ -4761,6 +5378,51 @@ export default function App() {
             </section>
           )}
 
+          {downloadQueue.length > 0 && (
+            <section className="card queue-card" aria-label={t.queueCardTitle(downloadQueue.length)}>
+              <div className="queue-head">
+                <div className="queue-head-title">
+                  <span>{t.queueCardTitle(downloadQueue.length)}</span>
+                  <span className="queue-count-pill">{downloadQueue.length}</span>
+                </div>
+                <button type="button" className="ghost danger queue-clear-btn" onClick={clearDownloadQueue}>
+                  {t.clearQueueBtn}
+                </button>
+              </div>
+              <div className="queue-list">
+                {downloadQueue.map((item, idx) => (
+                  <div key={item.id} className="queue-item">
+                    <div className="queue-item-thumb" aria-hidden="true">
+                      {item.thumbnail ? (
+                        <img src={item.thumbnail} alt={item.title} referrerPolicy="no-referrer" />
+                      ) : (
+                        <EmojiIcon name={item.isAudio ? 'music' : 'video'} size={18} />
+                      )}
+                    </div>
+                    <div className="queue-item-info">
+                      <div className="queue-item-title" dir="auto">{item.title}</div>
+                      <div className="queue-item-meta">
+                        <span className="queue-item-pos">#{idx + 1}</span>
+                        <span>{[item.platform, item.qualityLabel, item.sizeText, t.queueItemWaiting].filter(Boolean).join(' · ')}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost queue-item-remove"
+                      aria-label={t.removeFromQueue}
+                      title={t.removeFromQueue}
+                      onClick={() => removeQueuedJob(item.id)}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+                        <path d="M18 6L6 18M6 6l12 12" />
+                      </svg>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <section className="card">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', marginBottom: '6px' }}>
               <div>
@@ -4782,11 +5444,11 @@ export default function App() {
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '6px',
-                    color: 'var(--ok)',
+                    color: syncError ? '#ef4444' : 'var(--ok)',
                   }}
                 >
                   <EmojiIcon name="cloud" size={16} />
-                  <span>{isSyncingCloud ? t.syncing : t.syncedWithGoogle}</span>
+                  <span>{isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncedWithGoogle}</span>
                 </button>
               ) : (
                 <button
@@ -4811,6 +5473,14 @@ export default function App() {
                 </button>
               )}
             </div>
+            {syncError && isLinked && isEmailVerified && (
+              <div className="sync-err-box" role="alert">
+                <span>{syncError}</span>
+                <button type="button" className="ghost" onClick={handleSyncNow} disabled={isSyncingCloud}>
+                  {t.retrySyncBtn}
+                </button>
+              </div>
+            )}
             {history.length ? (
               history.map((h, i) => (
                 <div key={h.id} className={`q ${h.fresh && i === 0 ? 'new' : ''}`}>
@@ -5262,24 +5932,36 @@ export default function App() {
                       </div>
 
                       {isEmailVerified ? (
-                        <div className="sync">
-                          <span className="sub">
-                            {isSyncingCloud
-                              ? t.syncing
-                              : lastSyncedAt
-                                ? `${t.synced} (${history.length})`
-                                : t.synced}
-                          </span>
-                          <button
-                            type="button"
-                            className="chip"
-                            style={{ flex: 'none' }}
-                            onClick={handleSyncNow}
-                            disabled={isSyncingCloud}
-                          >
-                            {isSyncingCloud ? t.syncing : t.syncNow}
-                          </button>
-                        </div>
+                        <>
+                          <div className="sync">
+                            <span className="sub">
+                              {isSyncingCloud
+                                ? t.syncing
+                                : syncError
+                                  ? syncError
+                                  : lastSyncedAt
+                                    ? `${t.synced} (${history.length})`
+                                    : t.synced}
+                            </span>
+                            <button
+                              type="button"
+                              className="chip"
+                              style={{ flex: 'none' }}
+                              onClick={handleSyncNow}
+                              disabled={isSyncingCloud}
+                            >
+                              {isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncNow}
+                            </button>
+                          </div>
+                          {syncError && (
+                            <div className="sync-err-box" role="alert">
+                              <span>{t.syncErrorBody}</span>
+                              <button type="button" className="ghost" onClick={handleSyncNow} disabled={isSyncingCloud}>
+                                {t.retrySyncBtn}
+                              </button>
+                            </div>
+                          )}
+                        </>
                       ) : (
                         <div className="sync" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '10px' }}>
                           <div>
@@ -5900,7 +6582,7 @@ export default function App() {
             onClick={() => switchTab('S')}
             style={{ position: 'relative' }}
           >
-            {(isDownloading || dlPhase === 'paused') && (
+            {(isDownloading || dlPhase === 'paused' || downloadQueue.length > 0) && (
               <span
                 style={{
                   position: 'absolute',
@@ -6153,209 +6835,271 @@ export default function App() {
               </div>
             </div>
 
-            {/* Selection: Video or Audio */}
-            <div style={{ marginBottom: '14px' }}>
-              <label className="t" style={{ fontSize: '14px', marginBottom: '8px' }}>
-                {t.howToDownload}
-              </label>
-              <div className="mt" data-m={caughtMode} role="tablist" style={{ marginBottom: 0 }}>
-                <span className="pill"></span>
-                <button
-                  className={caughtMode === 'video' ? 'on' : ''}
-                  type="button"
-                  role="tab"
-                  aria-selected={caughtMode === 'video'}
-                  onClick={() => {
-                    setCaughtMode('video');
-                    setCaughtQuality(
-                      caughtVideo.videoOptions?.[0]?.key || OPTIONS.video[0][0]
-                    );
-                  }}
-                >
-                  {t.fullVideo}
-                </button>
-                <button
-                  className={caughtMode === 'audio' ? 'on' : ''}
-                  type="button"
-                  role="tab"
-                  aria-selected={caughtMode === 'audio'}
-                  onClick={() => {
-                    setCaughtMode('audio');
-                    setCaughtQuality(
-                      caughtVideo.audioOptions?.[0]?.key || OPTIONS.audio[0][0]
-                    );
-                  }}
-                >
-                  {t.audioExtractOnly}
-                </button>
-              </div>
-            </div>
-
-            {/* Selection: Quality Picker Grid */}
-            <div>
-              <label className="t" style={{ fontSize: '14px', marginBottom: '2px' }}>
-                {t.whichQuality}
-              </label>
-              <div className="q-grid">
-                {(caughtMode === 'video' && caughtVideo.videoOptions?.length
-                  ? caughtVideo.videoOptions.map((o) => [
-                      o.key,
-                      lang === 'ar' ? o.labelAr : o.labelEn,
-                      lang === 'ar' ? o.descAr : o.descEn,
-                      o.sizeText,
-                    ])
-                  : caughtMode === 'audio' && caughtVideo.audioOptions?.length
-                    ? caughtVideo.audioOptions.map((o) => [
-                        o.key,
-                        lang === 'ar' ? o.labelAr : o.labelEn,
-                        lang === 'ar' ? o.descAr : o.descEn,
-                        o.sizeText,
-                      ])
-                    : OPTIONS[caughtMode]
-                ).map(([keyVal, label, desc, size]) => (
-                  <button
-                    type="button"
-                    key={keyVal}
-                    className={`q-opt ${caughtQuality === keyVal ? 'on' : ''}`}
-                    aria-pressed={caughtQuality === keyVal}
-                    onClick={() => setCaughtQuality(keyVal)}
-                  >
-                    <b>{label}</b>
-                    <span>{desc}</span>
-                    <span className="q-size">{size}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Output File Preview Summary inside Share Sheet */}
             {(() => {
-              const rawList = caughtMode === 'video' ? caughtVideo.videoOptions : caughtVideo.audioOptions;
-              const chosenServer = rawList?.find((o) => o.key === caughtQuality) || rawList?.[0];
-              const fallbackTuple = OPTIONS[caughtMode].find((o) => o[0] === caughtQuality) || OPTIONS[caughtMode][0];
+              const hasCaughtVideo = (caughtVideo.videoOptions?.length || 0) > 0;
+              const hasCaughtAudio = (caughtVideo.audioOptions?.length || 0) > 0;
+              const canShowCaughtOpts = hasCaughtVideo || hasCaughtAudio;
+
+              if (!canShowCaughtOpts) {
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
+                    <div className="q-composer-hint" role="status" style={{ marginTop: 0 }}>
+                      <EmojiIcon name="sparkles" size={18} />
+                      <span>
+                        {isResolvingCaught ? t.resolvingQualities : t.fetchErrorBody}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{ width: '100%', padding: '11px', minHeight: '44px' }}
+                      onClick={handleOpenCaughtInApp}
+                    >
+                      {t.openInDownloadTab}
+                    </button>
+                  </div>
+                );
+              }
+
+              const effectiveMode: 'video' | 'audio' =
+                caughtMode === 'video' && !hasCaughtVideo && hasCaughtAudio
+                  ? 'audio'
+                  : caughtMode === 'audio' && !hasCaughtAudio && hasCaughtVideo
+                    ? 'video'
+                    : caughtMode;
+              const rawList =
+                effectiveMode === 'video'
+                  ? caughtVideo.videoOptions || []
+                  : caughtVideo.audioOptions || [];
+              const chosenServer =
+                rawList.find((o) => o.key === caughtQuality) || rawList[0];
               const chosenLabel = chosenServer
                 ? lang === 'ar'
                   ? chosenServer.labelAr
                   : chosenServer.labelEn
-                : fallbackTuple[1];
-              const chosenSize = chosenServer ? chosenServer.sizeText : isResolvingCaught ? '…' : '—';
-              const predictedExt = getPredictedExt(caughtMode === 'audio', caughtQuality, chosenServer?.directUrl);
+                : caughtQuality;
+              const chosenSize = chosenServer?.sizeText || '—';
+              const predictedExt = getPredictedExt(
+                effectiveMode === 'audio',
+                chosenServer?.key || caughtQuality,
+                chosenServer?.directUrl
+              );
               const defaultStem = sanitizeBaseFilename(caughtVideo.title);
               const activeStem = stripMediaExt(caughtFilenameStem) || defaultStem;
               const predictedName = `${sanitizeBaseFilename(activeStem)}.${predictedExt}`;
+              const sizeBadge =
+                chosenServer?.sizeText && chosenServer.sizeText !== '—'
+                  ? chosenServer.sizeText
+                  : null;
+              const isBusy =
+                isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
 
               return (
-                <div className="file-summary" aria-label={t.outputPreviewTitle}>
-                  <div className="file-summary-title">
-                    <EmojiIcon name={caughtMode === 'audio' ? 'music' : 'video'} size={16} />
-                    <span>{t.outputPreviewTitle}</span>
-                  </div>
-                  <div className="file-summary-row">
-                    <span className="k">{t.outputFileNameLabel}</span>
-                    <div className="file-name-inline">
-                      <span className="v" title={predictedName}>
-                        {renderFileName(predictedName)}
-                      </span>
-                      <button
-                        type="button"
-                        className="file-rename-btn"
-                        aria-label={t.renameInputAria}
-                        onClick={() => {
-                          if (!isEditingCaughtFilename && !caughtFilenameStem) {
-                            setCaughtFilenameStem(defaultStem);
-                          }
-                          setIsEditingCaughtFilename((v) => !v);
-                        }}
-                      >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M12 20h9" />
-                          <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                        </svg>
-                        <span>{isEditingCaughtFilename ? t.renameDoneBtn : t.renameBtn}</span>
-                      </button>
-                    </div>
-                  </div>
-                  {isEditingCaughtFilename && (
-                    <div className="file-rename-box">
-                      <div className="file-rename-field">
-                        <input
-                          type="text"
-                          className="file-rename-input"
-                          dir="auto"
-                          autoFocus
-                          aria-label={t.renameInputAria}
-                          placeholder={t.renamePlaceholder}
-                          value={caughtFilenameStem}
-                          onChange={(e) => setCaughtFilenameStem(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') setIsEditingCaughtFilename(false);
-                          }}
-                        />
-                        <span className="file-rename-ext">.{predictedExt}</span>
-                      </div>
-                      <div className="file-rename-actions">
-                        {caughtFilenameStem.trim() !== '' && caughtFilenameStem.trim() !== defaultStem && (
-                          <button
-                            type="button"
-                            className="ghost"
-                            onClick={() => setCaughtFilenameStem('')}
-                          >
-                            {t.renameResetBtn}
-                          </button>
-                        )}
+                <>
+                  {/* Selection: Video or Audio */}
+                  {hasCaughtVideo && hasCaughtAudio && (
+                    <div style={{ marginBottom: '14px' }}>
+                      <label className="t" style={{ fontSize: '14px', marginBottom: '8px' }}>
+                        {t.howToDownload}
+                      </label>
+                      <div className="mt" data-m={effectiveMode} role="tablist" style={{ marginBottom: 0 }}>
+                        <span className="pill"></span>
                         <button
+                          className={effectiveMode === 'video' ? 'on' : ''}
                           type="button"
-                          onClick={() => setIsEditingCaughtFilename(false)}
+                          role="tab"
+                          aria-selected={effectiveMode === 'video'}
+                          onClick={() => {
+                            setCaughtMode('video');
+                            setCaughtQuality(
+                              caughtVideo.videoOptions?.[0]?.key || OPTIONS.video[0][0]
+                            );
+                          }}
                         >
-                          {t.renameDoneBtn}
+                          {t.fullVideo}
+                        </button>
+                        <button
+                          className={effectiveMode === 'audio' ? 'on' : ''}
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveMode === 'audio'}
+                          onClick={() => {
+                            setCaughtMode('audio');
+                            setCaughtQuality(
+                              caughtVideo.audioOptions?.[0]?.key || OPTIONS.audio[0][0]
+                            );
+                          }}
+                        >
+                          {t.audioExtractOnly}
                         </button>
                       </div>
                     </div>
                   )}
-                  <div className="file-summary-row">
-                    <span className="k">{t.outputFormatLabel}</span>
-                    <span className="v">{chosenLabel}</span>
+
+                  {/* Selection: Rectangular Quality Picker List */}
+                  <div>
+                    <label className="t" style={{ fontSize: '14px', marginBottom: '6px', display: 'block' }}>
+                      {t.whichQuality}
+                    </label>
+                    <div className="q-rect-list" role="radiogroup" aria-label={t.qualityLabel}>
+                      {rawList.map((o) => {
+                        const selected = (chosenServer?.key || caughtQuality) === o.key;
+                        const label = lang === 'ar' ? o.labelAr : o.labelEn;
+                        const desc = lang === 'ar' ? o.descAr : o.descEn;
+                        return (
+                          <button
+                            type="button"
+                            key={o.key}
+                            role="radio"
+                            aria-checked={selected}
+                            className={`q-rect-item ${selected ? 'on' : ''}`}
+                            onClick={() => setCaughtQuality(o.key)}
+                          >
+                            <span className="q-rect-main">
+                              <span className="q-rect-radio" aria-hidden="true">
+                                {selected && (
+                                  <svg
+                                    width="13"
+                                    height="13"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    strokeWidth="3.2"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <path d="M5 12l5 5 9-10" />
+                                  </svg>
+                                )}
+                              </span>
+                              <span className="q-rect-text">
+                                <span className="q-rect-title">{label}</span>
+                                {desc && <span className="q-rect-desc">{desc}</span>}
+                              </span>
+                            </span>
+                            {o.sizeText && o.sizeText !== '—' && (
+                              <span className="q-rect-size">{o.sizeText}</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="file-summary-row">
-                    <span className="k">{t.outputRealSizeLabel}</span>
-                    <span className="v size">{chosenSize}</span>
+
+                  {/* Output File Preview Summary inside Share Sheet */}
+                  <div className="file-summary" aria-label={t.outputPreviewTitle}>
+                    <div className="file-summary-title">
+                      <EmojiIcon name={effectiveMode === 'audio' ? 'music' : 'video'} size={16} />
+                      <span>{t.outputPreviewTitle}</span>
+                    </div>
+                    <div className="file-summary-row">
+                      <span className="k">{t.outputFileNameLabel}</span>
+                      <div className="file-name-inline">
+                        <span className="v" title={predictedName}>
+                          {renderFileName(predictedName)}
+                        </span>
+                        <button
+                          type="button"
+                          className="file-rename-btn"
+                          aria-label={t.renameInputAria}
+                          onClick={() => {
+                            if (!isEditingCaughtFilename && !caughtFilenameStem) {
+                              setCaughtFilenameStem(defaultStem);
+                            }
+                            setIsEditingCaughtFilename((v) => !v);
+                          }}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+                          </svg>
+                          <span>{isEditingCaughtFilename ? t.renameDoneBtn : t.renameBtn}</span>
+                        </button>
+                      </div>
+                    </div>
+                    {isEditingCaughtFilename && (
+                      <div className="file-rename-box">
+                        <div className="file-rename-field">
+                          <input
+                            type="text"
+                            className="file-rename-input"
+                            dir="auto"
+                            autoFocus
+                            aria-label={t.renameInputAria}
+                            placeholder={t.renamePlaceholder}
+                            value={caughtFilenameStem}
+                            onChange={(e) => setCaughtFilenameStem(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') setIsEditingCaughtFilename(false);
+                            }}
+                          />
+                          <span className="file-rename-ext">.{predictedExt}</span>
+                        </div>
+                        <div className="file-rename-actions">
+                          {caughtFilenameStem.trim() !== '' && caughtFilenameStem.trim() !== defaultStem && (
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => setCaughtFilenameStem('')}
+                            >
+                              {t.renameResetBtn}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingCaughtFilename(false)}
+                          >
+                            {t.renameDoneBtn}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="file-summary-row">
+                      <span className="k">{t.outputFormatLabel}</span>
+                      <span className="v">{chosenLabel}</span>
+                    </div>
+                    <div className="file-summary-row">
+                      <span className="k">{t.outputRealSizeLabel}</span>
+                      <span className="v size">{chosenSize}</span>
+                    </div>
                   </div>
-                </div>
+
+                  {/* Action Buttons */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px' }}>
+                    <button
+                      type="button"
+                      className="go"
+                      style={{ margin: 0, padding: '14px', minHeight: '48px' }}
+                      onClick={handleDownloadFromCaught}
+                    >
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.6"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
+                      </svg>
+                      <span>{isBusy ? t.addToQueueBtn : t.downloadNowQuality}</span>
+                      {sizeBadge && <span className="go-size-badge">{sizeBadge}</span>}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{ width: '100%', padding: '11px', minHeight: '44px' }}
+                      onClick={handleOpenCaughtInApp}
+                    >
+                      {t.openInDownloadTab}
+                    </button>
+                  </div>
+                </>
               );
             })()}
-
-            {/* Action Buttons */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px' }}>
-              <button
-                type="button"
-                className="go"
-                style={{ margin: 0, padding: '14px', minHeight: '48px' }}
-                onClick={handleDownloadFromCaught}
-              >
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-                </svg>
-                <span>{t.downloadNowQuality}</span>
-              </button>
-
-              <button
-                type="button"
-                className="ghost"
-                style={{ width: '100%', padding: '11px', minHeight: '44px' }}
-                onClick={handleOpenCaughtInApp}
-              >
-                {t.openInDownloadTab}
-              </button>
-            </div>
           </div>
         </div>
       )}

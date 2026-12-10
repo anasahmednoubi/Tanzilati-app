@@ -1,8 +1,12 @@
 import { initializeApp } from 'firebase/app';
+import { Capacitor } from '@capacitor/core';
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signInWithCredential,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -11,6 +15,7 @@ import {
   signOut,
   onAuthStateChanged,
   type User,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -18,14 +23,17 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
+  getDocFromServer,
   setDoc,
   updateDoc,
+  deleteDoc,
   query,
   where,
+  limit,
   onSnapshot,
   writeBatch,
   serverTimestamp,
-  getDocFromServer,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -33,6 +41,13 @@ import firebaseConfig from '../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+
+export const FIREBASE_PUBLIC_CONFIG = {
+  apiKey: firebaseConfig.apiKey,
+  authDomain: firebaseConfig.authDomain,
+  projectId: firebaseConfig.projectId,
+  appId: firebaseConfig.appId,
+};
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
@@ -121,6 +136,15 @@ export interface CloudDownloadRecord extends CloudDownloadInput {
   uid: string;
 }
 
+export interface CloudPreferences {
+  lang?: 'ar' | 'en';
+  theme?: 'auto' | 'light' | 'dark';
+  accKey?: 'green' | 'violet' | 'orange' | 'blue' | 'pink';
+  dockPos?: 'bottom' | 'top';
+  fontFamily?: string;
+  fontSizeScale?: number;
+}
+
 export function sanitizeDownloadId(rawId: string): string {
   const cleaned = String(rawId || '')
     .replace(/[^a-zA-Z0-9_\-]/g, '_')
@@ -128,8 +152,50 @@ export function sanitizeDownloadId(rawId: string): string {
   return cleaned || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+export type NativeGoogleSignInHandler = () => Promise<{ idToken?: string; accessToken?: string }>;
+
+export async function signInWithGoogle(
+  nativeGoogleSignIn?: NativeGoogleSignInHandler
+): Promise<UserCredential | null> {
+  if (Capacitor.isNativePlatform() && nativeGoogleSignIn) {
+    const tokens = await nativeGoogleSignIn();
+    const idToken = tokens?.idToken ? String(tokens.idToken) : undefined;
+    const accessToken = tokens?.accessToken ? String(tokens.accessToken) : undefined;
+    if (!idToken && !accessToken) {
+      const err: any = new Error('NO_GOOGLE_CREDENTIAL');
+      err.code = 'auth/cancelled-popup-request';
+      throw err;
+    }
+    const cred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+    return signInWithCredential(auth, cred);
+  }
+
+  try {
+    return await signInWithPopup(auth, googleProvider);
+  } catch (err: any) {
+    const code = typeof err?.code === 'string' ? err.code : '';
+    const isTopLevel = typeof window !== 'undefined' && window.self === window.top;
+    if (
+      isTopLevel &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function checkRedirectSignInResult(): Promise<UserCredential | null> {
+  if (Capacitor.isNativePlatform()) return null;
+  try {
+    if (typeof window !== 'undefined' && window.self === window.top) {
+      return await getRedirectResult(auth);
+    }
+  } catch (err) {
+    throw err;
+  }
+  return null;
 }
 
 export async function signInWithEmail(email: string, password: string) {
@@ -157,6 +223,7 @@ export async function resendVerificationEmail(user: User) {
 export async function reloadAuthUser(): Promise<User | null> {
   if (!auth.currentUser) return null;
   await auth.currentUser.reload();
+  await auth.currentUser.getIdToken(true);
   return auth.currentUser;
 }
 
@@ -183,7 +250,7 @@ export async function syncUserProfile(user: User): Promise<void> {
 
   let exists = false;
   try {
-    const snap = await getDoc(profileRef);
+    const snap = await getDocFromServer(profileRef).catch(() => getDoc(profileRef));
     exists = snap.exists();
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
@@ -209,6 +276,97 @@ export async function syncUserProfile(user: User): Promise<void> {
       handleFirestoreError(err, OperationType.CREATE, path);
     }
   }
+}
+
+const VALID_ACC = new Set(['green', 'violet', 'orange', 'blue', 'pink']);
+
+function sanitizePrefsPayload(uid: string, prefs: CloudPreferences, includeUid: boolean) {
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (includeUid) payload.uid = uid;
+  if (prefs.lang === 'ar' || prefs.lang === 'en') payload.lang = prefs.lang;
+  if (prefs.theme === 'auto' || prefs.theme === 'light' || prefs.theme === 'dark') {
+    payload.theme = prefs.theme;
+  }
+  if (prefs.accKey && VALID_ACC.has(prefs.accKey)) payload.accKey = prefs.accKey;
+  if (prefs.dockPos === 'bottom' || prefs.dockPos === 'top') payload.dockPos = prefs.dockPos;
+  if (typeof prefs.fontFamily === 'string') {
+    payload.fontFamily = prefs.fontFamily.slice(0, 60);
+  }
+  if (
+    typeof prefs.fontSizeScale === 'number' &&
+    Number.isFinite(prefs.fontSizeScale) &&
+    prefs.fontSizeScale >= 0.7 &&
+    prefs.fontSizeScale <= 2.0
+  ) {
+    payload.fontSizeScale = prefs.fontSizeScale;
+  }
+  return payload;
+}
+
+export async function saveUserPreferences(uid: string, prefs: CloudPreferences): Promise<void> {
+  if (!uid) return;
+  const path = `users/${uid}/preferences/app`;
+  const prefRef = doc(db, 'users', uid, 'preferences', 'app');
+
+  let exists = false;
+  try {
+    const snap = await getDocFromServer(prefRef).catch(() => getDoc(prefRef));
+    exists = snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (exists) {
+    try {
+      await updateDoc(prefRef, sanitizePrefsPayload(uid, prefs, false));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  } else {
+    try {
+      await setDoc(prefRef, sanitizePrefsPayload(uid, prefs, true));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  }
+}
+
+export function subscribeUserPreferences(
+  uid: string,
+  onData: (prefs: CloudPreferences | null, meta: { fromCache: boolean }) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const path = `users/${uid}/preferences/app`;
+  const prefRef = doc(db, 'users', uid, 'preferences', 'app');
+  return onSnapshot(
+    prefRef,
+    { includeMetadataChanges: true },
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null, { fromCache: snap.metadata.fromCache });
+        return;
+      }
+      const d = snap.data();
+      const prefs: CloudPreferences = {};
+      if (d.lang === 'ar' || d.lang === 'en') prefs.lang = d.lang;
+      if (d.theme === 'auto' || d.theme === 'light' || d.theme === 'dark') prefs.theme = d.theme;
+      if (typeof d.accKey === 'string' && VALID_ACC.has(d.accKey)) {
+        prefs.accKey = d.accKey as CloudPreferences['accKey'];
+      }
+      if (d.dockPos === 'bottom' || d.dockPos === 'top') prefs.dockPos = d.dockPos;
+      if (typeof d.fontFamily === 'string') prefs.fontFamily = d.fontFamily.slice(0, 60);
+      if (typeof d.fontSizeScale === 'number' && d.fontSizeScale >= 0.7 && d.fontSizeScale <= 2.0) {
+        prefs.fontSizeScale = d.fontSizeScale;
+      }
+      onData(prefs, { fromCache: snap.metadata.fromCache });
+    },
+    (err) => {
+      if (onError) onError(err);
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+  );
 }
 
 function buildStrictDownloadDoc(uid: string, item: CloudDownloadInput) {
@@ -256,18 +414,23 @@ export async function uploadDownloadItems(
   let existingIds = knownCloudIds;
   if (!existingIds) {
     try {
-      const q = query(colRef, where('uid', '==', uid));
-      const snap = await getDocs(q);
+      const q = query(colRef, where('uid', '==', uid), limit(500));
+      const snap = await getDocsFromServer(q).catch(() => getDocs(q));
       existingIds = new Set(snap.docs.map((d) => d.id));
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, colPath);
     }
   }
 
-  const pending = items
-    .map((item) => buildStrictDownloadDoc(uid, item))
-    .filter(({ id }) => !existingIds!.has(id));
+  const deduped = new Map<string, { id: string; docData: Record<string, unknown> }>();
+  for (const item of items) {
+    const built = buildStrictDownloadDoc(uid, item);
+    if (!existingIds!.has(built.id) && !deduped.has(built.id)) {
+      deduped.set(built.id, built);
+    }
+  }
 
+  const pending = Array.from(deduped.values());
   if (!pending.length) return 0;
 
   let uploaded = 0;
@@ -276,13 +439,28 @@ export async function uploadDownloadItems(
     const batch = writeBatch(db);
     for (const { id, docData } of chunk) {
       batch.set(doc(db, 'users', uid, 'downloads', id), docData);
-      existingIds.add(id);
     }
     try {
       await batch.commit();
+      for (const { id } of chunk) existingIds!.add(id);
       uploaded += chunk.length;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, colPath);
+    } catch (batchErr) {
+      // Recover per-item so an already-existing cloud doc (blocked by allow update: if false) doesn't block valid new records
+      for (const { id, docData } of chunk) {
+        const ref = doc(db, 'users', uid, 'downloads', id);
+        try {
+          const existingSnap = await getDocFromServer(ref);
+          if (existingSnap.exists()) {
+            existingIds!.add(id);
+            continue;
+          }
+          await setDoc(ref, docData);
+          existingIds!.add(id);
+          uploaded += 1;
+        } catch (itemErr) {
+          handleFirestoreError(itemErr || batchErr, OperationType.WRITE, `${colPath}/${id}`);
+        }
+      }
     }
   }
   return uploaded;
@@ -290,14 +468,15 @@ export async function uploadDownloadItems(
 
 export function subscribeUserDownloads(
   uid: string,
-  onData: (records: CloudDownloadRecord[]) => void,
+  onData: (records: CloudDownloadRecord[], meta: { fromCache: boolean }) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
   const colPath = `users/${uid}/downloads`;
-  const q = query(collection(db, 'users', uid, 'downloads'), where('uid', '==', uid));
+  const q = query(collection(db, 'users', uid, 'downloads'), where('uid', '==', uid), limit(500));
 
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const records: CloudDownloadRecord[] = snapshot.docs.map((docSnap) => {
         const d = docSnap.data();
@@ -314,7 +493,7 @@ export function subscribeUserDownloads(
         };
       });
       records.sort((a, b) => b.createdAtMs - a.createdAtMs);
-      onData(records);
+      onData(records, { fromCache: snapshot.metadata.fromCache });
     },
     (err) => {
       if (onError) onError(err);
@@ -330,7 +509,7 @@ export async function deleteAllUserDownloads(uid: string): Promise<void> {
 
   let docsToDelete;
   try {
-    const snap = await getDocs(query(colRef, where('uid', '==', uid)));
+    const snap = await getDocs(query(colRef, where('uid', '==', uid), limit(500)));
     docsToDelete = snap.docs;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, colPath);
@@ -358,11 +537,19 @@ export async function eraseAllCloudUserData(uid: string): Promise<void> {
     const profileRef = doc(db, 'users', uid, 'private', 'info');
     const snap = await getDoc(profileRef);
     if (snap.exists()) {
-      const batch = writeBatch(db);
-      batch.delete(profileRef);
-      await batch.commit();
+      await deleteDoc(profileRef);
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, infoPath);
+  }
+  const prefsPath = `users/${uid}/preferences/app`;
+  try {
+    const prefRef = doc(db, 'users', uid, 'preferences', 'app');
+    const snap = await getDoc(prefRef);
+    if (snap.exists()) {
+      await deleteDoc(prefRef);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, prefsPath);
   }
 }

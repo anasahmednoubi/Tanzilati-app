@@ -41,6 +41,22 @@ service cloud.firestore {
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500));
     }
 
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll(['uid', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'lang', 'theme', 'accKey', 'dockPos', 'fontFamily', 'fontSizeScale', 'updatedAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        && (!('lang' in data) || (data.lang is string && data.lang in ['ar', 'en']))
+        && (!('theme' in data) || (data.theme is string && data.theme in ['auto', 'light', 'dark']))
+        && (!('accKey' in data) || (data.accKey is string && data.accKey in ['green', 'violet', 'orange', 'blue', 'pink']))
+        && (!('dockPos' in data) || (data.dockPos is string && data.dockPos in ['bottom', 'top']))
+        && (!('fontFamily' in data) || (data.fontFamily is string && data.fontFamily.size() <= 60))
+        && (!('fontSizeScale' in data) || ((data.fontSizeScale is int || data.fontSizeScale is float) && data.fontSizeScale >= 0.7 && data.fontSizeScale <= 2.0));
+    }
+
     function isValidDownloadItem(data) {
       return data.keys().hasAll(['id', 'uid', 'name', 'isAudio', 'createdAtMs', 'createdAt'])
         && data.keys().hasOnly(['id', 'uid', 'name', 'enName', 'isAudio', 'sourceUrl', 'platform', 'sizeText', 'createdAtMs', 'createdAt'])
@@ -75,6 +91,19 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
       allow delete: if isOwner(userId) && docId == 'info';
+    }
+
+    // Synced per-user preferences (strictly single 'app' document per verified user)
+    match /users/{userId}/preferences/{docId} {
+      allow get: if isOwner(userId) && docId == 'app';
+      allow list: if false;
+      allow create: if isOwner(userId) && docId == 'app' && isValidUserPreferences(incoming());
+      allow update: if isOwner(userId)
+        && docId == 'app'
+        && isValidUserPreferences(incoming())
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lang', 'theme', 'accKey', 'dockPos', 'fontFamily', 'fontSizeScale', 'updatedAt']);
+      allow delete: if isOwner(userId) && docId == 'app';
     }
 
     // Synced per-user download history records

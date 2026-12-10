@@ -35,6 +35,56 @@
       },
       "required": ["uid", "updatedAt"]
     },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Synced UI and app settings stored strictly under users/{userId}/preferences/app.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "lang": {
+          "type": "string",
+          "enum": ["ar", "en"],
+          "description": "Preferred UI language."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["auto", "light", "dark"],
+          "description": "Preferred color theme."
+        },
+        "accKey": {
+          "type": "string",
+          "enum": ["green", "violet", "orange", "blue", "pink"],
+          "description": "Selected accent color palette key."
+        },
+        "dockPos": {
+          "type": "string",
+          "enum": ["bottom", "top"],
+          "description": "Navigation dock position."
+        },
+        "fontFamily": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Custom Google font family name or empty for default."
+        },
+        "fontSizeScale": {
+          "type": "number",
+          "minimum": 0.7,
+          "maximum": 2.0,
+          "description": "UI font scale multiplier."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest preference update."
+        }
+      },
+      "required": ["uid", "updatedAt"]
+    },
     "DownloadHistoryItem": {
       "title": "DownloadHistoryItem",
       "description": "A downloaded media record synced to the user's Google account across devices.",
@@ -99,6 +149,10 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateProfile" },
       "description": "PII-isolated private user profile stored strictly at docId 'info' and readable/writable only by the verified owner."
+    },
+    "/users/{userId}/preferences/{docId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user synced app preferences stored strictly at docId 'app' and readable/writable only by the verified owner."
     },
     "/users/{userId}/downloads/{downloadId}": {
       "schema": { "$ref": "#/entities/DownloadHistoryItem" },

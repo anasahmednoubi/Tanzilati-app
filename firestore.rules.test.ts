@@ -1,4 +1,4 @@
-// Phase 0 Adversarial Security Spec Test Cases ("Dirty Dozen")
+// Phase 0 Adversarial Security Spec Test Cases ("Dirty Dozen+")
 export const DIRTY_DOZEN_CASES = [
   { name: 'unauthenticated_read', path: 'users/u1/downloads/d1', op: 'get', auth: null, expected: 'PERMISSION_DENIED' },
   { name: 'unauthenticated_create', path: 'users/u1/downloads/d1', op: 'create', auth: null, expected: 'PERMISSION_DENIED' },
@@ -12,4 +12,6 @@ export const DIRTY_DOZEN_CASES = [
   { name: 'invalid_doc_id_chars', path: 'users/u1/downloads/bad$id!', op: 'create', auth: { uid: 'u1', email_verified: true }, payload: { id: 'bad$id!', uid: 'u1', name: 'x.mp4', isAudio: false, createdAtMs: 1 }, expected: 'PERMISSION_DENIED' },
   { name: 'forged_timestamp', path: 'users/u1/downloads/d1', op: 'create', auth: { uid: 'u1', email_verified: true }, payload: { id: 'd1', uid: 'u1', name: 'x.mp4', isAudio: false, createdAtMs: 1, createdAt: '1999-01-01T00:00:00Z' }, expected: 'PERMISSION_DENIED' },
   { name: 'pii_private_list_blocked', path: 'users/u1/private', op: 'list', auth: { uid: 'u1', email_verified: true }, expected: 'PERMISSION_DENIED' },
+  { name: 'prefs_wrong_doc_id_blocked', path: 'users/u1/preferences/other', op: 'create', auth: { uid: 'u1', email_verified: true }, payload: { uid: 'u1', lang: 'ar' }, expected: 'PERMISSION_DENIED' },
+  { name: 'prefs_list_blocked', path: 'users/u1/preferences', op: 'list', auth: { uid: 'u1', email_verified: true }, expected: 'PERMISSION_DENIED' },
 ] as const;

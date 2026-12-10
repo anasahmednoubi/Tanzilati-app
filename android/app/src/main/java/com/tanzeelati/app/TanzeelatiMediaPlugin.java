@@ -2,12 +2,16 @@ package com.tanzeelati.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.UriPermission;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -20,12 +24,17 @@ import android.media.MediaMuxer;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 
 import androidx.activity.result.ActivityResult;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -43,13 +52,18 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -65,10 +79,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -104,20 +120,73 @@ public class TanzeelatiMediaPlugin extends Plugin {
         "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
     private static final String WA_PREFS_NAME = "tanzeelati_wa_prefs";
     private static final String WA_TREE_URIS_KEY = "wa_tree_uris_json";
+    private static final String UI_PREFS_NAME = "tanzeelati_ui_prefs";
+    private static final String PENDING_NATIVE_HISTORY_KEY = "pending_native_history_json";
+    private static final String DL_CHANNEL_ID = "tanzeelati_downloads_channel";
+
+    private interface ProgressSink {
+        void onProgress(String jobId, String phase, double progress, String speedMBs, Integer etaSec);
+    }
+
+    private static final ConcurrentHashMap<String, ProgressSink> JOB_SINKS = new ConcurrentHashMap<>();
+    private static final ExecutorService BG_QUEUE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final List<String> BG_QUEUE_IDS = Collections.synchronizedList(new ArrayList<>());
+    private static int nextBgNotifId = 4100;
 
     private static volatile TanzeelatiMediaPlugin activeInstance;
     private static volatile String pendingSharedUrl = null;
     private static volatile String pendingSharedSubject = null;
 
+    private static volatile PluginCall pendingGoogleAuthCall = null;
+    private static volatile String pendingGoogleAuthState = null;
+    private static final AtomicBoolean pendingGoogleCompleted = new AtomicBoolean(false);
+    private static final AtomicReference<ServerSocket> pendingGoogleServer = new AtomicReference<>(null);
+
     private final ExecutorService executor = Executors.newCachedThreadPool();
     private final ConcurrentHashMap<String, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicBoolean> pauseFlags = new ConcurrentHashMap<>();
     private final List<String> sessionWaTreeUris = new ArrayList<>();
+    private Context standaloneCtx = null;
+
+    public TanzeelatiMediaPlugin() {
+    }
+
+    private TanzeelatiMediaPlugin(Context ctx) {
+        this.standaloneCtx = ctx != null ? ctx.getApplicationContext() : null;
+    }
+
+    private Context safeContext() {
+        return standaloneCtx != null ? standaloneCtx : getContext();
+    }
 
     @Override
     public void load() {
         super.load();
         activeInstance = this;
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        final PluginCall activeCall = pendingGoogleAuthCall;
+        final String activeState = pendingGoogleAuthState;
+        if (activeCall != null && !pendingGoogleCompleted.get()) {
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (pendingGoogleAuthCall == activeCall
+                    && activeState != null
+                    && activeState.equals(pendingGoogleAuthState)
+                    && !pendingGoogleCompleted.get()) {
+                    pendingGoogleCompleted.set(true);
+                    pendingGoogleAuthCall = null;
+                    pendingGoogleAuthState = null;
+                    ServerSocket srv = pendingGoogleServer.getAndSet(null);
+                    if (srv != null) {
+                        try { srv.close(); } catch (Exception ignored) {}
+                    }
+                    activeCall.reject("CANCELLED");
+                }
+            }, 2200L);
+        }
     }
 
     public static void handleSharedIntent(Intent intent) {
@@ -246,6 +315,512 @@ public class TanzeelatiMediaPlugin extends Plugin {
         });
     }
 
+    public static String extractUrlFromSharedText(String raw) {
+        return extractUrlIfPresent(raw);
+    }
+
+    public static String[] getUiPrefs(Context ctx) {
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE);
+        String lang = sp.getString("lang", "ar");
+        String theme = sp.getString("theme", "auto");
+        String acc = sp.getString("accKey", "green");
+        return new String[] { lang, theme, acc };
+    }
+
+    @PluginMethod
+    public void syncUiPrefs(PluginCall call) {
+        String lang = call.getString("lang", "ar");
+        String theme = call.getString("theme", "auto");
+        String accKey = call.getString("accKey", "green");
+        safeContext().getApplicationContext()
+            .getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("lang", "en".equals(lang) ? "en" : "ar")
+            .putString("theme", ("light".equals(theme) || "dark".equals(theme)) ? theme : "auto")
+            .putString("accKey", accKey != null ? accKey : "green")
+            .apply();
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void drainPendingNativeHistory(PluginCall call) {
+        SharedPreferences sp = safeContext().getApplicationContext().getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = sp.getString(PENDING_NATIVE_HISTORY_KEY, "[]");
+        sp.edit().remove(PENDING_NATIVE_HISTORY_KEY).apply();
+        JSArray outArr = new JSArray();
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                outArr.put(arr.get(i));
+            }
+        } catch (Exception ignored) {}
+        JSObject res = new JSObject();
+        res.put("items", outArr);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getBgQueueCount(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("count", BG_QUEUE_IDS.size());
+        call.resolve(res);
+    }
+
+    public static void openInMainAppFromPopup(Context ctx, String url, String subject) {
+        if (url != null && !url.trim().isEmpty()) {
+            pendingSharedUrl = url.trim();
+            pendingSharedSubject = subject != null ? subject.trim() : "";
+            TanzeelatiMediaPlugin inst = activeInstance;
+            if (inst != null) {
+                JSObject data = new JSObject();
+                data.put("url", pendingSharedUrl);
+                data.put("subject", pendingSharedSubject);
+                inst.notifyListeners("sharedLinkReceived", data, true);
+            }
+        }
+        Intent openIntent = new Intent(ctx.getApplicationContext(), MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        ctx.startActivity(openIntent);
+    }
+
+    public static JSObject resolveMediaStandalone(Context ctx, String rawUrl) throws Exception {
+        String clean = extractCleanUrl(rawUrl);
+        return new TanzeelatiMediaPlugin(ctx).resolveMediaInternal(clean);
+    }
+
+    private static void ensureDlNotificationChannel(Context ctx) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && nm.getNotificationChannel(DL_CHANNEL_ID) == null) {
+                NotificationChannel ch = new NotificationChannel(
+                    DL_CHANNEL_ID,
+                    "Downloads",
+                    NotificationManager.IMPORTANCE_LOW
+                );
+                ch.setShowBadge(false);
+                nm.createNotificationChannel(ch);
+            }
+        }
+    }
+
+    private static void safeNotify(Context ctx, int id, NotificationCompat.Builder builder) {
+        try {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(id, builder.build());
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void appendPendingNativeHistory(Context ctx, JSONObject itemObj) {
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE);
+        synchronized (UI_PREFS_NAME) {
+            try {
+                JSONArray arr = new JSONArray(sp.getString(PENDING_NATIVE_HISTORY_KEY, "[]"));
+                arr.put(itemObj);
+                sp.edit().putString(PENDING_NATIVE_HISTORY_KEY, arr.toString()).apply();
+            } catch (Exception ignored) {}
+        }
+        TanzeelatiMediaPlugin inst = activeInstance;
+        if (inst != null) {
+            try {
+                JSObject data = new JSObject(itemObj.toString());
+                inst.notifyListeners("nativeHistoryAdded", data, true);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public static int enqueueBackgroundShareDownload(
+        Context ctx,
+        String sourceUrl,
+        String title,
+        String thumbnail,
+        String platform,
+        String videoUrl,
+        String audioUrl,
+        String userAgent,
+        String qualityKey,
+        String sizeText,
+        String filename,
+        String mimeType,
+        String fallbackUrl,
+        boolean isAudio
+    ) {
+        final Context appCtx = ctx.getApplicationContext();
+        final String jobId = "bg_" + System.currentTimeMillis() + "_" + Integer.toHexString(Math.abs((sourceUrl + qualityKey).hashCode()));
+        final int notifId = nextBgNotifId++;
+        BG_QUEUE_IDS.add(jobId);
+        final int queuePos = BG_QUEUE_IDS.size();
+        final String[] uiPrefs = getUiPrefs(appCtx);
+        final boolean isAr = !"en".equals(uiPrefs[0]);
+
+        ensureDlNotificationChannel(appCtx);
+        Intent openIntent = new Intent(appCtx, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pi = PendingIntent.getActivity(
+            appCtx,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
+        String displayTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : filename;
+        NotificationCompat.Builder queuedNotif = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(displayTitle)
+            .setContentText(queuePos > 1
+                ? (isAr ? "في قائمة الانتظار (#" + queuePos + ")" : "Queued (#" + queuePos + ")")
+                : (isAr ? "جاري بدء التنزيل…" : "Starting download…"))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(pi)
+            .setProgress(100, 0, true);
+        safeNotify(appCtx, notifId, queuedNotif);
+
+        BG_QUEUE_EXECUTOR.execute(() -> {
+            TanzeelatiMediaPlugin worker = new TanzeelatiMediaPlugin(appCtx);
+            AtomicBoolean cancelled = new AtomicBoolean(false);
+            AtomicBoolean paused = new AtomicBoolean(false);
+            JOB_SINKS.put(jobId, (jId, phase, pct, speedMBs, etaSec) -> {
+                String statusStr = "extracting".equals(phase)
+                    ? (isAr ? "جاري التجهيز والاستخراج… " : "Processing… ") + Math.round(pct) + "%"
+                    : (isAr ? "جاري التحميل… " : "Downloading… ") + Math.round(pct) + "%";
+                if (speedMBs != null && !speedMBs.isEmpty()) {
+                    statusStr += " · " + speedMBs + " MB/s";
+                }
+                NotificationCompat.Builder upd = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle(displayTitle)
+                    .setContentText(statusStr)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(pi)
+                    .setProgress(100, (int) Math.max(0, Math.min(100, Math.round(pct))), false);
+                safeNotify(appCtx, notifId, upd);
+            });
+
+            try {
+                JSObject result = worker.runDownloadCore(
+                    appCtx,
+                    jobId,
+                    extractCleanUrl(sourceUrl),
+                    videoUrl,
+                    audioUrl,
+                    userAgent,
+                    qualityKey,
+                    sanitizeFilename(filename),
+                    mimeType,
+                    "",
+                    fallbackUrl,
+                    false,
+                    isAudio,
+                    false,
+                    cancelled,
+                    paused
+                );
+                String finalName = result.optString("filename", sanitizeFilename(filename));
+                long finalSize = result.optLong("fileSize", 0L);
+                String formattedSize = finalSize > 0 ? formatBytes(finalSize, true) : (sizeText != null ? sizeText : "—");
+
+                JSONObject histItem = new JSONObject();
+                histItem.put("id", jobId);
+                histItem.put("n", finalName);
+                histItem.put("a", isAudio);
+                histItem.put("sourceUrl", extractCleanUrl(sourceUrl));
+                histItem.put("platform", platform != null ? platform : "Web");
+                histItem.put("sizeText", formattedSize);
+                if (thumbnail != null && !thumbnail.isEmpty()) histItem.put("thumb", thumbnail);
+                histItem.put("createdAtMs", System.currentTimeMillis());
+                appendPendingNativeHistory(appCtx, histItem);
+
+                NotificationCompat.Builder done = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle(isAr ? "اكتمل الحفظ في التنزيلات" : "Saved to Downloads")
+                    .setContentText(finalName + (formattedSize != null && !"—".equals(formattedSize) ? (" · " + formattedSize) : ""))
+                    .setAutoCancel(true)
+                    .setOngoing(false)
+                    .setContentIntent(pi)
+                    .setProgress(0, 0, false);
+                safeNotify(appCtx, notifId, done);
+            } catch (Exception e) {
+                NotificationCompat.Builder err = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setContentTitle(displayTitle)
+                    .setContentText(isAr ? "تعذر إكمال التحميل" : "Download failed")
+                    .setAutoCancel(true)
+                    .setOngoing(false)
+                    .setContentIntent(pi)
+                    .setProgress(0, 0, false);
+                safeNotify(appCtx, notifId, err);
+            } finally {
+                JOB_SINKS.remove(jobId);
+                BG_QUEUE_IDS.remove(jobId);
+            }
+        });
+        return queuePos;
+    }
+
+    @PluginMethod
+    public void signInWithGoogleNative(PluginCall call) {
+        final String apiKey = call.getString("apiKey", "");
+        final String authDomain = call.getString("authDomain", "");
+        final String projectId = call.getString("projectId", "");
+        final String appId = call.getString("appId", "");
+        if (apiKey == null || apiKey.trim().isEmpty() || authDomain == null || authDomain.trim().isEmpty()) {
+            call.reject("MISSING_FIREBASE_CONFIG");
+            return;
+        }
+        Activity act = getActivity();
+        if (act == null) {
+            call.reject("NO_ACTIVITY");
+            return;
+        }
+
+        // Cancel any lingering pending OAuth attempt
+        ServerSocket oldSrv = pendingGoogleServer.getAndSet(null);
+        if (oldSrv != null) {
+            try { oldSrv.close(); } catch (Exception ignored) {}
+        }
+        if (pendingGoogleAuthCall != null && !pendingGoogleCompleted.get()) {
+            try { pendingGoogleAuthCall.reject("CANCELLED"); } catch (Exception ignored) {}
+        }
+
+        final String state = UUID.randomUUID().toString();
+        pendingGoogleAuthCall = call;
+        pendingGoogleAuthState = state;
+        pendingGoogleCompleted.set(false);
+        final Context appCtx = safeContext().getApplicationContext();
+        final String[] uiPrefs = getUiPrefs(appCtx);
+        final boolean isAr = !"en".equals(uiPrefs[0]);
+
+        executor.execute(() -> {
+            ServerSocket server = null;
+            try {
+                server = new ServerSocket(0, 12, InetAddress.getByName("127.0.0.1"));
+                pendingGoogleServer.set(server);
+                final int port = server.getLocalPort();
+                final String oauthUrl = "http://localhost:" + port + "/oauth.html?s=" + URLEncoder.encode(state, "UTF-8");
+
+                final String html = buildLoopbackOauthHtml(apiKey, authDomain, projectId, appId, state, isAr);
+
+                act.runOnUiThread(() -> {
+                    try {
+                        Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(oauthUrl));
+                        Bundle extras = new Bundle();
+                        extras.putBinder("android.support.customtabs.extra.SESSION", null);
+                        browserIntent.putExtras(extras);
+                        browserIntent.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xFF059669);
+                        act.startActivity(browserIntent);
+                    } catch (Throwable launchErr) {
+                        if (pendingGoogleCompleted.compareAndSet(false, true)) {
+                            pendingGoogleAuthCall = null;
+                            pendingGoogleAuthState = null;
+                            ServerSocket s2 = pendingGoogleServer.getAndSet(null);
+                            if (s2 != null) {
+                                try { s2.close(); } catch (Exception ignored) {}
+                            }
+                            call.reject("BROWSER_LAUNCH_FAILED");
+                        }
+                    }
+                });
+
+                long deadline = System.currentTimeMillis() + 180000L;
+                while (!pendingGoogleCompleted.get() && System.currentTimeMillis() < deadline && !server.isClosed()) {
+                    try {
+                        server.setSoTimeout(3000);
+                        Socket client = server.accept();
+                        handleOauthSocketClient(client, appCtx, html, state, call);
+                    } catch (java.net.SocketTimeoutException ignored) {
+                    }
+                }
+
+                if (!pendingGoogleCompleted.get() && pendingGoogleAuthCall == call) {
+                    pendingGoogleCompleted.set(true);
+                    pendingGoogleAuthCall = null;
+                    pendingGoogleAuthState = null;
+                    call.reject("CANCELLED");
+                }
+            } catch (Exception e) {
+                if (pendingGoogleCompleted.compareAndSet(false, true) && pendingGoogleAuthCall == call) {
+                    pendingGoogleAuthCall = null;
+                    pendingGoogleAuthState = null;
+                    call.reject(e.getMessage() != null ? e.getMessage() : "GOOGLE_AUTH_FAILED");
+                }
+            } finally {
+                if (server != null) {
+                    try { server.close(); } catch (Exception ignored) {}
+                }
+                pendingGoogleServer.compareAndSet(server, null);
+            }
+        });
+    }
+
+    private static String buildLoopbackOauthHtml(
+        String apiKey,
+        String authDomain,
+        String projectId,
+        String appId,
+        String state,
+        boolean isAr
+    ) {
+        String cfgJson;
+        try {
+            cfgJson = new JSONObject()
+                .put("apiKey", apiKey)
+                .put("authDomain", authDomain)
+                .put("projectId", projectId)
+                .put("appId", appId)
+                .toString();
+        } catch (Exception ignored) {
+            cfgJson = "{}";
+        }
+        String title = isAr ? "تسجيل الدخول بجوجل — تنزيلاتي" : "Google Sign-In — My Downloads";
+        String heading = isAr ? "ربط حساب جوجل والمزامنة" : "Connect Google Account";
+        String sub = isAr
+            ? "اضغط الزر بالأسفل لاختيار حسابك في جوجل والعودة تلقائياً للتطبيق."
+            : "Tap the button below to pick your Google account and return to the app.";
+        String btnText = isAr ? "المتابعة بحساب جوجل" : "Continue with Google";
+        String cancelText = isAr ? "إلغاء والعودة" : "Cancel";
+        String doneText = isAr ? "تم ربط الحساب بنجاح! جاري العودة…" : "Signed in! Returning to app…";
+        String errText = isAr ? "تعذر إتمام تسجيل الدخول. حاول مرة أخرى." : "Could not complete sign-in. Please try again.";
+        String dir = isAr ? "rtl" : "ltr";
+
+        return "<!doctype html><html dir='" + dir + "'><head><meta charset='utf-8'/>"
+            + "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
+            + "<title>" + title + "</title>"
+            + "<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:20px;box-sizing:border-box}"
+            + ".card{width:100%;max-width:380px;background:#1e293b;border:1px solid rgba(255,255,255,.12);border-radius:22px;padding:24px;text-align:center;box-shadow:0 18px 42px rgba(0,0,0,.45)}"
+            + "h2{margin:0 0 8px;font-size:20px}p{margin:0 0 20px;color:#94a3b8;font-size:14px;line-height:1.55}"
+            + "button{width:100%;min-height:48px;border-radius:14px;border:0;font-size:15px;font-weight:700;cursor:pointer;margin-bottom:10px}"
+            + ".gbtn{background:#ffffff;color:#0f172a;display:flex;align-items:center;justify-content:center;gap:10px}"
+            + ".cbtn{background:transparent;color:#94a3b8;border:1px solid rgba(255,255,255,.16)}"
+            + ".msg{font-size:13px;margin-top:8px;min-height:20px;color:#38bdf8}</style></head><body>"
+            + "<div class='card'>"
+            + "<h2>" + heading + "</h2><p id='sub'>" + sub + "</p>"
+            + "<button class='gbtn' id='goBtn'><span>G</span><span>" + btnText + "</span></button>"
+            + "<button class='cbtn' id='cancelBtn'>" + cancelText + "</button>"
+            + "<div class='msg' id='status'></div></div>"
+            + "<script type='module'>"
+            + "import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';"
+            + "import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';"
+            + "const cfg=" + cfgJson + ";const ST=" + JSONObject.quote(state) + ";"
+            + "const app=initializeApp(cfg);const auth=getAuth(app);const prov=new GoogleAuthProvider();prov.setCustomParameters({prompt:'select_account'});"
+            + "const stEl=document.getElementById('status');const goBtn=document.getElementById('goBtn');const cancelBtn=document.getElementById('cancelBtn');"
+            + "async function finish(res){"
+            + "const cred=GoogleAuthProvider.credentialFromResult(res);const idToken=cred?.idToken||'';const accessToken=cred?.accessToken||'';"
+            + "if(!idToken&&!accessToken){throw new Error('NO_CRED');}"
+            + "stEl.textContent=" + JSONObject.quote(doneText) + ";"
+            + "await fetch('/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:ST,idToken,accessToken})});"
+            + "setTimeout(()=>{window.location.href='com.tanzeelati.app://oauth-done';},120);"
+            + "}"
+            + "getRedirectResult(auth).then(r=>{if(r&&r.user)return finish(r);}).catch(e=>{stEl.textContent=" + JSONObject.quote(errText) + ";});"
+            + "goBtn.onclick=async()=>{stEl.textContent='';try{const r=await signInWithPopup(auth,prov);await finish(r);}catch(e){"
+            + "const c=e?.code||'';if(c==='auth/popup-blocked'||c==='auth/operation-not-supported-in-this-environment'){await signInWithRedirect(auth,prov);return;}"
+            + "if(c==='auth/popup-closed-by-user'||c==='auth/cancelled-popup-request'){return;}"
+            + "stEl.textContent=" + JSONObject.quote(errText) + "+(c?' ('+c+')':'');"
+            + "}};"
+            + "cancelBtn.onclick=async()=>{try{await fetch('/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state:ST})});}catch{}window.location.href='com.tanzeelati.app://oauth-done';};"
+            + "</script></body></html>";
+    }
+
+    private void handleOauthSocketClient(Socket client, Context appCtx, String html, String expectedState, PluginCall call) {
+        try (Socket s = client) {
+            s.setSoTimeout(5000);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+            String requestLine = reader.readLine();
+            if (requestLine == null || requestLine.isEmpty()) return;
+            String[] parts = requestLine.split(" ");
+            String method = parts.length > 0 ? parts[0] : "GET";
+            String path = parts.length > 1 ? parts[1] : "/";
+
+            int contentLength = 0;
+            String line;
+            while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                if (line.toLowerCase(Locale.US).startsWith("content-length:")) {
+                    try {
+                        contentLength = Integer.parseInt(line.substring(15).trim());
+                    } catch (Exception ignored) {}
+                }
+            }
+
+            String bodyStr = "";
+            if (contentLength > 0 && contentLength < 65536) {
+                char[] buf = new char[contentLength];
+                int readTotal = 0;
+                while (readTotal < contentLength) {
+                    int r = reader.read(buf, readTotal, contentLength - readTotal);
+                    if (r < 0) break;
+                    readTotal += r;
+                }
+                bodyStr = new String(buf, 0, readTotal);
+            }
+
+            OutputStream os = s.getOutputStream();
+            if ("POST".equalsIgnoreCase(method) && path.startsWith("/complete")) {
+                JSONObject json = new JSONObject(bodyStr);
+                String st = json.optString("state", "");
+                String idToken = json.optString("idToken", "");
+                String accessToken = json.optString("accessToken", "");
+                writeHttpResponse(os, "200 OK", "application/json", "{\"ok\":true}");
+                if (expectedState.equals(st) && (!idToken.isEmpty() || !accessToken.isEmpty())) {
+                    if (pendingGoogleCompleted.compareAndSet(false, true)) {
+                        pendingGoogleAuthCall = null;
+                        pendingGoogleAuthState = null;
+                        JSObject out = new JSObject();
+                        out.put("idToken", idToken);
+                        out.put("accessToken", accessToken);
+                        call.resolve(out);
+                        bringMainAppToFront(appCtx);
+                        ServerSocket srv = pendingGoogleServer.getAndSet(null);
+                        if (srv != null) {
+                            try { srv.close(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            } else if ("POST".equalsIgnoreCase(method) && path.startsWith("/cancel")) {
+                writeHttpResponse(os, "200 OK", "application/json", "{\"ok\":true}");
+                if (pendingGoogleCompleted.compareAndSet(false, true)) {
+                    pendingGoogleAuthCall = null;
+                    pendingGoogleAuthState = null;
+                    call.reject("CANCELLED");
+                    bringMainAppToFront(appCtx);
+                    ServerSocket srv = pendingGoogleServer.getAndSet(null);
+                    if (srv != null) {
+                        try { srv.close(); } catch (Exception ignored) {}
+                    }
+                }
+            } else {
+                writeHttpResponse(os, "200 OK", "text/html; charset=utf-8", html);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static void writeHttpResponse(OutputStream os, String status, String ct, String body) throws Exception {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        String hdr = "HTTP/1.1 " + status + "\r\n"
+            + "Content-Type: " + ct + "\r\n"
+            + "Content-Length: " + b.length + "\r\n"
+            + "Cache-Control: no-store\r\n"
+            + "Connection: close\r\n\r\n";
+        os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+        os.write(b);
+        os.flush();
+    }
+
+    private static void bringMainAppToFront(Context appCtx) {
+        try {
+            Intent i = new Intent(appCtx, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            appCtx.startActivity(i);
+        } catch (Exception ignored) {}
+    }
+
     @PluginMethod
     public void resolveMedia(PluginCall call) {
         String rawUrl = call.getString("url", "");
@@ -291,7 +866,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 flag.set(true);
             } else {
                 // If job was paused (not actively running), clean up its cached partial directory immediately
-                File workDir = new File(getContext().getCacheDir(), "tanzeelati_" + jobId);
+                File workDir = new File(safeContext().getCacheDir(), "tanzeelati_" + jobId);
                 deleteDir(workDir);
             }
         }
@@ -321,16 +896,72 @@ public class TanzeelatiMediaPlugin extends Plugin {
         cancelFlags.put(jobId, cancelled);
         pauseFlags.put(jobId, paused);
 
+        final Context appCtx = safeContext().getApplicationContext();
         executor.execute(() -> {
-            File workDir = new File(getContext().getCacheDir(), "tanzeelati_" + jobId);
-            if (!resume && workDir.exists()) {
-                deleteDir(workDir);
-            }
-            if (!workDir.exists()) {
-                workDir.mkdirs();
-            }
-
             try {
+                JSObject result = runDownloadCore(
+                    appCtx,
+                    jobId,
+                    sourcePageUrl,
+                    videoUrl,
+                    audioUrl,
+                    userAgent,
+                    qualityKey,
+                    filename,
+                    mimeType,
+                    transcodeUrl,
+                    fallbackUrl,
+                    alreadyTranscoded,
+                    isAudio,
+                    resume,
+                    cancelled,
+                    paused
+                );
+                call.resolve(result);
+            } catch (Exception e) {
+                if ("CANCELLED".equals(e.getMessage()) || cancelled.get()) {
+                    emitProgress(jobId, "cancelled", 0, null, null);
+                    call.reject("CANCELLED");
+                } else if ("PAUSED".equals(e.getMessage()) || paused.get()) {
+                    emitProgress(jobId, "paused", -1, null, null);
+                    call.reject("PAUSED");
+                } else {
+                    emitProgress(jobId, "error", 0, null, null);
+                    call.reject(e.getMessage() != null ? e.getMessage() : "DOWNLOAD_FAILED");
+                }
+            } finally {
+                cancelFlags.remove(jobId);
+                pauseFlags.remove(jobId);
+            }
+        });
+    }
+
+    private JSObject runDownloadCore(
+        Context appCtx,
+        String jobId,
+        String sourcePageUrl,
+        String videoUrl,
+        String audioUrl,
+        String userAgent,
+        String qualityKey,
+        String filename,
+        String mimeType,
+        String transcodeUrl,
+        String fallbackUrl,
+        boolean alreadyTranscoded,
+        boolean isAudio,
+        boolean resume,
+        AtomicBoolean cancelled,
+        AtomicBoolean paused
+    ) throws Exception {
+        File workDir = new File(appCtx.getCacheDir(), "tanzeelati_" + jobId);
+        if (!resume && workDir.exists()) {
+            deleteDir(workDir);
+        }
+        if (!workDir.exists()) {
+            workDir.mkdirs();
+        }
+        try {
                 String resolvedVideoUrl = videoUrl != null ? videoUrl.trim() : "";
                 String resolvedAudioUrl = audioUrl != null ? audioUrl.trim() : "";
                 String resolvedUA = (userAgent != null && !userAgent.trim().isEmpty()) ? userAgent : MOBILE_CHROME_UA;
@@ -665,36 +1296,32 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 result.put("filename", finalFilename);
                 result.put("savedPath", savedPath);
                 result.put("fileSize", finalSize);
-                call.resolve(result);
-            } catch (Exception e) {
-                if ("CANCELLED".equals(e.getMessage()) || cancelled.get()) {
-                    emitProgress(jobId, "cancelled", 0, null, null);
-                    call.reject("CANCELLED");
-                } else if ("PAUSED".equals(e.getMessage()) || paused.get()) {
-                    emitProgress(jobId, "paused", -1, null, null);
-                    call.reject("PAUSED");
-                } else {
-                    emitProgress(jobId, "error", 0, null, null);
-                    call.reject(e.getMessage() != null ? e.getMessage() : "DOWNLOAD_FAILED");
-                }
-            } finally {
-                cancelFlags.remove(jobId);
-                pauseFlags.remove(jobId);
-                if (!paused.get()) {
-                    deleteDir(workDir);
-                }
+                return result;
+        } finally {
+            if (!paused.get()) {
+                deleteDir(workDir);
             }
-        });
+        }
     }
 
     private void emitProgress(String jobId, String phase, double progress, String speedMBs, Integer etaSec) {
-        JSObject data = new JSObject();
-        data.put("jobId", jobId);
-        data.put("phase", phase);
-        data.put("progress", Math.round(progress * 10.0) / 10.0);
-        if (speedMBs != null) data.put("speedMBs", speedMBs);
-        if (etaSec != null) data.put("etaSec", etaSec);
-        notifyListeners("downloadProgress", data);
+        double rounded = Math.round(progress * 10.0) / 10.0;
+        ProgressSink sink = JOB_SINKS.get(jobId);
+        if (sink != null) {
+            try {
+                sink.onProgress(jobId, phase, rounded, speedMBs, etaSec);
+            } catch (Exception ignored) {}
+        }
+        TanzeelatiMediaPlugin inst = activeInstance;
+        if (inst != null) {
+            JSObject data = new JSObject();
+            data.put("jobId", jobId);
+            data.put("phase", phase);
+            data.put("progress", rounded);
+            if (speedMBs != null) data.put("speedMBs", speedMBs);
+            if (etaSec != null) data.put("etaSec", etaSec);
+            inst.notifyListeners("downloadProgress", data);
+        }
     }
 
     private String expandShortRedirect(String urlStr) {
@@ -3537,7 +4164,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
         try {
-            ContentResolver resolver = getContext().getContentResolver();
+            ContentResolver resolver = safeContext().getContentResolver();
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
             if (mimeType != null && !mimeType.isEmpty()) {
@@ -3627,7 +4254,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 dest = new File(dlDir, appendSuffixBeforeExt(filename, "_" + (System.currentTimeMillis() % 100000L)));
             }
             copyFile(sourceFile, dest);
-            MediaScannerConnection.scanFile(getContext(), new String[] { dest.getAbsolutePath() }, new String[] { mimeType }, null);
+            MediaScannerConnection.scanFile(safeContext(), new String[] { dest.getAbsolutePath() }, new String[] { mimeType }, null);
             return dest.getAbsolutePath();
         }
     }

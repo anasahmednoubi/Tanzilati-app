@@ -1,27 +1,27 @@
 {
-  "version": "1.6.0",
-  "build": 16,
-  "date": "2026-12-10",
-  "title": "إصلاح شامل للتحميل والصوت من كل المنصات + إيقاف واستكمال التحميل",
-  "title_ar": "إصلاح شامل للتحميل والصوت من كل المنصات + إيقاف واستكمال التحميل",
-  "title_en": "All-Platform Video & Audio Fixes + Pause & Resume Downloads",
+  "version": "1.7.0",
+  "build": 17,
+  "date": "2026-12-11",
+  "title": "قائمة انتظار التحميل + نافذة المشاركة المنبثقة + إصلاح المزامنة بجوجل",
+  "title_ar": "قائمة انتظار التحميل + نافذة المشاركة المنبثقة + إصلاح المزامنة بجوجل",
+  "title_en": "Download Queue + Floating Share Popup + Google Sync Fixes",
   "features": [
-    "إصلاح مشاكل استخراج وتحميل الفيديو والصوت (MP3 / M4A / Opus) لجميع المنصات: يوتيوب، فيسبوك، إنستغرام، X، تيك توك، وثريدز",
-    "إضافة إمكانية إيقاف التحميل مؤقتاً واستكماله من نفس النقطة مباشرة في تبويب التنزيلات",
-    "تحديث شكل اختيار جودة التحميل إلى قوائم مستطيلات واضحة ومرتبة تحت بعضها",
-    "تطوير محرك التحميل الداخلي على أندرويد لمعالجة إعادة التوجيه وتحويل الصوت بسلاسة"
+    "إخفاء خيارات الجودة وزر التحميل حتى التحقق من وجود رابط صالح، مع معاينة الحجم لكل جودة وداخل زر التحميل",
+    "إضافة قائمة انتظار للتحميل المتتالي التلقائي لعدة فيديوهات أو ملفات صوتية ورا بعض",
+    "ظهور نافذة منبثقة سريعة عند مشاركة الروابط من التطبيقات الخارجية لاختيار الجودة والتحميل في الخلفية دون إغلاق التطبيق الأصلي",
+    "إصلاح تسجيل الدخول بحساب جوجل ومزامنة السجل والإعدادات سحابياً عبر الأجهزة"
   ],
   "features_ar": [
-    "إصلاح مشاكل استخراج وتحميل الفيديو والصوت (MP3 / M4A / Opus) لجميع المنصات: يوتيوب، فيسبوك، إنستغرام، X، تيك توك، وثريدز",
-    "إضافة إمكانية إيقاف التحميل مؤقتاً واستكماله من نفس النقطة مباشرة في تبويب التنزيلات",
-    "تحديث شكل اختيار جودة التحميل إلى قوائم مستطيلات واضحة ومرتبة تحت بعضها",
-    "تطوير محرك التحميل الداخلي على أندرويد لمعالجة إعادة التوجيه وتحويل الصوت بسلاسة"
+    "إخفاء خيارات الجودة وزر التحميل حتى التحقق من وجود رابط صالح، مع معاينة الحجم لكل جودة وداخل زر التحميل",
+    "إضافة قائمة انتظار للتحميل المتتالي التلقائي لعدة فيديوهات أو ملفات صوتية ورا بعض",
+    "ظهور نافذة منبثقة سريعة عند مشاركة الروابط من التطبيقات الخارجية لاختيار الجودة والتحميل في الخلفية دون إغلاق التطبيق الأصلي",
+    "إصلاح تسجيل الدخول بحساب جوجل ومزامنة السجل والإعدادات سحابياً عبر الأجهزة"
   ],
   "features_en": [
-    "Fixed video and audio (MP3 / M4A / Opus) extraction and conversion across YouTube, Facebook, Instagram, X, TikTok, and Threads",
-    "Added real Pause and Resume support right inside the Downloads tab",
-    "Redesigned download quality selection into a clean stacked rectangular list",
-    "Upgraded the native Android engine with redirect-aware chunked streaming and deadlock-free audio encoding"
+    "Quality options and download actions stay hidden until a valid downloadable link is resolved, with file size previews on every option",
+    "Added a sequential download queue to save multiple videos or audio tracks automatically one after another",
+    "Added a floating Android share popup to pick quality and download in the background without closing the source app",
+    "Fixed Google Sign-In on Android & Web and improved cross-device cloud sync for history and settings"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/Tanzeelati-Debug.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

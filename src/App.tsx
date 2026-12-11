@@ -2,6 +2,34 @@ import React, { useState, useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Clipboard } from '@capacitor/clipboard';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  ClipboardPaste,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  LayoutGrid,
+  ListPlus,
+  Loader2,
+  Music,
+  Pause,
+  Pencil,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ScanSearch,
+  Share2,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   FIREBASE_PUBLIC_CONFIG,
@@ -226,9 +254,10 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.6.0';
-const APP_BUILD = 16;
+const APP_VERSION = '1.7.0';
+const APP_BUILD = 17;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
+const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/Tanzeelati-Debug.apk`;
 
 const compareSemver = (a: string, b: string): number => {
   const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -2454,19 +2483,9 @@ export default function App() {
 
   // Share App & Copy Developer Email (matches Injazati More tab cards)
   const getAppShareInfo = () => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
-    const isLocalOrigin =
-      !origin ||
-      !origin.startsWith('http') ||
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1';
-    const shareUrl =
-      !Capacitor.isNativePlatform() && !isLocalOrigin
-        ? origin
-        : `https://github.com/${GITHUB_REPO}/releases/latest`;
+    const shareUrl = DIRECT_APK_DOWNLOAD_URL;
     const shareTitle = t.appName;
-    const shareText = `${t.appName} — ${t.tagline}`;
+    const shareText = t.shareApkText;
     return { shareUrl, shareTitle, shareText };
   };
 
@@ -4389,16 +4408,22 @@ export default function App() {
                     title={t.pasteBtn}
                     onClick={() => checkClipboard(false)}
                   >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                      <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-                    </svg>
-                    <span>{t.pasteBtn}</span>
+                    <ClipboardPaste size={17} strokeWidth={2.2} />
                   </button>
                 )}
               </div>
-              <button id="fetch" disabled={isFetching} onClick={handleFetch}>
-                {isFetching ? t.fetching : t.fetch}
+              <button
+                id="fetch"
+                disabled={isFetching}
+                onClick={handleFetch}
+                aria-label={isFetching ? t.fetching : t.fetch}
+                title={isFetching ? t.fetching : t.fetch}
+              >
+                {isFetching ? (
+                  <Loader2 size={20} strokeWidth={2.4} className="upd-spin" />
+                ) : (
+                  <ScanSearch size={21} strokeWidth={2.3} />
+                )}
               </button>
             </div>
             <div className={`reveal ${isRevealed ? 'open' : ''}`} id="rv">
@@ -4415,6 +4440,8 @@ export default function App() {
                       <button
                         type="button"
                         className="ghost pv-toggle-btn"
+                        aria-label={mainPreviewActive ? t.hidePreviewBtn : t.previewVideoBtn}
+                        title={mainPreviewActive ? t.hidePreviewBtn : t.previewVideoBtn}
                         onClick={() => {
                           if (mainPreviewActive) {
                             setMainPreviewActive(false);
@@ -4430,14 +4457,11 @@ export default function App() {
                           }
                         }}
                       >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                          {mainPreviewActive ? (
-                            <path d="M6 6h12v12H6z" />
-                          ) : (
-                            <path d="M8 5v14l11-7z" />
-                          )}
-                        </svg>
-                        <span>{mainPreviewActive ? t.hidePreviewBtn : t.previewVideoBtn}</span>
+                        {mainPreviewActive ? (
+                          <EyeOff size={18} strokeWidth={2.2} />
+                        ) : (
+                          <Play size={17} fill="currentColor" strokeWidth={2} />
+                        )}
                       </button>
                     )}
                   </div>
@@ -4510,10 +4534,7 @@ export default function App() {
                           <span className="pv-poster-scrim" aria-hidden="true"></span>
                           {(playableVideo || embedSrc) && (
                             <span className="pv-play-core">
-                              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                                <path d="M8 5v14l11-7z" />
-                              </svg>
-                              <span>{t.previewVideoBtn}</span>
+                              <Play size={22} fill="currentColor" strokeWidth={2} />
                             </span>
                           )}
                         </button>
@@ -4581,17 +4602,23 @@ export default function App() {
                         className={mode === 'video' ? 'on' : ''}
                         data-m="video"
                         role="tab"
+                        aria-label={t.videoTab}
                         onClick={() => handleModeChange('video')}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                       >
-                        {t.videoTab}
+                        <Film size={16} strokeWidth={2.2} />
+                        <span>{t.videoTab}</span>
                       </button>
                       <button
                         className={mode === 'audio' ? 'on' : ''}
                         data-m="audio"
                         role="tab"
+                        aria-label={t.audioTab}
                         onClick={() => handleModeChange('audio')}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                       >
-                        {t.audioTab}
+                        <Music size={16} strokeWidth={2.2} />
+                        <span>{t.audioTab}</span>
                       </button>
                     </div>
                   )}
@@ -4653,7 +4680,8 @@ export default function App() {
                         <button
                           type="button"
                           className="file-rename-btn"
-                          aria-label={t.renameInputAria}
+                          aria-label={isEditingFilename ? t.renameDoneBtn : t.renameInputAria}
+                          title={isEditingFilename ? t.renameDoneBtn : t.renameBtn}
                           onClick={() => {
                             if (!isEditingFilename && !customFilenameStem) {
                               setCustomFilenameStem(defaultStem);
@@ -4661,11 +4689,11 @@ export default function App() {
                             setIsEditingFilename((v) => !v);
                           }}
                         >
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M12 20h9" />
-                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                          </svg>
-                          <span>{isEditingFilename ? t.renameDoneBtn : t.renameBtn}</span>
+                          {isEditingFilename ? (
+                            <Check size={15} strokeWidth={2.5} />
+                          ) : (
+                            <Pencil size={15} strokeWidth={2.2} />
+                          )}
                         </button>
                       </div>
                     </div>
@@ -4692,16 +4720,20 @@ export default function App() {
                             <button
                               type="button"
                               className="ghost"
+                              aria-label={t.renameResetBtn}
+                              title={t.renameResetBtn}
                               onClick={() => setCustomFilenameStem('')}
                             >
-                              {t.renameResetBtn}
+                              <RotateCcw size={16} strokeWidth={2.2} />
                             </button>
                           )}
                           <button
                             type="button"
+                            aria-label={t.renameDoneBtn}
+                            title={t.renameDoneBtn}
                             onClick={() => setIsEditingFilename(false)}
                           >
-                            {t.renameDoneBtn}
+                            <Check size={17} strokeWidth={2.5} />
                           </button>
                         </div>
                       </div>
@@ -4746,27 +4778,21 @@ export default function App() {
                   className="go"
                   id="go"
                   onClick={handleDownloadToggle}
+                  aria-label={isBusy ? t.addToQueueBtn : t.download}
+                  title={isBusy ? t.addToQueueBtn : t.download}
                 >
-                  <svg
-                    width="20"
-                    height="20"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-                  </svg>
-                  <span id="goT">
-                    {isBusy ? t.addToQueueBtn : t.download}
-                  </span>
+                  {isBusy ? (
+                    <ListPlus size={22} strokeWidth={2.4} />
+                  ) : (
+                    <Download size={22} strokeWidth={2.4} />
+                  )}
                   {sizeBadge && <span className="go-size-badge">{sizeBadge}</span>}
                 </button>
                 <button
                   type="button"
                   className="ghost go-queue-btn"
+                  aria-label={t.queueNextAndAddAnother}
+                  title={t.queueNextAndAddAnother}
                   onClick={() => {
                     const job = buildQueuedJobFromState(
                       targetUrl,
@@ -4781,8 +4807,7 @@ export default function App() {
                     }, 60);
                   }}
                 >
-                  <EmojiIcon name="sparkles" size={15} />
-                  <span>{t.queueNextAndAddAnother}</span>
+                  <ListPlus size={21} strokeWidth={2.2} />
                 </button>
               </div>
             );
@@ -4852,32 +4877,31 @@ export default function App() {
                     <button
                       type="button"
                       className="ghost dl-live-btn"
+                      aria-label={t.pauseBtn}
+                      title={t.pauseBtn}
                       onClick={handlePauseDownload}
                     >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <rect x="6" y="4" width="4" height="16" rx="1" />
-                        <rect x="14" y="4" width="4" height="16" rx="1" />
-                      </svg>
-                      <span>{t.pauseBtn}</span>
+                      <Pause size={20} strokeWidth={2.3} />
                     </button>
                   ) : (
                     <button
                       type="button"
                       className="dl-live-btn resume"
+                      aria-label={t.resumeBtn}
+                      title={t.resumeBtn}
                       onClick={handleResumeDownload}
                     >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M8 5v14l11-7z" />
-                      </svg>
-                      <span>{t.resumeBtn}</span>
+                      <Play size={20} fill="currentColor" strokeWidth={2} />
                     </button>
                   )}
                   <button
                     type="button"
                     className="ghost dl-live-cancel"
+                    aria-label={t.cancel}
+                    title={t.cancel}
                     onClick={handleCancelDownload}
                   >
-                    {t.cancel}
+                    <X size={20} strokeWidth={2.4} />
                   </button>
                 </div>
               )}
@@ -4893,10 +4917,16 @@ export default function App() {
               <div className="queue-head">
                 <div className="queue-head-title">
                   <span>{t.queueCardTitle(downloadQueue.length)}</span>
-                  <span className="queue-count-pill">{downloadQueue.length}</span>
+                  <span className="queue-count-meta">· {downloadQueue.length}</span>
                 </div>
-                <button type="button" className="ghost danger queue-clear-btn" onClick={clearDownloadQueue}>
-                  {t.clearQueueBtn}
+                <button
+                  type="button"
+                  className="ghost danger queue-clear-btn"
+                  aria-label={t.clearQueueBtn}
+                  title={t.clearQueueBtn}
+                  onClick={clearDownloadQueue}
+                >
+                  <Trash2 size={17} strokeWidth={2.2} />
                 </button>
               </div>
               <div className="queue-list">
@@ -4967,41 +4997,29 @@ export default function App() {
               <div className="wa-head-actions">
                 <button
                   type="button"
-                  className="wa-action-btn"
+                  className="wa-action-btn icon-only"
                   disabled={waLoading}
+                  aria-label={t.waRefreshBtn}
+                  title={t.waRefreshBtn}
                   onClick={() => {
                     if (Capacitor.isNativePlatform()) void loadWhatsAppStatusesNative();
                     else void handlePickWebWhatsAppFolder();
                   }}
                 >
-                  <svg
-                    className={waLoading ? 'upd-spin' : ''}
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                    <path d="M3 3v5h5" />
-                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                    <path d="M16 16h5v5" />
-                  </svg>
-                  <span>{t.waRefreshBtn}</span>
+                  <RefreshCw size={19} strokeWidth={2.2} className={waLoading ? 'upd-spin' : ''} />
                 </button>
                 <button
                   type="button"
-                  className="ghost wa-action-btn"
+                  className="ghost wa-action-btn icon-only"
                   disabled={waLoading}
+                  aria-label={t.waChangeFolderBtn}
+                  title={t.waChangeFolderBtn}
                   onClick={() => {
                     if (Capacitor.isNativePlatform()) void handleConnectWhatsAppNative('whatsapp');
                     else void handlePickWebWhatsAppFolder();
                   }}
                 >
-                  <span>{t.waChangeFolderBtn}</span>
+                  <FolderOpen size={19} strokeWidth={2.2} />
                 </button>
               </div>
             )}
@@ -5100,15 +5118,29 @@ export default function App() {
                         type="button"
                         className="wa-action-btn"
                         disabled={Boolean(waBatchProgress) || (photoCount === 0 && !waIncludeVideos)}
+                        aria-label={
+                          waIncludeVideos
+                            ? t.waSaveAllBtn(photoCount + videoCount)
+                            : t.waSavePhotosOnlyBtn(photoCount)
+                        }
+                        title={
+                          waIncludeVideos
+                            ? t.waSaveAllBtn(photoCount + videoCount)
+                            : t.waSavePhotosOnlyBtn(photoCount)
+                        }
                         onClick={handleBatchSaveClick}
                       >
-                        <EmojiIcon name="download" size={16} />
-                        <span>
+                        {waBatchProgress ? (
+                          <Loader2 size={18} strokeWidth={2.3} className="upd-spin" />
+                        ) : (
+                          <Download size={18} strokeWidth={2.4} />
+                        )}
+                        <span style={{ fontVariantNumeric: 'tabular-nums' }}>
                           {waBatchProgress
-                            ? t.waSavingBatchProgress(waBatchProgress.done, waBatchProgress.total)
+                            ? `${waBatchProgress.done}/${waBatchProgress.total}`
                             : waIncludeVideos
-                              ? t.waSaveAllBtn(photoCount + videoCount)
-                              : t.waSavePhotosOnlyBtn(photoCount)}
+                              ? photoCount + videoCount
+                              : photoCount}
                         </span>
                       </button>
                     </div>
@@ -5117,24 +5149,35 @@ export default function App() {
                       <button
                         type="button"
                         className={`chip ${waFilter === 'all' ? 'on' : ''}`}
+                        aria-label={t.waFilterAll}
+                        title={t.waFilterAll}
                         onClick={() => setWaFilter('all')}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}
                       >
-                        {t.waFilterAll}
+                        <LayoutGrid size={16} strokeWidth={2.2} />
                       </button>
                       <button
                         type="button"
                         className={`chip ${waFilter === 'photo' ? 'on' : ''}`}
+                        aria-label={`${t.waFilterPhotos} (${photoCount})`}
+                        title={`${t.waFilterPhotos} (${photoCount})`}
                         onClick={() => setWaFilter('photo')}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', fontVariantNumeric: 'tabular-nums' }}
                       >
-                        {t.waFilterPhotos} ({photoCount})
+                        <ImageIcon size={16} strokeWidth={2.2} />
+                        <span>{photoCount}</span>
                       </button>
                       {waIncludeVideos && (
                         <button
                           type="button"
                           className={`chip ${waFilter === 'video' ? 'on' : ''}`}
+                          aria-label={`${t.waFilterVideos} (${videoCount})`}
+                          title={`${t.waFilterVideos} (${videoCount})`}
                           onClick={() => setWaFilter('video')}
+                          style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', fontVariantNumeric: 'tabular-nums' }}
                         >
-                          {t.waFilterVideos} ({videoCount})
+                          <Film size={16} strokeWidth={2.2} />
+                          <span>{videoCount}</span>
                         </button>
                       )}
                     </div>
@@ -5196,15 +5239,16 @@ export default function App() {
                               type="button"
                               className={`wa-save-btn ${isSaved ? 'saved' : ''}`}
                               disabled={isSaving}
+                              aria-label={isSaved ? t.waSavedBadge : t.waSaveBtn}
+                              title={isSaved ? t.waSavedBadge : t.waSaveBtn}
                               onClick={() => void saveSingleWhatsAppStatus(item)}
                             >
                               {isSaved ? (
-                                <>
-                                  <EmojiIcon name="check" size={16} />
-                                  <span>{t.waSavedBadge}</span>
-                                </>
+                                <Check size={20} strokeWidth={2.6} />
+                              ) : isSaving ? (
+                                <Loader2 size={19} strokeWidth={2.4} className="upd-spin" />
                               ) : (
-                                <span>{isSaving ? '…' : t.waSaveBtn}</span>
+                                <Download size={20} strokeWidth={2.3} />
                               )}
                             </button>
                           </div>
@@ -5222,13 +5266,15 @@ export default function App() {
                       type="button"
                       className="wa-action-btn"
                       style={{ width: '100%' }}
+                      aria-label={t.waShowVideosNowBtn}
+                      title={t.waShowVideosNowBtn}
                       onClick={() => {
                         setWaIncludeVideos(true);
                         setWaFilter('all');
                       }}
                     >
-                      <EmojiIcon name="video" size={18} />
-                      <span>{t.waShowVideosNowBtn} ({videoCount})</span>
+                      <Eye size={19} strokeWidth={2.2} />
+                      <span style={{ fontVariantNumeric: 'tabular-nums' }}>{videoCount}</span>
                     </button>
                   </section>
                 ) : (
@@ -5346,32 +5392,31 @@ export default function App() {
                     <button
                       type="button"
                       className="ghost dl-live-btn"
+                      aria-label={t.pauseBtn}
+                      title={t.pauseBtn}
                       onClick={handlePauseDownload}
                     >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <rect x="6" y="4" width="4" height="16" rx="1" />
-                        <rect x="14" y="4" width="4" height="16" rx="1" />
-                      </svg>
-                      <span>{t.pauseBtn}</span>
+                      <Pause size={20} strokeWidth={2.3} />
                     </button>
                   ) : (
                     <button
                       type="button"
                       className="dl-live-btn resume"
+                      aria-label={t.resumeBtn}
+                      title={t.resumeBtn}
                       onClick={handleResumeDownload}
                     >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M8 5v14l11-7z" />
-                      </svg>
-                      <span>{t.resumeBtn}</span>
+                      <Play size={20} fill="currentColor" strokeWidth={2} />
                     </button>
                   )}
                   <button
                     type="button"
                     className="ghost dl-live-cancel"
+                    aria-label={t.cancel}
+                    title={t.cancel}
                     onClick={handleCancelDownload}
                   >
-                    {t.cancel}
+                    <X size={20} strokeWidth={2.4} />
                   </button>
                 </div>
               )}
@@ -5383,10 +5428,16 @@ export default function App() {
               <div className="queue-head">
                 <div className="queue-head-title">
                   <span>{t.queueCardTitle(downloadQueue.length)}</span>
-                  <span className="queue-count-pill">{downloadQueue.length}</span>
+                  <span className="queue-count-meta">· {downloadQueue.length}</span>
                 </div>
-                <button type="button" className="ghost danger queue-clear-btn" onClick={clearDownloadQueue}>
-                  {t.clearQueueBtn}
+                <button
+                  type="button"
+                  className="ghost danger queue-clear-btn"
+                  aria-label={t.clearQueueBtn}
+                  title={t.clearQueueBtn}
+                  onClick={clearDownloadQueue}
+                >
+                  <Trash2 size={17} strokeWidth={2.2} />
                 </button>
               </div>
               <div className="queue-list">
@@ -5413,9 +5464,7 @@ export default function App() {
                       title={t.removeFromQueue}
                       onClick={() => removeQueuedJob(item.id)}
                     >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                        <path d="M18 6L6 18M6 6l12 12" />
-                      </svg>
+                      <X size={15} strokeWidth={2.5} />
                     </button>
                   </div>
                 ))}
@@ -5437,47 +5486,61 @@ export default function App() {
                   className="ghost"
                   onClick={handleSyncNow}
                   disabled={isSyncingCloud}
+                  aria-label={isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncedWithGoogle}
+                  title={isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncedWithGoogle}
                   style={{
-                    fontSize: '12.5px',
-                    padding: '6px 12px',
-                    borderRadius: '10px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
+                    width: '44px',
+                    height: '44px',
+                    minWidth: '44px',
+                    minHeight: '44px',
+                    padding: 0,
+                    borderRadius: '13px',
+                    display: 'grid',
+                    placeItems: 'center',
                     color: syncError ? '#ef4444' : 'var(--ok)',
                   }}
                 >
-                  <EmojiIcon name="cloud" size={16} />
-                  <span>{isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncedWithGoogle}</span>
+                  <RefreshCw size={18} strokeWidth={2.2} className={isSyncingCloud ? 'upd-spin' : ''} />
                 </button>
               ) : (
                 <button
                   type="button"
                   className="ghost"
+                  aria-label={t.syncHintSignIn}
+                  title={t.syncHintSignIn}
                   onClick={() => {
                     switchTab('H');
                     setHSub('link');
                   }}
                   style={{
-                    fontSize: '12.5px',
-                    padding: '6px 12px',
-                    borderRadius: '10px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
+                    width: '44px',
+                    height: '44px',
+                    minWidth: '44px',
+                    minHeight: '44px',
+                    padding: 0,
+                    borderRadius: '13px',
+                    display: 'grid',
+                    placeItems: 'center',
                     color: 'var(--acc)',
                   }}
                 >
-                  <span style={{ fontWeight: 700, color: '#4285f4' }}>G</span>
-                  <span>{t.syncHintSignIn}</span>
+                  <UserPlus size={18} strokeWidth={2.2} />
                 </button>
               )}
             </div>
             {syncError && isLinked && isEmailVerified && (
               <div className="sync-err-box" role="alert">
                 <span>{syncError}</span>
-                <button type="button" className="ghost" onClick={handleSyncNow} disabled={isSyncingCloud}>
-                  {t.retrySyncBtn}
+                <button
+                  type="button"
+                  className="ghost"
+                  aria-label={t.retrySyncBtn}
+                  title={t.retrySyncBtn}
+                  onClick={handleSyncNow}
+                  disabled={isSyncingCloud}
+                  style={{ width: '38px', height: '38px', padding: 0, display: 'grid', placeItems: 'center' }}
+                >
+                  <RefreshCw size={16} strokeWidth={2.2} className={isSyncingCloud ? 'upd-spin' : ''} />
                 </button>
               </div>
             )}
@@ -5946,18 +6009,28 @@ export default function App() {
                             <button
                               type="button"
                               className="chip"
-                              style={{ flex: 'none' }}
+                              aria-label={isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncNow}
+                              title={isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncNow}
+                              style={{ flex: 'none', width: '44px', minWidth: '44px', padding: 0, display: 'grid', placeItems: 'center' }}
                               onClick={handleSyncNow}
                               disabled={isSyncingCloud}
                             >
-                              {isSyncingCloud ? t.syncing : syncError ? t.retrySyncBtn : t.syncNow}
+                              <RefreshCw size={17} strokeWidth={2.2} className={isSyncingCloud ? 'upd-spin' : ''} />
                             </button>
                           </div>
                           {syncError && (
                             <div className="sync-err-box" role="alert">
                               <span>{t.syncErrorBody}</span>
-                              <button type="button" className="ghost" onClick={handleSyncNow} disabled={isSyncingCloud}>
-                                {t.retrySyncBtn}
+                              <button
+                                type="button"
+                                className="ghost"
+                                aria-label={t.retrySyncBtn}
+                                title={t.retrySyncBtn}
+                                onClick={handleSyncNow}
+                                disabled={isSyncingCloud}
+                                style={{ width: '38px', height: '38px', padding: 0, display: 'grid', placeItems: 'center' }}
+                              >
+                                <RefreshCw size={16} strokeWidth={2.2} className={isSyncingCloud ? 'upd-spin' : ''} />
                               </button>
                             </div>
                           )}
@@ -6439,16 +6512,11 @@ export default function App() {
                   <button
                     type="button"
                     className="share-go"
+                    aria-label={t.shareBtn}
+                    title={t.shareBtn}
                     onClick={handleShareApp}
                   >
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <circle cx="18" cy="5" r="3" />
-                      <circle cx="6" cy="12" r="3" />
-                      <circle cx="18" cy="19" r="3" />
-                      <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
-                      <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
-                    </svg>
-                    <span>{t.shareBtn}</span>
+                    <Share2 size={19} strokeWidth={2.2} />
                   </button>
                 </div>
               </div>
@@ -6481,25 +6549,15 @@ export default function App() {
                   <button
                     type="button"
                     className="upd-btn"
+                    aria-label={t.checkUpdatesBtn}
+                    title={t.checkUpdatesBtn}
                     onClick={() => checkForUpdates(true)}
                   >
-                    <svg
+                    <RefreshCw
                       className={updateStatus === 'checking' ? 'upd-spin' : ''}
-                      width="15"
-                      height="15"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                      <path d="M3 3v5h5" />
-                      <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                      <path d="M16 16h5v5" />
-                    </svg>
-                    <span>{t.checkUpdatesBtn}</span>
+                      size={18}
+                      strokeWidth={2.2}
+                    />
                     {updateStatus === 'available' && <span className="upd-btn-dot" aria-hidden="true"></span>}
                   </button>
                 </div>
@@ -6520,24 +6578,22 @@ export default function App() {
                   </div>
                 </div>
                 <p className="fb-desc">{t.feedbackDesc}</p>
-                <a className="fb-mail" href={`mailto:${t.feedbackEmail}`}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="2" y="4" width="20" height="16" rx="3" />
-                    <path d="M22 7l-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                  </svg>
-                  <span>{t.feedbackEmail}</span>
-                </a>
-                <div className="fb-copy-row">
+                <div className="fb-action-row">
+                  <a className="fb-mail" href={`mailto:${t.feedbackEmail}`}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <rect x="2" y="4" width="20" height="16" rx="3" />
+                      <path d="M22 7l-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                    </svg>
+                    <span>{t.feedbackEmail}</span>
+                  </a>
                   <button
                     type="button"
                     className="ghost fb-copy-btn"
+                    aria-label={t.copyEmailBtn}
+                    title={t.copyEmailBtn}
                     onClick={handleCopyDevEmail}
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                      <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-                    </svg>
-                    <span>{t.copyEmailBtn}</span>
+                    <Copy size={18} strokeWidth={2.2} />
                   </button>
                 </div>
               </div>
@@ -6678,32 +6734,39 @@ export default function App() {
           >
             <div className="sheet-handle"></div>
 
-            <div className="flex items-start justify-between gap-3 mb-3">
-              <div style={{ minWidth: 0 }}>
-                <div className="sheet-meta-kicker">
-                  {caughtVideo.platform} · {caughtVideo.duration}
+            <div className="sheet-head">
+              <div className="sheet-head-brand">
+                <div className="sheet-brand-badge" aria-hidden="true">
+                  <Download size={19} strokeWidth={2.4} />
                 </div>
-                <b id="caughtSheetTitle" style={{ fontSize: '18px', color: 'var(--text)', lineHeight: 1.3, display: 'block' }}>
-                  {caughtVideo.source === 'share' ? t.sharedTitle : t.caughtTitle}
-                </b>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="sheet-meta-kicker">
+                    {caughtVideo.platform} · {caughtVideo.duration}
+                  </div>
+                  <b id="caughtSheetTitle" style={{ fontSize: '17px', color: 'var(--text)', lineHeight: 1.3, display: 'block' }}>
+                    {caughtVideo.source === 'share' ? t.sharedTitle : t.caughtTitle}
+                  </b>
+                </div>
               </div>
               <button
                 type="button"
                 className="ghost sheet-close"
+                aria-label={t.close}
+                title={t.close}
                 onClick={() => {
                   setCaughtPreviewActive(false);
                   setCaughtVideo(null);
                 }}
               >
-                {t.close}
+                <X size={19} strokeWidth={2.4} />
               </button>
             </div>
 
-            {/* Real playable video preview card so user can verify exact source video */}
-            <div className="card" style={{ padding: '12px', marginBottom: '14px' }}>
+            {/* Real playable video preview block without nested card border */}
+            <div className="sheet-pv-wrap">
               <div className="pv-head-row" style={{ marginBottom: '10px' }}>
                 <div className="pv-head-meta">
-                  <b style={{ fontSize: '14px' }}>{caughtVideo.title}</b>
+                  <b style={{ fontSize: '14.5px' }}>{caughtVideo.title}</b>
                   <span style={{ fontSize: '12.5px' }}>
                     {isResolvingCaught ? t.resolvingQualities : caughtVideo.author}
                   </span>
@@ -6712,7 +6775,8 @@ export default function App() {
                   <button
                     type="button"
                     className="ghost pv-toggle-btn"
-                    style={{ minHeight: '38px', padding: '6px 12px', fontSize: '12.5px' }}
+                    aria-label={caughtPreviewActive ? t.hidePreviewBtn : t.previewVideoBtn}
+                    title={caughtPreviewActive ? t.hidePreviewBtn : t.previewVideoBtn}
                     onClick={() => {
                       if (caughtPreviewActive) {
                         setCaughtPreviewActive(false);
@@ -6728,14 +6792,11 @@ export default function App() {
                       }
                     }}
                   >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      {caughtPreviewActive ? (
-                        <path d="M6 6h12v12H6z" />
-                      ) : (
-                        <path d="M8 5v14l11-7z" />
-                      )}
-                    </svg>
-                    <span>{caughtPreviewActive ? t.hidePreviewBtn : t.previewVideoBtn}</span>
+                    {caughtPreviewActive ? (
+                      <EyeOff size={18} strokeWidth={2.2} />
+                    ) : (
+                      <Play size={17} fill="currentColor" strokeWidth={2} />
+                    )}
                   </button>
                 )}
               </div>
@@ -6806,10 +6867,7 @@ export default function App() {
                       <span className="pv-poster-scrim" aria-hidden="true"></span>
                       {(playable || embedSrc) && (
                         <span className="pv-play-core">
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                            <path d="M8 5v14l11-7z" />
-                          </svg>
-                          <span>{t.previewVideoBtn}</span>
+                          <Play size={22} fill="currentColor" strokeWidth={2} />
                         </span>
                       )}
                     </button>
@@ -6817,20 +6875,7 @@ export default function App() {
                 );
               })()}
 
-              <div
-                style={{
-                  marginTop: '10px',
-                  paddingTop: '8px',
-                  borderTop: '1px solid var(--line)',
-                  fontSize: '12px',
-                  color: 'var(--mute)',
-                  direction: 'ltr',
-                  textAlign: 'left',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
+              <div className="sheet-url-line" style={{ marginTop: '10px' }} title={caughtVideo.url}>
                 <code>{caughtVideo.url}</code>
               </div>
             </div>
@@ -6844,7 +6889,11 @@ export default function App() {
                 return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
                     <div className="q-composer-hint" role="status" style={{ marginTop: 0 }}>
-                      <EmojiIcon name="sparkles" size={18} />
+                      {isResolvingCaught ? (
+                        <Loader2 size={18} strokeWidth={2.2} className="upd-spin" />
+                      ) : (
+                        <EmojiIcon name="sparkles" size={18} />
+                      )}
                       <span>
                         {isResolvingCaught ? t.resolvingQualities : t.fetchErrorBody}
                       </span>
@@ -6852,10 +6901,12 @@ export default function App() {
                     <button
                       type="button"
                       className="ghost"
-                      style={{ width: '100%', padding: '11px', minHeight: '44px' }}
+                      aria-label={t.openInDownloadTab}
+                      title={t.openInDownloadTab}
+                      style={{ width: '100%', minHeight: '48px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
                       onClick={handleOpenCaughtInApp}
                     >
-                      {t.openInDownloadTab}
+                      <ExternalLink size={20} strokeWidth={2.2} />
                     </button>
                   </div>
                 );
@@ -6896,94 +6947,79 @@ export default function App() {
 
               return (
                 <>
+                  <div className="dl-card-sep" style={{ marginTop: '4px' }} />
+
                   {/* Selection: Video or Audio */}
                   {hasCaughtVideo && hasCaughtAudio && (
-                    <div style={{ marginBottom: '14px' }}>
-                      <label className="t" style={{ fontSize: '14px', marginBottom: '8px' }}>
-                        {t.howToDownload}
-                      </label>
-                      <div className="mt" data-m={effectiveMode} role="tablist" style={{ marginBottom: 0 }}>
-                        <span className="pill"></span>
-                        <button
-                          className={effectiveMode === 'video' ? 'on' : ''}
-                          type="button"
-                          role="tab"
-                          aria-selected={effectiveMode === 'video'}
-                          onClick={() => {
-                            setCaughtMode('video');
-                            setCaughtQuality(
-                              caughtVideo.videoOptions?.[0]?.key || OPTIONS.video[0][0]
-                            );
-                          }}
-                        >
-                          {t.fullVideo}
-                        </button>
-                        <button
-                          className={effectiveMode === 'audio' ? 'on' : ''}
-                          type="button"
-                          role="tab"
-                          aria-selected={effectiveMode === 'audio'}
-                          onClick={() => {
-                            setCaughtMode('audio');
-                            setCaughtQuality(
-                              caughtVideo.audioOptions?.[0]?.key || OPTIONS.audio[0][0]
-                            );
-                          }}
-                        >
-                          {t.audioExtractOnly}
-                        </button>
-                      </div>
+                    <div className="mt" data-m={effectiveMode} role="tablist">
+                      <span className="pill"></span>
+                      <button
+                        className={effectiveMode === 'video' ? 'on' : ''}
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveMode === 'video'}
+                        aria-label={t.videoTab}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                        onClick={() => {
+                          setCaughtMode('video');
+                          setCaughtQuality(
+                            caughtVideo.videoOptions?.[0]?.key || OPTIONS.video[0][0]
+                          );
+                        }}
+                      >
+                        <Film size={16} strokeWidth={2.2} />
+                        <span>{t.videoTab}</span>
+                      </button>
+                      <button
+                        className={effectiveMode === 'audio' ? 'on' : ''}
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveMode === 'audio'}
+                        aria-label={t.audioTab}
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                        onClick={() => {
+                          setCaughtMode('audio');
+                          setCaughtQuality(
+                            caughtVideo.audioOptions?.[0]?.key || OPTIONS.audio[0][0]
+                          );
+                        }}
+                      >
+                        <Music size={16} strokeWidth={2.2} />
+                        <span>{t.audioTab}</span>
+                      </button>
                     </div>
                   )}
 
                   {/* Selection: Rectangular Quality Picker List */}
-                  <div>
-                    <label className="t" style={{ fontSize: '14px', marginBottom: '6px', display: 'block' }}>
-                      {t.whichQuality}
-                    </label>
-                    <div className="q-rect-list" role="radiogroup" aria-label={t.qualityLabel}>
-                      {rawList.map((o) => {
-                        const selected = (chosenServer?.key || caughtQuality) === o.key;
-                        const label = lang === 'ar' ? o.labelAr : o.labelEn;
-                        const desc = lang === 'ar' ? o.descAr : o.descEn;
-                        return (
-                          <button
-                            type="button"
-                            key={o.key}
-                            role="radio"
-                            aria-checked={selected}
-                            className={`q-rect-item ${selected ? 'on' : ''}`}
-                            onClick={() => setCaughtQuality(o.key)}
-                          >
-                            <span className="q-rect-main">
-                              <span className="q-rect-radio" aria-hidden="true">
-                                {selected && (
-                                  <svg
-                                    width="13"
-                                    height="13"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    strokeWidth="3.2"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                  >
-                                    <path d="M5 12l5 5 9-10" />
-                                  </svg>
-                                )}
-                              </span>
-                              <span className="q-rect-text">
-                                <span className="q-rect-title">{label}</span>
-                                {desc && <span className="q-rect-desc">{desc}</span>}
-                              </span>
+                  <div className="q-rect-list" role="radiogroup" aria-label={t.qualityLabel}>
+                    {rawList.map((o) => {
+                      const selected = (chosenServer?.key || caughtQuality) === o.key;
+                      const label = lang === 'ar' ? o.labelAr : o.labelEn;
+                      const desc = lang === 'ar' ? o.descAr : o.descEn;
+                      return (
+                        <button
+                          type="button"
+                          key={o.key}
+                          role="radio"
+                          aria-checked={selected}
+                          className={`q-rect-item ${selected ? 'on' : ''}`}
+                          onClick={() => setCaughtQuality(o.key)}
+                        >
+                          <span className="q-rect-main">
+                            <span className="q-rect-radio" aria-hidden="true">
+                              {selected && <Check size={13} strokeWidth={3.2} />}
                             </span>
-                            {o.sizeText && o.sizeText !== '—' && (
-                              <span className="q-rect-size">{o.sizeText}</span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
+                            <span className="q-rect-text">
+                              <span className="q-rect-title">{label}</span>
+                              {desc && <span className="q-rect-desc">{desc}</span>}
+                            </span>
+                          </span>
+                          {o.sizeText && o.sizeText !== '—' && (
+                            <span className="q-rect-size">{o.sizeText}</span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {/* Output File Preview Summary inside Share Sheet */}
@@ -7001,7 +7037,8 @@ export default function App() {
                         <button
                           type="button"
                           className="file-rename-btn"
-                          aria-label={t.renameInputAria}
+                          aria-label={isEditingCaughtFilename ? t.renameDoneBtn : t.renameInputAria}
+                          title={isEditingCaughtFilename ? t.renameDoneBtn : t.renameBtn}
                           onClick={() => {
                             if (!isEditingCaughtFilename && !caughtFilenameStem) {
                               setCaughtFilenameStem(defaultStem);
@@ -7009,11 +7046,11 @@ export default function App() {
                             setIsEditingCaughtFilename((v) => !v);
                           }}
                         >
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M12 20h9" />
-                            <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                          </svg>
-                          <span>{isEditingCaughtFilename ? t.renameDoneBtn : t.renameBtn}</span>
+                          {isEditingCaughtFilename ? (
+                            <Check size={15} strokeWidth={2.5} />
+                          ) : (
+                            <Pencil size={15} strokeWidth={2.2} />
+                          )}
                         </button>
                       </div>
                     </div>
@@ -7040,16 +7077,20 @@ export default function App() {
                             <button
                               type="button"
                               className="ghost"
+                              aria-label={t.renameResetBtn}
+                              title={t.renameResetBtn}
                               onClick={() => setCaughtFilenameStem('')}
                             >
-                              {t.renameResetBtn}
+                              <RotateCcw size={16} strokeWidth={2.2} />
                             </button>
                           )}
                           <button
                             type="button"
+                            aria-label={t.renameDoneBtn}
+                            title={t.renameDoneBtn}
                             onClick={() => setIsEditingCaughtFilename(false)}
                           >
-                            {t.renameDoneBtn}
+                            <Check size={17} strokeWidth={2.5} />
                           </button>
                         </div>
                       </div>
@@ -7064,37 +7105,31 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Action Buttons */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px' }}>
+                  {/* Icon-First Action Row matching #pD */}
+                  <div className="go-actions-row" style={{ marginTop: '14px', marginBottom: 0 }}>
                     <button
                       type="button"
                       className="go"
-                      style={{ margin: 0, padding: '14px', minHeight: '48px' }}
+                      aria-label={isBusy ? t.addToQueueBtn : t.downloadNowQuality}
+                      title={isBusy ? t.addToQueueBtn : t.downloadNowQuality}
                       onClick={handleDownloadFromCaught}
                     >
-                      <svg
-                        width="18"
-                        height="18"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-                      </svg>
-                      <span>{isBusy ? t.addToQueueBtn : t.downloadNowQuality}</span>
+                      {isBusy ? (
+                        <ListPlus size={22} strokeWidth={2.4} />
+                      ) : (
+                        <Download size={22} strokeWidth={2.4} />
+                      )}
                       {sizeBadge && <span className="go-size-badge">{sizeBadge}</span>}
                     </button>
 
                     <button
                       type="button"
-                      className="ghost"
-                      style={{ width: '100%', padding: '11px', minHeight: '44px' }}
+                      className="ghost go-queue-btn"
+                      aria-label={t.openInDownloadTab}
+                      title={t.openInDownloadTab}
                       onClick={handleOpenCaughtInApp}
                     >
-                      {t.openInDownloadTab}
+                      <ExternalLink size={20} strokeWidth={2.2} />
                     </button>
                   </div>
                 </>
@@ -7104,7 +7139,7 @@ export default function App() {
         </div>
       )}
 
-      {/* --- App Update Bottom Sheet (bilingual ar/en + exact match to إنجازاتي) --- */}
+      {/* --- App Update Bottom Sheet --- */}
       {updateDialogOpen && (
         <div
           className="sheet-backdrop"
@@ -7116,27 +7151,25 @@ export default function App() {
           aria-modal="true"
         >
           <div className="upd-sheet" onClick={(e) => e.stopPropagation()} dir={lang === 'ar' ? 'rtl' : 'ltr'}>
+            <div className="sheet-handle"></div>
+            {updateStatus !== 'updating' && (
+              <button
+                type="button"
+                className="ghost sheet-close upd-close-corner"
+                aria-label={t.close}
+                title={t.close}
+                onClick={() => setUpdateDialogOpen(false)}
+              >
+                <X size={19} strokeWidth={2.4} />
+              </button>
+            )}
+
             {updateStatus === 'checking' && (
               <>
                 <div className="upd-glow" aria-hidden="true">
-                  <svg
-                    className="upd-spin"
-                    width="26"
-                    height="26"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                    <path d="M3 3v5h5" />
-                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                    <path d="M16 16h5v5" />
-                  </svg>
+                  <RefreshCw className="upd-spin" size={25} strokeWidth={2.2} />
                 </div>
-                <div className="upd-pill">{t.updateCheckingPill}</div>
+                <div className="upd-kicker">{t.updateCheckingPill}</div>
                 <h3>{t.updateCheckingTitle}</h3>
                 <p style={{ marginBottom: 0 }}>{t.updateCheckingDesc}</p>
               </>
@@ -7145,26 +7178,11 @@ export default function App() {
             {updateStatus === 'latest' && (
               <>
                 <div className="upd-glow ok" aria-hidden="true">
-                  <svg
-                    width="26"
-                    height="26"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M5 12l5 5 9-10" />
-                  </svg>
+                  <Check size={26} strokeWidth={2.8} />
                 </div>
-                <div className="upd-pill ok">
-                  <EmojiIcon name="sparkles" size={14} />
-                  <span>{t.updateLatestPill}</span>
-                </div>
+                <div className="upd-kicker ok">{t.updateLatestPill}</div>
                 <h3 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
                   <span>{t.updateLatestTitle}</span>
-                  <EmojiIcon name="sparkles" size={20} />
                 </h3>
                 <p>
                   {t.updateLatestDescBefore}
@@ -7175,9 +7193,11 @@ export default function App() {
                   <button
                     type="button"
                     className="go"
+                    aria-label={t.updateLatestBtn}
+                    title={t.updateLatestBtn}
                     onClick={() => setUpdateDialogOpen(false)}
                   >
-                    {t.updateLatestBtn}
+                    <Check size={22} strokeWidth={2.6} />
                   </button>
                 </div>
               </>
@@ -7186,50 +7206,18 @@ export default function App() {
             {updateStatus === 'available' && updateInfo && (
               <>
                 <div className="upd-glow" aria-hidden="true">
-                  <svg
-                    width="26"
-                    height="26"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-                  </svg>
+                  <Download size={25} strokeWidth={2.4} />
                 </div>
-                <div className="upd-pill">
-                  <EmojiIcon name="sparkles" size={14} />
-                  <span>{t.updateAvailPill}</span>
-                </div>
-                <h3 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                  <span>{t.updateAvailTitle}</span>
-                  <EmojiIcon name="sparkles" size={20} />
-                </h3>
-                <p style={{ marginBottom: '14px' }}>
-                  {t.updateAvailVersionPrefix}
-                  <span style={{ color: 'var(--acc)', fontWeight: 700 }}>{updateInfo.version}</span>
-                  ) — {activeUpdateTitle}
-                </p>
+                <div className="upd-kicker">{t.updateAvailPill} · v{updateInfo.version}</div>
+                <h3>{t.updateAvailTitle}</h3>
+                <p style={{ marginBottom: '14px' }}>{activeUpdateTitle}</p>
 
                 <div className="dlg-features">
                   <div className="dlg-features-h">{t.updateFeaturesHeading}</div>
                   <ul>
                     {activeUpdateFeatures.map((feat, idx) => (
                       <li key={idx}>
-                        <svg
-                          width="16"
-                          height="16"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <path d="M5 12l5 5 9-10" />
-                        </svg>
+                        <Check size={16} strokeWidth={2.8} />
                         <span>{feat}</span>
                       </li>
                     ))}
@@ -7237,16 +7225,14 @@ export default function App() {
                 </div>
 
                 <div className="upd-sheet-actions">
-                  <button type="button" className="go" onClick={applyAppUpdate}>
-                    {t.updateNowBtn}
-                  </button>
                   <button
                     type="button"
-                    className="ghost"
-                    style={{ width: '100%', padding: '11px' }}
-                    onClick={() => setUpdateDialogOpen(false)}
+                    className="go"
+                    aria-label={t.updateNowBtn}
+                    title={t.updateNowBtn}
+                    onClick={applyAppUpdate}
                   >
-                    {t.laterBtn}
+                    <Download size={22} strokeWidth={2.4} />
                   </button>
                 </div>
               </>
@@ -7255,26 +7241,11 @@ export default function App() {
             {updateStatus === 'updating' && (
               <>
                 <div className="upd-glow" aria-hidden="true">
-                  <svg
-                    className="upd-spin"
-                    width="26"
-                    height="26"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                    <path d="M3 3v5h5" />
-                    <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-                    <path d="M16 16h5v5" />
-                  </svg>
+                  <RefreshCw className="upd-spin" size={25} strokeWidth={2.2} />
                 </div>
-                <div className="upd-pill">{t.updateUpdatingPill(Math.floor(updateProgress))}</div>
+                <div className="upd-kicker">{t.updateUpdatingPill(Math.floor(updateProgress))}</div>
                 <h3>{t.updateUpdatingTitle}</h3>
-                <div className="bar" style={{ height: '12px', margin: '6px 0 14px' }}>
+                <div className="bar" style={{ height: '10px', margin: '6px 0 14px' }}>
                   <div className="fill run" style={{ width: `${updateProgress}%` }}></div>
                 </div>
                 <p style={{ marginBottom: 0 }}>{t.updateUpdatingDesc}</p>
@@ -7284,35 +7255,20 @@ export default function App() {
             {updateStatus === 'error' && (
               <>
                 <div className="upd-glow err" aria-hidden="true">
-                  <svg
-                    width="26"
-                    height="26"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <circle cx="12" cy="12" r="10" />
-                    <line x1="12" y1="8" x2="12" y2="12" />
-                    <line x1="12" y1="16" x2="12.01" y2="16" />
-                  </svg>
+                  <X size={26} strokeWidth={2.5} />
                 </div>
-                <div className="upd-pill err">{t.updateErrorPill}</div>
+                <div className="upd-kicker err">{t.updateErrorPill}</div>
                 <h3>{t.updateErrorTitle}</h3>
                 <p>{t.updateErrorDesc}</p>
                 <div className="upd-sheet-actions">
-                  <button type="button" className="go" onClick={() => checkForUpdates(true)}>
-                    {t.retryBtn}
-                  </button>
                   <button
                     type="button"
-                    className="ghost"
-                    style={{ width: '100%', padding: '11px' }}
-                    onClick={() => setUpdateDialogOpen(false)}
+                    className="go"
+                    aria-label={t.retryBtn}
+                    title={t.retryBtn}
+                    onClick={() => checkForUpdates(true)}
                   >
-                    {t.close}
+                    <RefreshCw size={21} strokeWidth={2.3} />
                   </button>
                 </div>
               </>
@@ -7325,23 +7281,48 @@ export default function App() {
       {tourStep >= 0 && (
         <div className="dlg-backdrop" onClick={() => setTourStep(-1)} role="dialog" aria-modal="true">
           <div className="dlg-card" onClick={(e) => e.stopPropagation()} dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-            <h3 className="dlg-title">{t.tourSteps[tourStep][0]}</h3>
-            <span className="dlg-ver">
+            <button
+              type="button"
+              className="ghost sheet-close dlg-close-corner"
+              aria-label={t.tourSkip}
+              title={t.tourSkip}
+              onClick={() => setTourStep(-1)}
+            >
+              <X size={18} strokeWidth={2.4} />
+            </button>
+            <div className="upd-glow" style={{ marginBottom: '12px' }} aria-hidden="true">
+              {tourStep === 0 ? (
+                <ClipboardPaste size={24} strokeWidth={2.2} />
+              ) : tourStep === 1 ? (
+                <Film size={24} strokeWidth={2.2} />
+              ) : tourStep === 2 ? (
+                <Download size={24} strokeWidth={2.3} />
+              ) : (
+                <Share2 size={24} strokeWidth={2.2} />
+              )}
+            </div>
+            <div className="dlg-kicker">
               {tourStep + 1} / {t.tourSteps.length}
-            </span>
+            </div>
+            <h3 className="dlg-title">{t.tourSteps[tourStep][0]}</h3>
             <p className="dlg-desc">{t.tourSteps[tourStep][1]}</p>
             <div className="dlg-actions">
               <button
                 type="button"
+                className="go"
+                style={{ marginBottom: 0 }}
+                aria-label={tourStep >= t.tourSteps.length - 1 ? t.tourStart : t.tourNext}
+                title={tourStep >= t.tourSteps.length - 1 ? t.tourStart : t.tourNext}
                 onClick={() => (tourStep >= t.tourSteps.length - 1 ? setTourStep(-1) : setTourStep(tourStep + 1))}
               >
-                {tourStep >= t.tourSteps.length - 1 ? t.tourStart : t.tourNext}
+                {tourStep >= t.tourSteps.length - 1 ? (
+                  <Check size={22} strokeWidth={2.6} />
+                ) : lang === 'ar' ? (
+                  <ArrowLeft size={22} strokeWidth={2.4} />
+                ) : (
+                  <ArrowRight size={22} strokeWidth={2.4} />
+                )}
               </button>
-              {tourStep < t.tourSteps.length - 1 && (
-                <button type="button" className="ghost" onClick={() => setTourStep(-1)}>
-                  {t.tourSkip}
-                </button>
-              )}
             </div>
           </div>
         </div>
@@ -7362,19 +7343,26 @@ export default function App() {
             dir={lang === 'ar' ? 'rtl' : 'ltr'}
           >
             <div className="sheet-handle"></div>
-            <div className="flex items-center justify-between gap-3 mb-3">
-              <div style={{ minWidth: 0 }}>
-                <div className="sheet-meta-kicker">
-                  {waPreviewItem.sourceApp || 'WhatsApp'} · {waPreviewItem.sizeText}
+            <div className="sheet-head">
+              <div className="sheet-head-brand">
+                <div className="sheet-brand-badge" aria-hidden="true">
+                  <EmojiIcon name="whatsapp" size={22} />
                 </div>
-                <b style={{ fontSize: '17px', display: 'block' }}>{t.waPreviewTitle}</b>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="sheet-meta-kicker">
+                    {waPreviewItem.sourceApp || 'WhatsApp'} · {waPreviewItem.sizeText}
+                  </div>
+                  <b style={{ fontSize: '17px', display: 'block' }}>{t.waPreviewTitle}</b>
+                </div>
               </div>
               <button
                 type="button"
                 className="ghost sheet-close"
+                aria-label={t.close}
+                title={t.close}
                 onClick={() => setWaPreviewItem(null)}
               >
-                {t.close}
+                <X size={19} strokeWidth={2.4} />
               </button>
             </div>
 
@@ -7401,6 +7389,8 @@ export default function App() {
               type="button"
               className="go"
               style={{ marginBottom: 0 }}
+              aria-label={t.waSaveBtn}
+              title={t.waSaveBtn}
               onClick={async () => {
                 const target = waPreviewItem;
                 setWaPreviewItem(null);
@@ -7410,8 +7400,7 @@ export default function App() {
                 }
               }}
             >
-              <EmojiIcon name="download" size={18} />
-              <span>{t.waSaveBtn}</span>
+              <Download size={22} strokeWidth={2.4} />
             </button>
           </div>
         </div>
@@ -7424,36 +7413,52 @@ export default function App() {
         return (
           <div className="dlg-backdrop" onClick={() => setWaBatchDialogOpen(false)} role="dialog" aria-modal="true">
             <div className="dlg-card" onClick={(e) => e.stopPropagation()} dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
-                <EmojiIcon name="whatsapp" size={42} />
+              <button
+                type="button"
+                className="ghost sheet-close dlg-close-corner"
+                aria-label={t.cancel}
+                title={t.cancel}
+                onClick={() => setWaBatchDialogOpen(false)}
+              >
+                <X size={18} strokeWidth={2.4} />
+              </button>
+              <div className="upd-glow" aria-hidden="true">
+                <EmojiIcon name="whatsapp" size={28} />
               </div>
               <h3 className="dlg-title">{t.waBatchDialogTitle}</h3>
               <p className="dlg-desc">{t.waBatchDialogDesc(pCount, vCount)}</p>
-              <div className="dlg-actions">
+              <div className="dlg-actions row-actions">
                 <button
                   type="button"
+                  className="go"
+                  style={{ marginBottom: 0, flex: 1 }}
+                  aria-label={t.waBatchWithVideos(pCount + vCount)}
+                  title={t.waBatchWithVideos(pCount + vCount)}
                   onClick={() => {
                     setWaIncludeVideos(true);
                     void executeBatchSaveWhatsApp(true);
                   }}
                 >
-                  {t.waBatchWithVideos(pCount + vCount)}
+                  <Download size={19} strokeWidth={2.4} />
+                  <Film size={18} strokeWidth={2.2} />
+                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>{pCount + vCount}</span>
                 </button>
                 {pCount > 0 && (
                   <button
                     type="button"
                     className="ghost"
+                    style={{ flex: 1 }}
+                    aria-label={t.waBatchPhotosOnly(pCount)}
+                    title={t.waBatchPhotosOnly(pCount)}
                     onClick={() => {
                       setWaIncludeVideos(false);
                       void executeBatchSaveWhatsApp(false);
                     }}
                   >
-                    {t.waBatchPhotosOnly(pCount)}
+                    <ImageIcon size={19} strokeWidth={2.2} />
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>{pCount}</span>
                   </button>
                 )}
-                <button type="button" className="ghost" onClick={() => setWaBatchDialogOpen(false)}>
-                  {t.cancel}
-                </button>
               </div>
             </div>
           </div>
@@ -7464,14 +7469,27 @@ export default function App() {
       {waVideoPromptItem && (
         <div className="dlg-backdrop" onClick={() => setWaVideoPromptItem(null)} role="dialog" aria-modal="true">
           <div className="dlg-card" onClick={(e) => e.stopPropagation()} dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '10px' }}>
-              <EmojiIcon name="video" size={42} />
+            <button
+              type="button"
+              className="ghost sheet-close dlg-close-corner"
+              aria-label={t.cancel}
+              title={t.cancel}
+              onClick={() => setWaVideoPromptItem(null)}
+            >
+              <X size={18} strokeWidth={2.4} />
+            </button>
+            <div className="upd-glow" aria-hidden="true">
+              <Film size={25} strokeWidth={2.2} />
             </div>
             <h3 className="dlg-title">{t.waVideoChoiceTitle}</h3>
             <p className="dlg-desc">{t.waVideoChoiceDesc}</p>
             <div className="dlg-actions">
               <button
                 type="button"
+                className="go"
+                style={{ marginBottom: 0 }}
+                aria-label={t.waEnableAndSaveVideo}
+                title={t.waEnableAndSaveVideo}
                 onClick={async () => {
                   const target = waVideoPromptItem;
                   setWaVideoPromptItem(null);
@@ -7482,10 +7500,8 @@ export default function App() {
                   }
                 }}
               >
-                {t.waEnableAndSaveVideo}
-              </button>
-              <button type="button" className="ghost" onClick={() => setWaVideoPromptItem(null)}>
-                {t.cancel}
+                <Download size={21} strokeWidth={2.4} />
+                <Film size={19} strokeWidth={2.2} />
               </button>
             </div>
           </div>
@@ -7575,20 +7591,24 @@ export default function App() {
               dir={lang === 'ar' ? 'rtl' : 'ltr'}
             >
               <div className="sheet-handle"></div>
-              <div className="flex items-center justify-between gap-3 mb-3">
-                <div style={{ minWidth: 0 }}>
-                  <div className="sheet-meta-kicker">{t.appName}</div>
-                  <b style={{ fontSize: '17px', display: 'block' }}>{t.shareSheetTitle}</b>
-                  <span style={{ fontSize: '12.5px', color: 'var(--mute)', display: 'block', marginTop: '2px' }}>
-                    {t.shareSheetSubtitle}
-                  </span>
+              <div className="sheet-head">
+                <div className="sheet-head-brand">
+                  <div className="sheet-brand-badge" aria-hidden="true">
+                    <Share2 size={19} strokeWidth={2.2} />
+                  </div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div className="sheet-meta-kicker">{t.appName}</div>
+                    <b style={{ fontSize: '17px', display: 'block' }}>{t.shareSheetTitle}</b>
+                  </div>
                 </div>
                 <button
                   type="button"
                   className="ghost sheet-close"
+                  aria-label={t.close}
+                  title={t.close}
                   onClick={() => setShareSheetOpen(false)}
                 >
-                  {t.close}
+                  <X size={19} strokeWidth={2.4} />
                 </button>
               </div>
 
@@ -7619,6 +7639,8 @@ export default function App() {
                 <button
                   type="button"
                   className="share-app-btn"
+                  aria-label={t.shareCopyLinkBtn}
+                  title={t.shareCopyLinkBtn}
                   onClick={async () => {
                     const copied = await writeClipboardSafely(shareUrl);
                     setShareSheetOpen(false);
@@ -7630,7 +7652,7 @@ export default function App() {
                   }}
                 >
                   <div className="share-app-ico" style={{ background: 'var(--accbg)', color: 'var(--acc)' }}>
-                    <EmojiIcon name="clipboard" size={22} />
+                    <Copy size={20} strokeWidth={2.2} />
                   </div>
                   <span>{t.shareCopyLinkBtn}</span>
                 </button>

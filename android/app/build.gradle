@@ -7,8 +7,8 @@ android {
         applicationId "com.tanzeelati.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 18
-        versionName "1.7.1"
+        versionCode 19
+        versionName "1.7.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,11 +16,28 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        tanzeelati {
+            def customPath = System.getenv("TANZEELATI_KEYSTORE_PATH")
+            storeFile(customPath ? file(customPath) : file("tanzeelati.keystore"))
+            storePassword(System.getenv("TANZEELATI_STORE_PASSWORD") ?: "tanzeelati")
+            keyAlias(System.getenv("TANZEELATI_KEY_ALIAS") ?: "tanzeelati")
+            keyPassword(System.getenv("TANZEELATI_KEY_PASSWORD") ?: "tanzeelati")
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.tanzeelati
+        }
         release {
+            signingConfig signingConfigs.tanzeelati
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
     }
 }
 

@@ -5,6 +5,7 @@ import { Clipboard } from '@capacitor/clipboard';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
   ClipboardPaste,
   Copy,
@@ -254,10 +255,10 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.1';
-const APP_BUILD = 18;
+const APP_VERSION = '1.7.2';
+const APP_BUILD = 19;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
-const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/Tanzeelati-Debug.apk`;
+const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
 const compareSemver = (a: string, b: string): number => {
   const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -6524,6 +6525,28 @@ export default function App() {
                   >
                     {wipeAllArm ? t.confirmClearHistory : t.eraseAllData}
                   </button>
+                </div>
+              </div>
+
+              {/* Quranic Accountability Reminder Card */}
+              <div className="card reminder-card">
+                <div className="reminder-head">
+                  <div className="reminder-ico" aria-hidden="true">
+                    <BookOpen size={20} strokeWidth={2.1} />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="reminder-title">{t.reminderTitle}</div>
+                    <div className="reminder-sub">{t.reminderSubtitle}</div>
+                  </div>
+                </div>
+                <div className="reminder-verse-box">
+                  <p className="reminder-ayah" lang="ar" dir="rtl">
+                    {t.reminderAyah}
+                  </p>
+                  {t.reminderTranslation && (
+                    <p className="reminder-trans">{t.reminderTranslation}</p>
+                  )}
+                  <div className="reminder-ref">{t.reminderRef}</div>
                 </div>
               </div>
 

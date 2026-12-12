@@ -51,25 +51,45 @@ jobs:
       - name: Sync Capacitor Android Project
         run: npx cap sync android
 
+      - name: Configure Persistent APK Signing
+        run: |
+          if [ -n "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | base64 -d > android/app/release-secret.keystore
+            echo "TANZEELATI_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/release-secret.keystore" >> $GITHUB_ENV
+            if [ -n "${{ secrets.SIGNING_STORE_PASSWORD }}" ]; then
+              echo "TANZEELATI_STORE_PASSWORD=${{ secrets.SIGNING_STORE_PASSWORD }}" >> $GITHUB_ENV
+            fi
+            if [ -n "${{ secrets.SIGNING_KEY_ALIAS }}" ]; then
+              echo "TANZEELATI_KEY_ALIAS=${{ secrets.SIGNING_KEY_ALIAS }}" >> $GITHUB_ENV
+            fi
+            if [ -n "${{ secrets.SIGNING_KEY_PASSWORD }}" ]; then
+              echo "TANZEELATI_KEY_PASSWORD=${{ secrets.SIGNING_KEY_PASSWORD }}" >> $GITHUB_ENV
+            fi
+          fi
+          KS="${TANZEELATI_KEYSTORE_PATH:-android/app/tanzeelati.keystore}"
+          PASS="${TANZEELATI_STORE_PASSWORD:-tanzeelati}"
+          keytool -list -keystore "$KS" -storepass "$PASS"
+
       - name: Grant Execute Permission for Gradle Wrapper
         run: chmod +x android/gradlew
 
-      - name: Build Android Debug APK
+      - name: Build Signed Android Release APK
         run: |
           cd android
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleRelease --stacktrace
 
-      - name: Locate Generated APK
+      - name: Prepare Final APK (tanzelati.apk)
         id: find_apk
         run: |
-          APK_PATH=$(find android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           echo "Found APK at: $APK_PATH"
-          echo "apk_path=$APK_PATH" >> $GITHUB_OUTPUT
+          cp "$APK_PATH" tanzelati.apk
+          echo "apk_path=tanzelati.apk" >> $GITHUB_OUTPUT
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Tanzeelati-Debug-APK
+          name: tanzelati-apk
           path: ${{ steps.find_apk.outputs.apk_path }}
           retention-days: 30
 
@@ -82,9 +102,8 @@ jobs:
           TITLE=$(node -e "const v=require('./public/version.json'); console.log(v.title_ar || v.title)")
           NOTES=$(node -e "const v=require('./public/version.json'); const ar=(v.features_ar||v.features||[]).map(f=>'- '+f).join('\n'); const en=(v.features_en||[]).map(f=>'- '+f).join('\n'); console.log('## العربية\n'+ar+(en?'\n\n## English\n'+en:''))")
           TAG="v${VERSION}"
-          cp "${{ steps.find_apk.outputs.apk_path }}" Tanzeelati-Debug.apk
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Tanzeelati-Debug.apk --clobber
+            gh release upload "$TAG" tanzelati.apk --clobber
           else
-            gh release create "$TAG" Tanzeelati-Debug.apk --title "تنزيلاتي $TAG - $TITLE" --notes "$NOTES"
+            gh release create "$TAG" tanzelati.apk --title "تنزيلاتي $TAG - $TITLE" --notes "$NOTES"
           fi

@@ -1,27 +1,33 @@
 {
-  "version": "1.7.2",
-  "build": 19,
+  "version": "1.7.3",
+  "build": 20,
   "date": "2026-12-12",
-  "title": "توقيع موحّد للتحديث المباشر + اسم ملف tanzelati.apk + إصلاح صوت يوتيوب",
-  "title_ar": "توقيع موحّد للتحديث المباشر + اسم ملف tanzelati.apk + إصلاح صوت يوتيوب",
-  "title_en": "Persistent Update Signing + tanzelati.apk + YouTube Audio Fix",
+  "title": "تحديث شامل: إصلاح صوت يوتيوب وبناء tanzelati.apk الموقّع وتجربة موحدة",
+  "title_ar": "تحديث شامل: إصلاح صوت يوتيوب وبناء tanzelati.apk الموقّع وتجربة موحدة",
+  "title_en": "Full Release: YouTube Audio Fix, Signed tanzelati.apk & Unified UI",
   "features": [
-    "توقيع ثابت وموحّد لبناء الأندرويد يتيح التحديث المباشر فوق النسخة الحالية مستقبلاً دون الحاجة لحذف التطبيق",
-    "بناء وتسمية ملف التثبيت باسم tanzelati.apk كإصدار Release موقّع بدون كلمة Debug",
-    "حل جذري لتحميل الصوت (MP3 / M4A / Opus) من يوتيوب على الأندرويد عبر أكثر من مصدر وبث iOS HLS AAC",
-    "إصلاح محول الصوت المحلي على أندرويد 12 إلى 15 لدعم Float PCM ومعدلات العينة المنخفضة"
+    "استبدال نصوص الأزرار الرئيسية وزر الجلب بأيقونات احترافية متناسقة وتوحيد تصميم النافذة المنبثقة للمشاركة",
+    "تحديث رابط مشاركة التطبيق ليحمل ملف التثبيت tanzelati.apk مباشرة بدون كلمة Debug",
+    "إضافة توقيع ثابت وموحّد لبناء الأندرويد يتيح التحديث المباشر فوق النسخة الحالية دون إلغاء التثبيت",
+    "حل جذري لتحميل الصوت من يوتيوب (MP3 / M4A / Opus) على الأندرويد عبر أكثر من مصدر وبث iOS HLS AAC وتحويل MP3 محلياً",
+    "إصلاح أخطاء بناء Gradle ودمج مكتبة تحويل MP3 المتوافقة كلياً مع أندرويد",
+    "إضافة بطاقة تذكرة قرآنية في تبويب المزيد أسفل الإعدادات للتذكير بمراقبة الله فيما نرى ونسمع"
   ],
   "features_ar": [
-    "توقيع ثابت وموحّد لبناء الأندرويد يتيح التحديث المباشر فوق النسخة الحالية مستقبلاً دون الحاجة لحذف التطبيق",
-    "بناء وتسمية ملف التثبيت باسم tanzelati.apk كإصدار Release موقّع بدون كلمة Debug",
-    "حل جذري لتحميل الصوت (MP3 / M4A / Opus) من يوتيوب على الأندرويد عبر أكثر من مصدر وبث iOS HLS AAC",
-    "إصلاح محول الصوت المحلي على أندرويد 12 إلى 15 لدعم Float PCM ومعدلات العينة المنخفضة"
+    "استبدال نصوص الأزرار الرئيسية وزر الجلب بأيقونات احترافية متناسقة وتوحيد تصميم النافذة المنبثقة للمشاركة",
+    "تحديث رابط مشاركة التطبيق ليحمل ملف التثبيت tanzelati.apk مباشرة بدون كلمة Debug",
+    "إضافة توقيع ثابت وموحّد لبناء الأندرويد يتيح التحديث المباشر فوق النسخة الحالية دون إلغاء التثبيت",
+    "حل جذري لتحميل الصوت من يوتيوب (MP3 / M4A / Opus) على الأندرويد عبر أكثر من مصدر وبث iOS HLS AAC وتحويل MP3 محلياً",
+    "إصلاح أخطاء بناء Gradle ودمج مكتبة تحويل MP3 المتوافقة كلياً مع أندرويد",
+    "إضافة بطاقة تذكرة قرآنية في تبويب المزيد أسفل الإعدادات للتذكير بمراقبة الله فيما نرى ونسمع"
   ],
   "features_en": [
-    "Added a persistent Android signing keystore so future APK updates install directly over the app without uninstalling",
-    "Switched GitHub Actions output to a signed release APK named tanzelati.apk without any Debug suffix",
-    "Root fix for YouTube audio downloads (MP3 / M4A / Opus) on Android APK with multi-source recovery and iOS HLS AAC",
-    "Fixed on-device Android 12-15 Float PCM normalization and low sample-rate clamping in MP3 & M4A encoders"
+    "Replaced action and fetch button text with sleek unified icons and matched the share popup sheet to the app design",
+    "Updated the app share link to directly download tanzelati.apk without any Debug suffix",
+    "Configured persistent Android release signing so updates install cleanly over existing versions without uninstalling",
+    "Root fix for YouTube audio downloads (MP3 / M4A / Opus) on Android via multi-client recovery, iOS HLS AAC, and on-device MP3 encoding",
+    "Fixed Android Gradle/javac compilation and bundled an Android-safe MP3 encoder dependency free of desktop javax.sound classes",
+    "Added an Islamic accountability reminder card (Surah Al-Isra 17:36) below Settings in the More tab"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

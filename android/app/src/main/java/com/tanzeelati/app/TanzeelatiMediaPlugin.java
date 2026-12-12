@@ -2061,7 +2061,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
 
         if (softFallback != null) {
-            JSArray sfVid = softFallback.optJSONArray("videoOptions");
+            JSONArray sfVid = softFallback.optJSONArray("videoOptions");
             if (sfVid != null && sfVid.length() > 0) {
                 return softFallback;
             }

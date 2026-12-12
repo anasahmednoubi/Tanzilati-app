@@ -75,13 +75,23 @@ jobs:
 
       - name: Build Signed Android Release APK
         run: |
+          set -o pipefail
           cd android
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew assembleRelease --no-daemon --console=plain --stacktrace 2>&1 | tee gradle-build.log || {
+            grep -E '(error:|FAILURE:|Execution failed|Caused by:)' gradle-build.log | head -n 30 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
 
       - name: Prepare Final APK (tanzelati.apk)
         id: find_apk
         run: |
           APK_PATH=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Release APK was not generated"
+            exit 1
+          fi
           echo "Found APK at: $APK_PATH"
           cp "$APK_PATH" tanzelati.apk
           echo "apk_path=tanzelati.apk" >> $GITHUB_OUTPUT

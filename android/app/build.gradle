@@ -53,7 +53,7 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
-    implementation 'de.sciss:jump3r:1.0.5'
+    // jump3r MP3 encoder (mp3/* & mpg/* without desktop javax.sound.sampled) is loaded from libs/jump3r-android-1.0.5.jar via fileTree above
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

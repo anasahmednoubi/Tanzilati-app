@@ -3057,7 +3057,9 @@ export default function App() {
 
     const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
     const selectedOption = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
-    const directMediaUrl = selectedOption?.directUrl;
+    const directMediaUrl =
+      selectedOption?.directUrl ||
+      (isAudio ? meta?.fallbackAudioUrl || meta?.fallbackStreamUrl : meta?.fallbackStreamUrl);
 
     if (!directMediaUrl) {
       activeJobIdRef.current = null;
@@ -3511,50 +3513,48 @@ export default function App() {
       const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
       const chosen = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
 
-      if (chosen?.directUrl) {
-        const safeTitle = sanitizeBaseFilename(
-          trimmedCustomStem || meta?.title || (isAudio ? 'audio' : 'video')
-        );
-        const ext = isAudio
-          ? formatKey === 'm4a'
-            ? 'm4a'
-            : formatKey === 'opus'
-              ? 'opus'
-              : 'mp3'
-          : 'mp4';
-        const mimeType = isAudio
-          ? ext === 'm4a'
-            ? 'audio/mp4'
-            : ext === 'opus'
-              ? 'audio/ogg'
-              : 'audio/mpeg'
-          : 'video/mp4';
-        const filename = `${safeTitle}.${ext}`;
-        const progressiveVideoFb = meta?.videoOptions?.find((o) => o.directUrl && !o.audioUrl)?.directUrl;
-        const fallbackUrl = isAudio
-          ? (meta?.fallbackAudioUrl || meta?.fallbackStreamUrl || progressiveVideoFb)
-          : (meta?.fallbackStreamUrl || progressiveVideoFb);
-        const outcome = await runNativeDownloadJob({
-          jobId: nativeJobId,
-          cleanTarget,
-          videoUrl: isAudio ? undefined : chosen.directUrl,
-          audioUrl: isAudio ? chosen.directUrl : chosen.audioUrl,
-          userAgent: chosen.userAgent,
-          formatKey,
-          filename,
-          mimeType,
-          transcodeUrl: isAudio ? apiUrl('/api/audio/transcode') : undefined,
-          fallbackUrl,
-          isAudio,
-          selectedSizeText: chosen.sizeText && chosen.sizeText !== '—' ? chosen.sizeText : undefined,
-          meta,
-          customStem: trimmedCustomStem,
-        });
-        if (outcome === 'completed' || outcome === 'paused' || outcome === 'cancelled') {
-          return;
-        }
-        // Non-cancelled/non-paused on-device error -> fall through to Path B server-backed engine
+      const safeTitle = sanitizeBaseFilename(
+        trimmedCustomStem || meta?.title || (isAudio ? 'audio' : 'video')
+      );
+      const ext = isAudio
+        ? formatKey === 'm4a'
+          ? 'm4a'
+          : formatKey === 'opus'
+            ? 'opus'
+            : 'mp3'
+        : 'mp4';
+      const mimeType = isAudio
+        ? ext === 'm4a'
+          ? 'audio/mp4'
+          : ext === 'opus'
+            ? 'audio/ogg'
+            : 'audio/mpeg'
+        : 'video/mp4';
+      const filename = `${safeTitle}.${ext}`;
+      const progressiveVideoFb = meta?.videoOptions?.find((o) => o.directUrl && !o.audioUrl)?.directUrl;
+      const fallbackUrl = isAudio
+        ? (meta?.fallbackAudioUrl || meta?.fallbackStreamUrl || progressiveVideoFb)
+        : (meta?.fallbackStreamUrl || progressiveVideoFb);
+      const outcome = await runNativeDownloadJob({
+        jobId: nativeJobId,
+        cleanTarget,
+        videoUrl: isAudio ? undefined : (chosen?.directUrl || fallbackUrl),
+        audioUrl: isAudio ? (chosen?.directUrl || fallbackUrl) : chosen?.audioUrl,
+        userAgent: chosen?.userAgent,
+        formatKey,
+        filename,
+        mimeType,
+        transcodeUrl: isAudio ? apiUrl('/api/audio/transcode') : undefined,
+        fallbackUrl,
+        isAudio,
+        selectedSizeText: chosen?.sizeText && chosen.sizeText !== '—' ? chosen.sizeText : undefined,
+        meta,
+        customStem: trimmedCustomStem,
+      });
+      if (outcome === 'completed' || outcome === 'paused' || outcome === 'cancelled') {
+        return;
       }
+      // Non-cancelled/non-paused on-device error -> fall through to Path B server-backed engine
     }
 
     // Path B: Server-Backed Download (yt-dlp + ffmpeg + Facebook/Instagram resolvers on server.ts)

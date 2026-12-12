@@ -1,27 +1,27 @@
 {
-  "version": "1.7.0",
-  "build": 17,
-  "date": "2026-12-11",
-  "title": "قائمة انتظار التحميل + نافذة المشاركة المنبثقة + إصلاح المزامنة بجوجل",
-  "title_ar": "قائمة انتظار التحميل + نافذة المشاركة المنبثقة + إصلاح المزامنة بجوجل",
-  "title_en": "Download Queue + Floating Share Popup + Google Sync Fixes",
+  "version": "1.7.1",
+  "build": 18,
+  "date": "2026-12-12",
+  "title": "حل جذري لتحميل الصوت من يوتيوب على الأندرويد",
+  "title_ar": "حل جذري لتحميل الصوت من يوتيوب على الأندرويد",
+  "title_en": "Root Fix for YouTube Audio Downloads on Android",
   "features": [
-    "إخفاء خيارات الجودة وزر التحميل حتى التحقق من وجود رابط صالح، مع معاينة الحجم لكل جودة وداخل زر التحميل",
-    "إضافة قائمة انتظار للتحميل المتتالي التلقائي لعدة فيديوهات أو ملفات صوتية ورا بعض",
-    "ظهور نافذة منبثقة سريعة عند مشاركة الروابط من التطبيقات الخارجية لاختيار الجودة والتحميل في الخلفية دون إغلاق التطبيق الأصلي",
-    "إصلاح تسجيل الدخول بحساب جوجل ومزامنة السجل والإعدادات سحابياً عبر الأجهزة"
+    "حل مشكلة تعذر تحميل الصوت (MP3 / M4A / Opus) من فيديوهات يوتيوب على تطبيق الأندرويد عبر أكثر من مصدر تلقائياً",
+    "دعم تحميل الصوت مباشرة من بث iOS HLS AAC عالي التوافق عند تعذر الروابط الفردية أو تقييدها",
+    "إصلاح محول الصوت المحلي على أندرويد 12 إلى 15 لدعم Float PCM ومعدلات العينة المنخفضة في ترميز MP3",
+    "تحديث محرك Cobalt v10 ومصادر Invidious وPiped مع التحقق المسبق وتجاوز التوقف بعد 1 ميجابايت"
   ],
   "features_ar": [
-    "إخفاء خيارات الجودة وزر التحميل حتى التحقق من وجود رابط صالح، مع معاينة الحجم لكل جودة وداخل زر التحميل",
-    "إضافة قائمة انتظار للتحميل المتتالي التلقائي لعدة فيديوهات أو ملفات صوتية ورا بعض",
-    "ظهور نافذة منبثقة سريعة عند مشاركة الروابط من التطبيقات الخارجية لاختيار الجودة والتحميل في الخلفية دون إغلاق التطبيق الأصلي",
-    "إصلاح تسجيل الدخول بحساب جوجل ومزامنة السجل والإعدادات سحابياً عبر الأجهزة"
+    "حل مشكلة تعذر تحميل الصوت (MP3 / M4A / Opus) من فيديوهات يوتيوب على تطبيق الأندرويد عبر أكثر من مصدر تلقائياً",
+    "دعم تحميل الصوت مباشرة من بث iOS HLS AAC عالي التوافق عند تعذر الروابط الفردية أو تقييدها",
+    "إصلاح محول الصوت المحلي على أندرويد 12 إلى 15 لدعم Float PCM ومعدلات العينة المنخفضة في ترميز MP3",
+    "تحديث محرك Cobalt v10 ومصادر Invidious وPiped مع التحقق المسبق وتجاوز التوقف بعد 1 ميجابايت"
   ],
   "features_en": [
-    "Quality options and download actions stay hidden until a valid downloadable link is resolved, with file size previews on every option",
-    "Added a sequential download queue to save multiple videos or audio tracks automatically one after another",
-    "Added a floating Android share popup to pick quality and download in the background without closing the source app",
-    "Fixed Google Sign-In on Android & Web and improved cross-device cloud sync for history and settings"
+    "Root fix for YouTube audio downloads (MP3 / M4A / Opus) on Android APK with automatic multi-source recovery",
+    "Added native YouTube iOS HLS ADTS AAC audio stream downloader when single streams fail or throttle",
+    "Fixed on-device Android 12-15 Float PCM normalization and low sample-rate clamping in LAME MP3 & M4A encoders",
+    "Updated Cobalt v10 API, dynamic Invidious discovery, Piped fallback, and faster offline error handling"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/Tanzeelati-Debug.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

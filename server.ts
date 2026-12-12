@@ -355,7 +355,7 @@ function runYtDlpJson(bin: string, targetUrl: string): Promise<any | null> {
         '--no-playlist',
         '--no-warnings',
         '--js-runtimes',
-        'node',
+        `node:${process.execPath}`,
         '--user-agent',
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
         '--add-header',
@@ -408,7 +408,7 @@ function runYtDlpJson(bin: string, targetUrl: string): Promise<any | null> {
   return execAttempt([]).then((first) => {
     if (first) return first;
     if (/youtube\.com|youtu\.be/i.test(targetUrl)) {
-      return execAttempt(['--extractor-args', 'youtube:player-client=android_vr,ios,mweb,tv']);
+      return execAttempt(['--extractor-args', 'youtube:player_client=tv,web_embedded,mweb,android_vr']);
     }
     return null;
   });
@@ -425,36 +425,97 @@ const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://invidious.tiekoetter.com',
+  'https://yewtu.be',
 ];
 
-async function verifyStreamReachable(streamUrl: string): Promise<{ ok: boolean; size?: number }> {
-  const uas = [DESKTOP_CHROME_UA, MOBILE_CHROME_UA];
+let cachedInvHosts: { hosts: string[]; fetchedAt: number } | null = null;
+
+async function getInvidiousCandidateHosts(): Promise<string[]> {
+  if (cachedInvHosts && Date.now() - cachedInvHosts.fetchedAt < 10 * 60 * 1000) {
+    return cachedInvHosts.hosts;
+  }
+  const merged = new Set<string>(INVIDIOUS_INSTANCES);
+  try {
+    const res = await fetch('https://api.invidious.io/instances.json?sort_by=health', {
+      headers: { 'User-Agent': DESKTOP_CHROME_UA },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (res.ok) {
+      const arr: any = await res.json();
+      if (Array.isArray(arr)) {
+        let added = 0;
+        for (const item of arr) {
+          if (!Array.isArray(item) || item.length < 2) continue;
+          const meta = item[1];
+          const uri = String(meta?.uri || '').replace(/\/+$/, '');
+          if (meta?.type === 'https' && meta?.api === true && uri.startsWith('https://')) {
+            merged.add(uri);
+            added++;
+            if (added >= 6) break;
+          }
+        }
+      }
+    }
+  } catch {}
+  const list = Array.from(merged);
+  cachedInvHosts = { hosts: list, fetchedAt: Date.now() };
+  return list;
+}
+
+async function verifyStreamReachable(
+  streamUrl: string,
+  declaredBytes?: number,
+  durSec = 0,
+  preferredUa?: string
+): Promise<{ ok: boolean; size?: number; ua?: string }> {
+  const uas = Array.from(
+    new Set(
+      [preferredUa, INNERTUBE_IOS_UA, INNERTUBE_ANDROID_UA, DESKTOP_CHROME_UA, MOBILE_CHROME_UA].filter(
+        Boolean
+      ) as string[]
+    )
+  );
+  let workingUa: string | undefined;
+  let total = declaredBytes && declaredBytes > 0 ? declaredBytes : 0;
+
   for (const ua of uas) {
     try {
-      const res = await fetch(streamUrl, {
-        method: 'HEAD',
-        headers: { 'User-Agent': ua },
-        signal: AbortSignal.timeout(4000),
+      const getRes = await fetch(streamUrl, {
+        headers: { Range: 'bytes=0-1023', 'User-Agent': ua },
+        signal: AbortSignal.timeout(4500),
       });
-      if (res.ok) {
-        const len = Number(res.headers.get('content-length')) || 0;
-        return { ok: true, size: len > 0 ? len : undefined };
-      }
-      if (res.status === 405 || res.status === 501 || res.status === 403 || res.status === 400) {
-        const getRes = await fetch(streamUrl, {
-          headers: { Range: 'bytes=0-1023', 'User-Agent': ua },
-          signal: AbortSignal.timeout(4000),
-        });
-        if (getRes.ok || getRes.status === 206) {
-          const cr = getRes.headers.get('content-range') || '';
-          const m = cr.match(/\/(\d+)$/);
-          const cl = m ? Number(m[1]) : Number(getRes.headers.get('content-length')) || 0;
-          return { ok: true, size: cl > 1024 ? cl : undefined };
-        }
+      const ct = (getRes.headers.get('content-type') || '').toLowerCase();
+      if ((getRes.ok || getRes.status === 206) && !ct.includes('text/html')) {
+        const cr = getRes.headers.get('content-range') || '';
+        const m = cr.match(/\/(\d+)$/);
+        const cl = m ? Number(m[1]) : Number(getRes.headers.get('content-length')) || 0;
+        if (cl > total) total = cl;
+        workingUa = ua;
+        break;
       }
     } catch {}
   }
-  return { ok: false };
+
+  if (!workingUa) return { ok: false };
+
+  if (streamUrl.toLowerCase().includes('googlevideo.com')) {
+    const likelyOver1Mb = total > 1_150_000 || (total <= 0 && durSec > 25);
+    if (likelyOver1Mb) {
+      try {
+        const res2 = await fetch(streamUrl, {
+          headers: { Range: 'bytes=1050000-1051023', 'User-Agent': workingUa },
+          signal: AbortSignal.timeout(4500),
+        });
+        const ct2 = (res2.headers.get('content-type') || '').toLowerCase();
+        if (!((res2.status === 206 || res2.ok || res2.status === 416) && !ct2.includes('text/html'))) {
+          return { ok: false };
+        }
+      } catch {
+        return { ok: false };
+      }
+    }
+  }
+  return { ok: true, size: total > 0 ? total : undefined, ua: workingUa };
 }
 
 async function resolveYouTubeViaPiped(videoId: string, originalUrl: string): Promise<MediaInfoResult | null> {
@@ -468,13 +529,17 @@ async function resolveYouTubeViaPiped(videoId: string, originalUrl: string): Pro
       const data: any = await res.json();
       if (!data || !data.title || !Array.isArray(data.videoStreams)) continue;
 
-      // Pick progressive MP4 streams or usable adaptive streams
-      const rawVideos: any[] = data.videoStreams.filter(
+      // Prefer non-LBRY first; keep LBRY progressive MP4 as last resort if regular streams are blocked
+      const nonLbryVideos: any[] = data.videoStreams.filter(
         (v: any) =>
           v?.url &&
           v.format !== 'HLS' &&
           !String(v.quality || '').toUpperCase().includes('LBRY')
       );
+      const fallbackAllVideos: any[] = data.videoStreams.filter(
+        (v: any) => v?.url && v.format !== 'HLS'
+      );
+      const rawVideos: any[] = nonLbryVideos.length > 0 ? nonLbryVideos : fallbackAllVideos;
       const audioStreams: any[] = Array.isArray(data.audioStreams)
         ? data.audioStreams.filter((a: any) => a?.url)
         : [];
@@ -598,7 +663,8 @@ async function resolveYouTubeViaPiped(videoId: string, originalUrl: string): Pro
     } catch {}
   }
 
-  for (const invHost of INVIDIOUS_INSTANCES) {
+  const invHosts = await getInvidiousCandidateHosts();
+  for (const invHost of invHosts) {
     try {
       const res = await fetch(`${invHost}/api/v1/videos/${videoId}`, {
         headers: { 'User-Agent': DESKTOP_CHROME_UA },
@@ -1134,6 +1200,31 @@ async function resolveYouTubeViaInnerTube(
   const visitorData = await fetchYouTubeVisitorData(videoId);
   const clientConfigs = [
     {
+      ua: INNERTUBE_IOS_UA,
+      client: {
+        clientName: 'IOS',
+        clientVersion: '20.10.4',
+        deviceModel: 'iPhone16,2',
+        osVersion: '18.3.2.22D82',
+        hl: 'en',
+        gl: 'US',
+        ...(visitorData ? { visitorData } : {}),
+      },
+    },
+    {
+      ua: INNERTUBE_ANDROID_UA,
+      client: {
+        clientName: 'ANDROID',
+        clientVersion: '20.10.38',
+        androidSdkVersion: 34,
+        osName: 'Android',
+        osVersion: '14',
+        hl: 'en',
+        gl: 'US',
+        ...(visitorData ? { visitorData } : {}),
+      },
+    },
+    {
       ua: 'com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
       client: {
         clientName: 'ANDROID_VR',
@@ -1160,18 +1251,6 @@ async function resolveYouTubeViaInnerTube(
       },
     },
     {
-      ua: INNERTUBE_IOS_UA,
-      client: {
-        clientName: 'IOS',
-        clientVersion: '20.10.4',
-        deviceModel: 'iPhone16,2',
-        osVersion: '18.3.2.22D82',
-        hl: 'en',
-        gl: 'US',
-        ...(visitorData ? { visitorData } : {}),
-      },
-    },
-    {
       ua: INNERTUBE_ANDROID_MUSIC_UA,
       client: {
         clientName: 'ANDROID_MUSIC',
@@ -1184,20 +1263,9 @@ async function resolveYouTubeViaInnerTube(
         ...(visitorData ? { visitorData } : {}),
       },
     },
-    {
-      ua: INNERTUBE_ANDROID_UA,
-      client: {
-        clientName: 'ANDROID',
-        clientVersion: '20.10.38',
-        androidSdkVersion: 34,
-        osName: 'Android',
-        osVersion: '14',
-        hl: 'en',
-        gl: 'US',
-        ...(visitorData ? { visitorData } : {}),
-      },
-    },
   ];
+
+  let fallbackHlsInfo: MediaInfoResult | null = null;
 
   for (const cfg of clientConfigs) {
     try {
@@ -1211,6 +1279,8 @@ async function resolveYouTubeViaInnerTube(
         headers,
         body: JSON.stringify({
           videoId,
+          contentCheckOk: true,
+          racyCheckOk: true,
           context: { client: cfg.client },
         }),
         signal: AbortSignal.timeout(7000),
@@ -1225,24 +1295,57 @@ async function resolveYouTubeViaInnerTube(
       const thumb =
         thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
+      const hlsManifestUrl = String(data.streamingData.hlsManifestUrl || '');
+      if (hlsManifestUrl && !fallbackHlsInfo) {
+        fallbackHlsInfo = {
+          url: originalUrl,
+          title: String(details.title || 'YouTube Video'),
+          author: String(details.author || 'YouTube'),
+          duration: formatDuration(durSec),
+          durationSec: durSec,
+          thumbnail: thumb,
+          platformAr: 'يوتيوب',
+          platformEn: 'YouTube',
+          engine: 'innertube',
+          videoOptions: [],
+          audioOptions: defaultAudioOptions(durSec),
+          fallbackStreamUrl: hlsManifestUrl,
+          fallbackAudioUrl: hlsManifestUrl,
+          embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&playsinline=1`,
+          userAgent: cfg.ua,
+        };
+      }
+
       const progFormats: any[] = (data.streamingData.formats || []).filter(
         (f: any) => f?.url && String(f.mimeType || '').includes('video/mp4')
       );
       const adapFormats: any[] = data.streamingData.adaptiveFormats || [];
 
-      const bestMp4Audio =
+      let bestMp4Audio =
         adapFormats
           .filter((f: any) => f?.url && String(f.mimeType || '').startsWith('audio/mp4'))
           .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] || null;
-      const bestAudio =
-        bestMp4Audio ||
+      let bestOtherAudio =
         adapFormats
-          .filter((f: any) => f?.url && String(f.mimeType || '').startsWith('audio/'))
-          .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] ||
-        null;
-
-      const bestProg = progFormats[progFormats.length - 1] || null;
+          .filter((f: any) => f?.url && String(f.mimeType || '').startsWith('audio/') && !String(f.mimeType || '').startsWith('audio/mp4'))
+          .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] || null;
+      let bestProg = progFormats[progFormats.length - 1] || null;
       const usedUa = cfg.ua;
+
+      if (bestMp4Audio) {
+        const chk = await verifyStreamReachable(bestMp4Audio.url, Number(bestMp4Audio.contentLength) || 0, durSec, usedUa);
+        if (!chk.ok) bestMp4Audio = null;
+      }
+      if (bestOtherAudio) {
+        const chk = await verifyStreamReachable(bestOtherAudio.url, Number(bestOtherAudio.contentLength) || 0, durSec, usedUa);
+        if (!chk.ok) bestOtherAudio = null;
+      }
+      if (!bestMp4Audio && !bestOtherAudio && bestProg) {
+        const chk = await verifyStreamReachable(bestProg.url, Number(bestProg.contentLength) || 0, durSec, usedUa);
+        if (!chk.ok) bestProg = null;
+      }
+
+      const bestAudio = bestMp4Audio || bestOtherAudio;
       const videoOptions: FormatOption[] = [];
       const seenHeights = new Set<number>();
 
@@ -1343,15 +1446,15 @@ async function resolveYouTubeViaInnerTube(
         engine: 'innertube',
         videoOptions: finalOptions,
         audioOptions: defaultAudioOptions(durSec, audioBytes),
-        fallbackStreamUrl: bestProg?.url || top?.directUrl,
-        fallbackAudioUrl: bestAudio?.url || bestProg?.url,
+        fallbackStreamUrl: bestProg?.url || top?.directUrl || hlsManifestUrl || undefined,
+        fallbackAudioUrl: bestAudio?.url || hlsManifestUrl || bestProg?.url,
         previewUrl: bestProg?.url || top?.directUrl,
         embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&playsinline=1`,
         userAgent: usedUa,
       };
     } catch {}
   }
-  return null;
+  return fallbackHlsInfo;
 }
 
 const DESKTOP_CHROME_UA =
@@ -2945,44 +3048,16 @@ async function processDownloadJob(
           job.phase = 'complete';
           return;
         } else {
-          // Audio extraction via ffmpeg
-          const primaryAudioUrl = info.fallbackAudioUrl || info.fallbackStreamUrl || info.videoOptions[0]?.directUrl;
-          if (!primaryAudioUrl) throw new Error('NO_AUDIO_STREAM');
+          // Audio extraction via ffmpeg across multiple stream candidates (supports direct streams + HLS manifests)
+          const rawCandidates = [
+            info.fallbackAudioUrl,
+            info.fallbackStreamUrl,
+            info.videoOptions[0]?.directUrl,
+          ].filter((u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx);
+          if (rawCandidates.length === 0) throw new Error('NO_AUDIO_STREAM');
 
           const rawTmp = path.join(workDir, 'source.media');
           const finalPath = path.join(workDir, job.filename);
-
-          job.status = 'downloading';
-          job.phase = 'downloading';
-          if (!job.completedParts.has('rawAudio') || !fs.existsSync(rawTmp)) {
-            try {
-              await downloadStreamToFile(primaryAudioUrl, rawTmp, job, 2, 78, info.userAgent);
-              job.completedParts.add('rawAudio');
-            } catch (dlErr: any) {
-              if (
-                dlErr?.message === 'CANCELLED' ||
-                dlErr?.message === 'PAUSED' ||
-                (job.status as DownloadJob['status']) === 'cancelled' ||
-                (job.status as DownloadJob['status']) === 'paused'
-              ) {
-                throw dlErr;
-              }
-              if (info.fallbackStreamUrl && info.fallbackStreamUrl !== primaryAudioUrl) {
-                await downloadStreamToFile(info.fallbackStreamUrl, rawTmp, job, 2, 78, info.userAgent);
-                job.completedParts.add('rawAudio');
-              } else {
-                throw dlErr;
-              }
-            }
-          }
-
-          job.status = 'extracting';
-          job.phase = 'extracting';
-          job.progress = Math.max(job.progress, 84);
-          job.etaSec = 2;
-
-          const ac = new AbortController();
-          job.abortController = ac;
 
           const ffmpegAudioArgs: Record<string, string[]> = {
             'mp3-320': ['-vn', '-sn', '-dn', '-c:a', 'libmp3lame', '-b:a', '320k', '-ar', '44100', '-f', 'mp3', finalPath],
@@ -2990,28 +3065,58 @@ async function processDownloadJob(
             m4a: ['-vn', '-sn', '-dn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'ipod', finalPath],
             opus: ['-vn', '-sn', '-dn', '-c:a', 'libopus', '-b:a', '128k', '-f', 'ogg', finalPath],
           };
-
           const codecArgs = ffmpegAudioArgs[qualityKey] || ffmpegAudioArgs['mp3-192'];
-          try {
-            await runFfmpeg(['-y', '-i', rawTmp, ...codecArgs], ac.signal);
-          } catch (ffErr: any) {
-            if (
-              ffErr?.message === 'CANCELLED' ||
-              ffErr?.message === 'PAUSED' ||
-              (job.status as DownloadJob['status']) === 'cancelled' ||
-              (job.status as DownloadJob['status']) === 'paused'
-            ) {
-              throw ffErr;
-            }
-            if (info.fallbackStreamUrl && info.fallbackStreamUrl !== primaryAudioUrl) {
+
+          let audioSucceeded = false;
+          let lastAudioErr: any = null;
+          for (const candidateUrl of rawCandidates) {
+            const isHls = /\.m3u8(\?|$)/i.test(candidateUrl) || candidateUrl.includes('/api/manifest/hls');
+            try {
+              const ac = new AbortController();
+              job.abortController = ac;
+
+              if (isHls) {
+                job.status = 'extracting';
+                job.phase = 'extracting';
+                job.progress = Math.max(job.progress, 28);
+                job.etaSec = 8;
+                const ua = info.userAgent || INNERTUBE_IOS_UA;
+                await runFfmpeg(['-y', '-user_agent', ua, '-i', candidateUrl, ...codecArgs], ac.signal);
+              } else {
+                job.status = 'downloading';
+                job.phase = 'downloading';
+                await fsp.unlink(rawTmp).catch(() => {});
+                await downloadStreamToFile(candidateUrl, rawTmp, job, 2, 78, info.userAgent);
+                job.completedParts.add('rawAudio');
+
+                job.status = 'extracting';
+                job.phase = 'extracting';
+                job.progress = Math.max(job.progress, 84);
+                job.etaSec = 2;
+                await runFfmpeg(['-y', '-i', rawTmp, ...codecArgs], ac.signal);
+              }
+              if (fs.existsSync(finalPath) && (await fsp.stat(finalPath)).size > 256) {
+                audioSucceeded = true;
+                break;
+              }
+            } catch (audErr: any) {
+              if (
+                audErr?.message === 'CANCELLED' ||
+                audErr?.message === 'PAUSED' ||
+                (job.status as DownloadJob['status']) === 'cancelled' ||
+                (job.status as DownloadJob['status']) === 'paused'
+              ) {
+                throw audErr;
+              }
+              lastAudioErr = audErr;
+            } finally {
               await fsp.unlink(rawTmp).catch(() => {});
-              await downloadStreamToFile(info.fallbackStreamUrl, rawTmp, job, 10, 78, info.userAgent);
-              await runFfmpeg(['-y', '-i', rawTmp, ...codecArgs], ac.signal);
-            } else {
-              throw ffErr;
             }
           }
-          await fsp.unlink(rawTmp).catch(() => {});
+
+          if (!audioSucceeded) {
+            throw lastAudioErr || new Error('AUDIO_CANDIDATES_FAILED');
+          }
 
           const stat = await fsp.stat(finalPath);
           job.filePath = finalPath;
@@ -3041,102 +3146,122 @@ async function processDownloadJob(
     if (!ytDlpBin) throw new Error('YTDLP_UNAVAILABLE');
 
     const outTemplate = path.join(workDir, 'output.%(ext)s');
-    const args: string[] = [
-      '-4',
-      '--continue',
-      '--newline',
-      '--progress',
-      '--no-playlist',
-      '--no-warnings',
-      '--js-runtimes',
-      'node',
-      '--user-agent',
-      DESKTOP_CHROME_UA,
-      '--add-header',
-      'Accept-Language:en-US,en;q=0.9',
-      '-o',
-      outTemplate,
-    ];
+    const buildYtDlpArgs = (extraArgs: string[]): string[] => {
+      const a: string[] = [
+        '-4',
+        '--continue',
+        '--newline',
+        '--progress',
+        '--no-playlist',
+        '--no-warnings',
+        '--js-runtimes',
+        `node:${process.execPath}`,
+        '--user-agent',
+        DESKTOP_CHROME_UA,
+        '--add-header',
+        'Accept-Language:en-US,en;q=0.9',
+        ...extraArgs,
+        '-o',
+        outTemplate,
+      ];
 
-    if (process.env.YT_COOKIES_FILE && fs.existsSync(process.env.YT_COOKIES_FILE)) {
-      args.push('--cookies', process.env.YT_COOKIES_FILE);
-    }
-
-    if (mode === 'video') {
-      const h = parseInt(qualityKey, 10);
-      if (Number.isFinite(h) && h > 0) {
-        args.push(
-          '-f',
-          `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b`
-        );
-      } else {
-        args.push('-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b');
+      if (process.env.YT_COOKIES_FILE && fs.existsSync(process.env.YT_COOKIES_FILE)) {
+        a.push('--cookies', process.env.YT_COOKIES_FILE);
       }
-      args.push('--merge-output-format', 'mp4');
-    } else {
-      const audioFmt =
-        qualityKey === 'm4a' ? 'm4a' : qualityKey === 'opus' ? 'opus' : 'mp3';
-      const audioQ = qualityKey === 'mp3-320' ? '320K' : qualityKey === 'mp3-192' ? '192K' : '0';
-      args.push('-f', 'ba/b', '-x', '--audio-format', audioFmt, '--audio-quality', audioQ, '--no-keep-video');
-    }
-    args.push(info.url);
+
+      if (mode === 'video') {
+        const h = parseInt(qualityKey, 10);
+        if (Number.isFinite(h) && h > 0) {
+          a.push(
+            '-f',
+            `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b`
+          );
+        } else {
+          a.push('-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b');
+        }
+        a.push('--merge-output-format', 'mp4');
+      } else {
+        const audioFmt =
+          qualityKey === 'm4a' ? 'm4a' : qualityKey === 'opus' ? 'opus' : 'mp3';
+        const audioQ = qualityKey === 'mp3-320' ? '320K' : qualityKey === 'mp3-192' ? '192K' : '0';
+        a.push('-f', 'ba/b', '-x', '--audio-format', audioFmt, '--audio-quality', audioQ, '--no-keep-video');
+      }
+      a.push(info.url);
+      return a;
+    };
+
+    const runYtDlpProcess = (args: string[]) =>
+      new Promise<void>((resolve, reject) => {
+        const child = spawn(ytDlpBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+        job.childProcess = child;
+        let errBuf = '';
+
+        const parseLine = (line: string) => {
+          if ((job.status as DownloadJob['status']) === 'paused' || (job.status as DownloadJob['status']) === 'cancelled') {
+            return;
+          }
+          const dlMatch = line.match(
+            /\[download\]\s+(\d+(?:\.\d+)?)%.*?at\s+([\d.]+)(\w+\/s)(?:.*?ETA\s+(\d+:\d+))?/i
+          );
+          if (dlMatch) {
+            const pct = parseFloat(dlMatch[1]);
+            const val = parseFloat(dlMatch[2]);
+            const unit = dlMatch[3].toLowerCase();
+            const mbps = unit.startsWith('k')
+              ? (val / 1024).toFixed(1)
+              : unit.startsWith('g')
+                ? (val * 1024).toFixed(1)
+                : val.toFixed(1);
+            job.progress = mode === 'audio' ? Math.min(85, pct * 0.85) : Math.min(96, pct * 0.96);
+            job.speedMBs = mbps;
+            if (dlMatch[4]) {
+              const [mm, ss] = dlMatch[4].split(':').map(Number);
+              job.etaSec = (mm || 0) * 60 + (ss || 0);
+            }
+          }
+          if (/\[ExtractAudio\]|\[Merger\]|\[VideoConvertor\]/i.test(line)) {
+            job.status = 'extracting';
+            job.phase = 'extracting';
+            job.progress = Math.max(job.progress, 90);
+          }
+        };
+
+        child.stdout.on('data', (chunk) => {
+          chunk
+            .toString()
+            .split('\n')
+            .forEach((l: string) => parseLine(l));
+        });
+        child.stderr.on('data', (chunk) => {
+          errBuf += chunk.toString();
+        });
+
+        child.on('close', (code) => {
+          if ((job.status as DownloadJob['status']) === 'paused') return reject(new Error('PAUSED'));
+          if ((job.status as DownloadJob['status']) === 'cancelled') return reject(new Error('CANCELLED'));
+          if (code === 0) resolve();
+          else reject(new Error(errBuf.slice(-300) || `yt-dlp exit ${code}`));
+        });
+        child.on('error', reject);
+      });
 
     job.status = 'downloading';
     job.phase = mode === 'audio' ? 'extracting' : 'downloading';
 
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(ytDlpBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-      job.childProcess = child;
-      let errBuf = '';
-
-      const parseLine = (line: string) => {
-        if ((job.status as DownloadJob['status']) === 'paused' || (job.status as DownloadJob['status']) === 'cancelled') {
-          return;
-        }
-        const dlMatch = line.match(
-          /\[download\]\s+(\d+(?:\.\d+)?)%.*?at\s+([\d.]+)(\w+\/s)(?:.*?ETA\s+(\d+:\d+))?/i
-        );
-        if (dlMatch) {
-          const pct = parseFloat(dlMatch[1]);
-          const val = parseFloat(dlMatch[2]);
-          const unit = dlMatch[3].toLowerCase();
-          const mbps = unit.startsWith('k')
-            ? (val / 1024).toFixed(1)
-            : unit.startsWith('g')
-              ? (val * 1024).toFixed(1)
-              : val.toFixed(1);
-          job.progress = mode === 'audio' ? Math.min(85, pct * 0.85) : Math.min(96, pct * 0.96);
-          job.speedMBs = mbps;
-          if (dlMatch[4]) {
-            const [mm, ss] = dlMatch[4].split(':').map(Number);
-            job.etaSec = (mm || 0) * 60 + (ss || 0);
-          }
-        }
-        if (/\[ExtractAudio\]|\[Merger\]|\[VideoConvertor\]/i.test(line)) {
-          job.status = 'extracting';
-          job.phase = 'extracting';
-          job.progress = Math.max(job.progress, 90);
-        }
-      };
-
-      child.stdout.on('data', (chunk) => {
-        chunk
-          .toString()
-          .split('\n')
-          .forEach((l: string) => parseLine(l));
-      });
-      child.stderr.on('data', (chunk) => {
-        errBuf += chunk.toString();
-      });
-
-      child.on('close', (code) => {
-        if ((job.status as DownloadJob['status']) === 'paused') return reject(new Error('PAUSED'));
-        if ((job.status as DownloadJob['status']) === 'cancelled') return reject(new Error('CANCELLED'));
-        if (code === 0) resolve();
-        else reject(new Error(errBuf.slice(-300) || `yt-dlp exit ${code}`));
-      });
-      child.on('error', reject);
-    });
+    try {
+      await runYtDlpProcess(buildYtDlpArgs([]));
+    } catch (ytErr: any) {
+      if (
+        ytErr?.message === 'PAUSED' ||
+        ytErr?.message === 'CANCELLED' ||
+        !/youtube\.com|youtu\.be/i.test(info.url)
+      ) {
+        throw ytErr;
+      }
+      await runYtDlpProcess(
+        buildYtDlpArgs(['--extractor-args', 'youtube:player_client=tv,web_embedded,mweb,android_vr'])
+      );
+    }
 
     const files = await fsp.readdir(workDir);
     const expectedExt = path.extname(job.filename).replace(/^\./, '').toLowerCase();

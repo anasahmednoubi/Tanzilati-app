@@ -2,6 +2,8 @@ package com.tanzeelati.app;
 
 import android.media.AudioFormat;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 
@@ -52,7 +54,19 @@ final class OnDeviceMp3Encoder {
         AtomicBoolean cancelled,
         ProgressListener progressListener
     ) {
+        return encodeToMp3(inputMedia, outMp3, targetBitrateKbps, cancelled, progressListener, null);
+    }
+
+    static boolean encodeToMp3(
+        File inputMedia,
+        File outMp3,
+        int targetBitrateKbps,
+        AtomicBoolean cancelled,
+        ProgressListener progressListener,
+        StringBuilder diagOut
+    ) {
         if (inputMedia == null || !inputMedia.exists() || inputMedia.length() == 0) {
+            appendDiag(diagOut, "EMPTY_INPUT");
             return false;
         }
         MediaExtractor extractor = new MediaExtractor();
@@ -78,6 +92,7 @@ final class OnDeviceMp3Encoder {
                 }
             }
             if (aTrackIdx < 0 || inFormat == null || inMime == null) {
+                appendDiag(diagOut, "NO_AUDIO_TRACK");
                 return false;
             }
             extractor.selectTrack(aTrackIdx);
@@ -93,8 +108,11 @@ final class OnDeviceMp3Encoder {
                 : 2;
             int pcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
 
-            decoder = MediaCodec.createDecoderByType(inMime);
-            decoder.configure(inFormat, null, null, 0);
+            decoder = createDecoderWithFallback(inFormat, inMime);
+            if (decoder == null) {
+                appendDiag(diagOut, "DECODER_INIT_FAILED:" + inMime);
+                return false;
+            }
             decoder.start();
 
             outStream = new BufferedOutputStream(new FileOutputStream(outMp3), 32768);
@@ -105,13 +123,16 @@ final class OnDeviceMp3Encoder {
             long startMs = System.currentTimeMillis();
             long lastProgressMs = 0L;
             long totalEncodedBytes = 0L;
+            int idleAfterEos = 0;
             byte[] mp3Buf = new byte[65536];
 
             while (!decoderDone) {
                 if (cancelled != null && cancelled.get()) {
+                    appendDiag(diagOut, "CANCELLED");
                     return false;
                 }
                 if (System.currentTimeMillis() - startMs > 300_000L) {
+                    appendDiag(diagOut, "ENCODE_TIMEOUT");
                     return false;
                 }
 
@@ -141,26 +162,43 @@ final class OnDeviceMp3Encoder {
 
                 int outIdx = decoder.dequeueOutputBuffer(decInfo, 5000);
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    idleAfterEos = 0;
                     MediaFormat outFmt = decoder.getOutputFormat();
-                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
-                    }
-                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                        rawChannels = Math.max(1, outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
-                    }
+                    int nextSr = outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                        ? outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        : sampleRate;
+                    int nextCh = outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                        ? Math.max(1, outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                        : rawChannels;
+                    int nextEnc = pcmEncoding;
                     if (android.os.Build.VERSION.SDK_INT >= 24 && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                        pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                        nextEnc = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
                     }
-                    if (lame == null) {
+                    boolean fmtChanged = (nextSr != sampleRate) || (nextCh != rawChannels);
+                    sampleRate = nextSr;
+                    rawChannels = nextCh;
+                    pcmEncoding = nextEnc;
+
+                    if (lame == null || (fmtChanged && totalEncodedBytes == 0L)) {
+                        if (lame != null && gfp != null) {
+                            try { lame.lame_close(gfp); } catch (Throwable ignored) {}
+                        }
                         lame = new Lame();
                         gfp = initLameSession(lame, sampleRate, rawChannels, targetBitrateKbps);
-                        if (gfp == null) return false;
+                        if (gfp == null) {
+                            appendDiag(diagOut, "LAME_INIT_FAILED:" + sampleRate);
+                            return false;
+                        }
                     }
                 } else if (outIdx >= 0) {
+                    idleAfterEos = 0;
                     if (lame == null) {
                         lame = new Lame();
                         gfp = initLameSession(lame, sampleRate, rawChannels, targetBitrateKbps);
-                        if (gfp == null) return false;
+                        if (gfp == null) {
+                            appendDiag(diagOut, "LAME_INIT_FAILED:" + sampleRate);
+                            return false;
+                        }
                     }
 
                     ByteBuffer outBuf = decoder.getOutputBuffer(outIdx);
@@ -173,9 +211,7 @@ final class OnDeviceMp3Encoder {
                         outBuf.get(rawPcm);
 
                         int outCh = rawChannels >= 2 ? 2 : 1;
-                        int bytesPerSample = (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT)
-                            ? 4
-                            : (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT ? 1 : 2);
+                        int bytesPerSample = bytesPerPcmSample(pcmEncoding);
                         int frameStride = bytesPerSample * rawChannels;
                         int numSamples = rawPcm.length / Math.max(1, frameStride);
 
@@ -228,6 +264,11 @@ final class OnDeviceMp3Encoder {
                     if ((decInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         decoderDone = true;
                     }
+                } else if (extractorDone && outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    idleAfterEos++;
+                    if (idleAfterEos > 500) {
+                        decoderDone = true;
+                    }
                 }
             }
 
@@ -244,8 +285,12 @@ final class OnDeviceMp3Encoder {
             }
 
             success = totalEncodedBytes > 512 && outMp3.exists() && outMp3.length() > 512;
+            if (!success) {
+                appendDiag(diagOut, "EMPTY_MP3_OUT");
+            }
             return success;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            appendDiag(diagOut, t.getClass().getSimpleName() + ":" + (t.getMessage() != null ? t.getMessage() : ""));
             return false;
         } finally {
             if (lame != null && gfp != null) {
@@ -265,6 +310,56 @@ final class OnDeviceMp3Encoder {
         }
     }
 
+    private static MediaCodec createDecoderWithFallback(MediaFormat inFormat, String inMime) {
+        try {
+            MediaCodec dec = MediaCodec.createDecoderByType(inMime);
+            dec.configure(inFormat, null, null, 0);
+            return dec;
+        } catch (Throwable ignored) {
+        }
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.ALL_CODECS);
+            String matchedName = list.findDecoderForFormat(inFormat);
+            if (matchedName != null && !matchedName.isEmpty()) {
+                MediaCodec dec = MediaCodec.createByCodecName(matchedName);
+                dec.configure(inFormat, null, null, 0);
+                return dec;
+            }
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                for (String type : info.getSupportedTypes()) {
+                    if (type.equalsIgnoreCase(inMime)) {
+                        try {
+                            MediaCodec dec = MediaCodec.createByCodecName(info.getName());
+                            dec.configure(inFormat, null, null, 0);
+                            return dec;
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static int bytesPerPcmSample(int pcmEncoding) {
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT || pcmEncoding == 22 /* ENCODING_PCM_32BIT */) {
+            return 4;
+        }
+        if (pcmEncoding == 21 /* ENCODING_PCM_24BIT_PACKED */) {
+            return 3;
+        }
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT) {
+            return 1;
+        }
+        return 2;
+    }
+
+    private static void appendDiag(StringBuilder sb, String msg) {
+        if (sb == null || msg == null || msg.isEmpty()) return;
+        if (sb.length() > 0) sb.append("; ");
+        sb.append(msg);
+    }
+
     private static int readPcmSample32(ByteBuffer bb, int byteOffset, int pcmEncoding) {
         if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
             float f = bb.getFloat(byteOffset);
@@ -272,11 +367,20 @@ final class OnDeviceMp3Encoder {
             if (f < -1.0f) f = -1.0f;
             return Math.round(f * 2147483647.0f);
         }
+        if (pcmEncoding == 22 /* ENCODING_PCM_32BIT */) {
+            return bb.getInt(byteOffset);
+        }
+        if (pcmEncoding == 21 /* ENCODING_PCM_24BIT_PACKED */) {
+            int b0 = bb.get(byteOffset) & 0xFF;
+            int b1 = bb.get(byteOffset + 1) & 0xFF;
+            int b2 = bb.get(byteOffset + 2);
+            int val24 = (b2 << 24) | (b1 << 16) | (b0 << 8);
+            return val24;
+        }
         if (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT) {
             int s = (bb.get(byteOffset) & 0xFF) ^ 0x80;
             return s << 24;
         }
-        // Standard 16-bit signed LE PCM
         short s = bb.getShort(byteOffset);
         return ((int) s) << 16;
     }
@@ -321,7 +425,9 @@ final class OnDeviceMp3Encoder {
         int outChannels = rawChannels >= 2 ? 2 : 1;
         int safeSampleRate = sampleRate > 0 ? sampleRate : 44100;
         int bitrate = targetBitrateKbps >= 256 ? 320 : 192;
-        if (safeSampleRate < 32000 && bitrate > 160) {
+        if (safeSampleRate < 16000 && bitrate > 64) {
+            bitrate = 64;
+        } else if (safeSampleRate < 32000 && bitrate > 160) {
             bitrate = 160;
         }
 

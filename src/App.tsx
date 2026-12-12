@@ -254,8 +254,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.0';
-const APP_BUILD = 17;
+const APP_VERSION = '1.7.1';
+const APP_BUILD = 18;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/Tanzeelati-Debug.apk`;
 
@@ -688,7 +688,12 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
     let directVideoBytes = 0;
     let directAudio: string | undefined;
     let directAudioBytes = 0;
-    for (const host of ['https://api.piped.private.coffee', 'https://pipedapi.kavin.rocks']) {
+    for (const host of [
+      'https://pipedapi.ducks.party',
+      'https://api.piped.private.coffee',
+      'https://pipedapi.kavin.rocks',
+      'https://pipedapi.adminforge.de',
+    ]) {
       try {
         const pRes = await fetch(`${host}/streams/${videoId}`, {
           signal: AbortSignal.timeout(4500),
@@ -698,9 +703,15 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
           if (pData.title) title = pData.title;
           if (pData.uploader) author = pData.uploader;
           if (Number(pData.duration) > 0) durSec = Number(pData.duration);
-          const prog = pData.videoStreams?.find(
-            (v: any) => !v.videoOnly && v.format !== 'HLS' && v.url
-          );
+          const vList: any[] = Array.isArray(pData.videoStreams) ? pData.videoStreams : [];
+          const prog =
+            vList.find(
+              (v: any) =>
+                !v.videoOnly &&
+                v.format !== 'HLS' &&
+                !String(v.quality || '').toUpperCase().includes('LBRY') &&
+                v.url
+            ) || vList.find((v: any) => !v.videoOnly && v.format !== 'HLS' && v.url);
           if (prog) {
             directVideo = prog.url;
             directVideoBytes = Number(prog.contentLength) || 0;
@@ -3554,7 +3565,32 @@ export default function App() {
       if (outcome === 'completed' || outcome === 'paused' || outcome === 'cancelled') {
         return;
       }
-      // Non-cancelled/non-paused on-device error -> fall through to Path B server-backed engine
+      // On-device multi-source download failed: quickly check if optional backend API is live before falling back
+      let serverReachable = false;
+      try {
+        const healthRes = await fetch(apiUrl('/api/health'), {
+          signal: AbortSignal.timeout(2200),
+        });
+        const healthCt = healthRes.headers.get('content-type') || '';
+        if (healthRes.ok && healthCt.includes('application/json')) {
+          const healthJson = await healthRes.json();
+          serverReachable = Boolean(healthJson?.ok);
+        }
+      } catch {}
+
+      if (!serverReachable) {
+        activeJobIdRef.current = null;
+        activeSessionRef.current = null;
+        setIsDownloading(false);
+        setDlPhase('idle');
+        setProgress(0);
+        setSpeedVal(null);
+        setEtaSec(null);
+        const curT = UI_TEXT[langRef.current];
+        triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
+        processNextInQueue();
+        return;
+      }
     }
 
     // Path B: Server-Backed Download (yt-dlp + ffmpeg + Facebook/Instagram resolvers on server.ts)

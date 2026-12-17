@@ -141,27 +141,41 @@ final class OnDeviceMp3Encoder {
                     if (inIdx >= 0) {
                         ByteBuffer inBuf = decoder.getInputBuffer(inIdx);
                         if (inBuf != null) {
-                            int sz = extractor.readSampleData(inBuf, 0);
-                            if (sz < 0) {
-                                decoder.queueInputBuffer(
-                                    inIdx,
-                                    0,
-                                    0,
-                                    0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                                );
-                                extractorDone = true;
+                            inBuf.clear();
+                            long sampleSize = -1L;
+                            try {
+                                sampleSize = extractor.getSampleSize();
+                            } catch (Throwable ignored) {}
+                            if (sampleSize > inBuf.remaining()) {
+                                // Skip oversized frame that exceeds decoder input buffer capacity to avoid BufferOverflow/IllegalArgumentException
+                                boolean advanced = extractor.advance();
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, advanced ? 0 : MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                if (!advanced) extractorDone = true;
                             } else {
-                                long pts = Math.max(0L, extractor.getSampleTime());
-                                decoder.queueInputBuffer(inIdx, 0, sz, pts, 0);
-                                extractor.advance();
+                                int sz = extractor.readSampleData(inBuf, 0);
+                                if (sz < 0) {
+                                    decoder.queueInputBuffer(
+                                        inIdx,
+                                        0,
+                                        0,
+                                        0L,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                    );
+                                    extractorDone = true;
+                                } else {
+                                    long pts = Math.max(0L, extractor.getSampleTime());
+                                    decoder.queueInputBuffer(inIdx, 0, sz, pts, 0);
+                                    extractor.advance();
+                                }
                             }
                         }
                     }
                 }
 
                 int outIdx = decoder.dequeueOutputBuffer(decInfo, 5000);
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+                    idleAfterEos = 0;
+                } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     idleAfterEos = 0;
                     MediaFormat outFmt = decoder.getOutputFormat();
                     int nextSr = outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)
@@ -222,8 +236,10 @@ final class OnDeviceMp3Encoder {
 
                             for (int i = 0; i < numSamples; i++) {
                                 int baseByte = i * frameStride;
-                                int lVal = readPcmSample32(bb, baseByte, pcmEncoding);
-                                int rVal = outCh == 2
+                                int lVal = (baseByte + bytesPerSample <= rawPcm.length)
+                                    ? readPcmSample32(bb, baseByte, pcmEncoding)
+                                    : 0;
+                                int rVal = (outCh == 2 && baseByte + (2 * bytesPerSample) <= rawPcm.length)
                                     ? readPcmSample32(bb, baseByte + bytesPerSample, pcmEncoding)
                                     : lVal;
                                 left[i] = lVal;

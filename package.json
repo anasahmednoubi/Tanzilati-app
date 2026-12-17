@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.7.3",
+  "version": "1.7.4",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -17,6 +17,7 @@
     "@capacitor/clipboard": "^8.0.1",
     "@capacitor/core": "^8.6.0",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
+    "@fontsource/ibm-plex-sans-arabic": "^5.3.1",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",

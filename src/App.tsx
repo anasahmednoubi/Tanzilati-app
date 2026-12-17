@@ -27,6 +27,7 @@ import {
   RotateCcw,
   ScanSearch,
   Share2,
+  Sparkles,
   Trash2,
   UserPlus,
   X,
@@ -255,8 +256,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.3';
-const APP_BUILD = 20;
+const APP_VERSION = '1.7.4';
+const APP_BUILD = 21;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -351,9 +352,27 @@ interface WhatsAppStatusItem {
   webFile?: File;
 }
 
+interface BgQueueJob {
+  jobId: string;
+  title: string;
+  filename: string;
+  thumbnail?: string;
+  platform?: string;
+  sizeText?: string;
+  isAudio: boolean;
+  status: 'queued' | 'downloading' | 'extracting';
+  progress: number;
+  speedMBs?: string;
+  etaSec?: number;
+  queuePos?: number;
+  cancelling?: boolean;
+  createdAtMs?: number;
+}
+
 interface TanzeelatiMediaPlugin {
   resolveMedia(options: { url: string }): Promise<ServerMediaInfo>;
   getPendingSharedUrl(): Promise<{ url: string; subject?: string }>;
+  getPendingOpenTab(): Promise<{ tab?: string }>;
   clearPendingSharedUrl(): Promise<{ ok: boolean }>;
   shareAppLink(options: {
     title?: string;
@@ -369,6 +388,7 @@ interface TanzeelatiMediaPlugin {
     userAgent?: string;
     qualityKey?: string;
     filename: string;
+    title?: string;
     mimeType: string;
     transcodeUrl?: string;
     fallbackUrl?: string;
@@ -416,6 +436,8 @@ interface TanzeelatiMediaPlugin {
     }>;
   }>;
   getBgQueueCount(): Promise<{ count: number }>;
+  getBackgroundQueueSnapshot(): Promise<{ jobs: BgQueueJob[] }>;
+  cancelBackgroundDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (data: {
@@ -431,6 +453,10 @@ interface TanzeelatiMediaPlugin {
     listenerFunc: (data: { url: string; subject?: string }) => void
   ): Promise<{ remove: () => Promise<void> }>;
   addListener(
+    eventName: 'openTabRequested',
+    listenerFunc: (data: { tab?: string }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
     eventName: 'nativeHistoryAdded',
     listenerFunc: (data: {
       id: string;
@@ -442,6 +468,10 @@ interface TanzeelatiMediaPlugin {
       thumb?: string;
       createdAtMs?: number;
     }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'bgQueueUpdated',
+    listenerFunc: (data: { jobs: BgQueueJob[] }) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -1157,6 +1187,7 @@ export default function App() {
   const [showRes, setShowRes] = useState(false);
   const [activeDlMeta, setActiveDlMeta] = useState<ActiveDownloadMeta | null>(null);
   const [downloadQueue, setDownloadQueue] = useState<QueuedDownloadJob[]>([]);
+  const [bgJobs, setBgJobs] = useState<BgQueueJob[]>([]);
   const downloadQueueRef = useRef<QueuedDownloadJob[]>([]);
   downloadQueueRef.current = downloadQueue;
   const startRealDownloadRef = useRef<
@@ -2045,9 +2076,12 @@ export default function App() {
       }
     } catch {}
 
-    // 2. Native Android ACTION_SEND Share Sheet (cold start + warm onNewIntent) + SharePopupActivity history drain
+    // 2. Native Android ACTION_SEND Share Sheet (cold start + warm onNewIntent) + SharePopupActivity history drain + live background queue
     let shareListenerHandle: { remove: () => Promise<void> } | null = null;
+    let openTabListenerHandle: { remove: () => Promise<void> } | null = null;
     let nativeHistListenerHandle: { remove: () => Promise<void> } | null = null;
+    let bgQueueListenerHandle: { remove: () => Promise<void> } | null = null;
+    let prevBgCount = 0;
 
     const drainNativePopupHistory = () => {
       if (!Capacitor.isNativePlatform()) return;
@@ -2072,9 +2106,36 @@ export default function App() {
         .catch(() => {});
     };
 
+    const applyBgSnapshot = (nextJobs: BgQueueJob[]) => {
+      setBgJobs(nextJobs);
+      if (nextJobs.length < prevBgCount) {
+        drainNativePopupHistory();
+      }
+      prevBgCount = nextJobs.length;
+    };
+
+    const syncBgQueueSnapshot = () => {
+      if (!Capacitor.isNativePlatform()) return;
+      TanzeelatiMedia.getBackgroundQueueSnapshot()
+        .then((res) => {
+          applyBgSnapshot(Array.isArray(res?.jobs) ? res.jobs : []);
+        })
+        .catch(() => {});
+    };
+
     const handleResumeOrFocus = () => {
       checkClipboard(true);
       drainNativePopupHistory();
+      syncBgQueueSnapshot();
+      if (Capacitor.isNativePlatform()) {
+        TanzeelatiMedia.getPendingOpenTab()
+          .then((res) => {
+            if (res?.tab === 'S' || res?.tab === 'D' || res?.tab === 'W' || res?.tab === 'H') {
+              setCurTab(res.tab);
+            }
+          })
+          .catch(() => {});
+      }
     };
     window.removeEventListener('focus', handleFocus);
     document.removeEventListener('visibilitychange', handleFocus);
@@ -2083,6 +2144,15 @@ export default function App() {
 
     if (Capacitor.isNativePlatform()) {
       drainNativePopupHistory();
+      syncBgQueueSnapshot();
+
+      TanzeelatiMedia.getPendingOpenTab()
+        .then((res) => {
+          if (res?.tab === 'S' || res?.tab === 'D' || res?.tab === 'W' || res?.tab === 'H') {
+            setCurTab(res.tab);
+          }
+        })
+        .catch(() => {});
 
       TanzeelatiMedia.getPendingSharedUrl()
         .then((res) => {
@@ -2105,6 +2175,18 @@ export default function App() {
         })
         .catch(() => {});
 
+      TanzeelatiMedia.addListener('openTabRequested', (data) => {
+        if (data?.tab === 'S' || data?.tab === 'D' || data?.tab === 'W' || data?.tab === 'H') {
+          setCurTab(data.tab);
+          syncBgQueueSnapshot();
+          drainNativePopupHistory();
+        }
+      })
+        .then((handle) => {
+          openTabListenerHandle = handle;
+        })
+        .catch(() => {});
+
       TanzeelatiMedia.addListener('nativeHistoryAdded', (it) => {
         if (it?.id && it?.n) {
           recordNewHistoryEntry({
@@ -2124,18 +2206,73 @@ export default function App() {
           nativeHistListenerHandle = handle;
         })
         .catch(() => {});
+
+      TanzeelatiMedia.addListener('bgQueueUpdated', (data) => {
+        applyBgSnapshot(Array.isArray(data?.jobs) ? data.jobs : []);
+      })
+        .then((handle) => {
+          bgQueueListenerHandle = handle;
+        })
+        .catch(() => {});
     }
 
     return () => {
       window.removeEventListener('focus', handleResumeOrFocus);
       document.removeEventListener('visibilitychange', handleResumeOrFocus);
       shareListenerHandle?.remove().catch(() => {});
+      openTabListenerHandle?.remove().catch(() => {});
       nativeHistListenerHandle?.remove().catch(() => {});
+      bgQueueListenerHandle?.remove().catch(() => {});
     };
   }, []);
 
-  // Load Google fonts reliably (single font on boot, or batched group on picker open)
-  const loadedFontsRef = useRef<Record<string, boolean>>({});
+  // Poll native background queue periodically while active or viewing Downloads tab so progress stays live
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    if (curTab !== 'S' && bgJobs.length === 0) return;
+    let cancelled = false;
+    const poll = () => {
+      if (cancelled) return;
+      TanzeelatiMedia.getBackgroundQueueSnapshot()
+        .then((res) => {
+          if (cancelled) return;
+          const next = Array.isArray(res?.jobs) ? res.jobs : [];
+          setBgJobs((prev) => {
+            if (next.length < prev.length) {
+              TanzeelatiMedia.drainPendingNativeHistory()
+                .then((hRes) => {
+                  const items = Array.isArray(hRes?.items) ? hRes.items : [];
+                  for (const it of items) {
+                    if (!it?.id || !it?.n) continue;
+                    recordNewHistoryEntry({
+                      id: it.id,
+                      n: it.n,
+                      a: Boolean(it.a),
+                      fresh: true,
+                      sourceUrl: it.sourceUrl,
+                      platform: it.platform,
+                      sizeText: it.sizeText,
+                      thumb: it.thumb,
+                      createdAtMs: it.createdAtMs || Date.now(),
+                    });
+                  }
+                })
+                .catch(() => {});
+            }
+            return next;
+          });
+        })
+        .catch(() => {});
+    };
+    const iv = window.setInterval(poll, 700);
+    return () => {
+      cancelled = true;
+      window.clearInterval(iv);
+    };
+  }, [curTab, bgJobs.length > 0]);
+
+  // Load Google fonts reliably (IBM Plex Sans Arabic is pre-bundled offline; other fonts fetch once per session)
+  const loadedFontsRef = useRef<Record<string, boolean>>({ 'IBM Plex Sans Arabic': true });
   const loadedGroupsRef = useRef<Record<string, boolean>>({});
 
   const fontQuerySpec = (fontName: string) =>
@@ -2144,7 +2281,7 @@ export default function App() {
     (ONE.has(fontName) ? '' : ':wght@400;600;700');
 
   const loadFont = (fontName: string) => {
-    if (!fontName || loadedFontsRef.current[fontName]) return;
+    if (!fontName || fontName === 'IBM Plex Sans Arabic' || loadedFontsRef.current[fontName]) return;
     loadedFontsRef.current[fontName] = true;
     const link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -2478,6 +2615,21 @@ export default function App() {
     } catch {}
   };
 
+  const handleCancelBgJob = (jobId: string) => {
+    if (!Capacitor.isNativePlatform()) return;
+    setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, cancelling: true } : j)));
+    TanzeelatiMedia.cancelBackgroundDownload({ jobId })
+      .then(() => {
+        const curT = UI_TEXT[langRef.current];
+        triggerToast(curT.appName, curT.bgCancelledToast, 'bell');
+        return TanzeelatiMedia.getBackgroundQueueSnapshot();
+      })
+      .then((res) => {
+        if (res) setBgJobs(Array.isArray(res.jobs) ? res.jobs : []);
+      })
+      .catch(() => {});
+  };
+
   // Tab Switcher with Direction
   const switchTab = (nextTab: 'D' | 'W' | 'S' | 'H') => {
     if (nextTab === curTab) return;
@@ -2487,6 +2639,30 @@ export default function App() {
     setTabDirection(dir);
     setCurTab(nextTab);
     if (nextTab === 'H') setHSub(null);
+    if (nextTab === 'S' && Capacitor.isNativePlatform()) {
+      TanzeelatiMedia.getBackgroundQueueSnapshot()
+        .then((res) => setBgJobs(Array.isArray(res?.jobs) ? res.jobs : []))
+        .catch(() => {});
+      TanzeelatiMedia.drainPendingNativeHistory()
+        .then((res) => {
+          const items = Array.isArray(res?.items) ? res.items : [];
+          for (const it of items) {
+            if (!it?.id || !it?.n) continue;
+            recordNewHistoryEntry({
+              id: it.id,
+              n: it.n,
+              a: Boolean(it.a),
+              fresh: true,
+              sourceUrl: it.sourceUrl,
+              platform: it.platform,
+              sizeText: it.sizeText,
+              thumb: it.thumb,
+              createdAtMs: it.createdAtMs || Date.now(),
+            });
+          }
+        })
+        .catch(() => {});
+    }
     if (nextTab === 'W' && Capacitor.isNativePlatform() && waItems.length === 0 && !waLoading) {
       void loadWhatsAppStatusesNative();
     }
@@ -3219,6 +3395,7 @@ export default function App() {
         userAgent,
         qualityKey: formatKey,
         filename,
+        title: (customStem || '').trim() || meta?.title || filename,
         mimeType,
         transcodeUrl,
         fallbackUrl,
@@ -3367,6 +3544,7 @@ export default function App() {
                 audioUrl: isAudio ? fileEndpoint : undefined,
                 qualityKey: formatKey,
                 filename: entryName,
+                title,
                 mimeType,
                 alreadyTranscoded: true,
                 isAudio,
@@ -4338,6 +4516,12 @@ export default function App() {
       ? updateInfo.featuresAr
       : updateInfo.featuresEn
     : [];
+  const formattedUpdateDate = (() => {
+    const raw = updateInfo?.date?.trim();
+    if (!raw) return '';
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    return m ? `${m[3]}-${m[2]}-${m[1]}` : raw;
+  })();
 
   return (
     <div className="min-h-screen">
@@ -5412,7 +5596,7 @@ export default function App() {
                       .filter(Boolean)
                       .join(' · ') || stateText}
                   </div>
-                  <div className="bar" style={{ margin: '7px 0 0', height: '8px' }}>
+                  <div className="bar" style={{ margin: '7px 0 0' }}>
                     <div
                       className={`fill ${isDownloading ? 'run' : dlPhase === 'paused' ? 'paused' : ''}`}
                       style={{ width: `${progress}%` }}
@@ -5505,6 +5689,80 @@ export default function App() {
                     </button>
                   </div>
                 ))}
+              </div>
+            </section>
+          )}
+
+          {bgJobs.length > 0 && (
+            <section className="card bg-jobs-card" aria-label={t.bgDownloadsTitle(bgJobs.length)}>
+              <div className="queue-head">
+                <div className="queue-head-title">
+                  <span>{t.bgDownloadsTitle(bgJobs.length)}</span>
+                  <span className="queue-count-meta">· {bgJobs.length}</span>
+                </div>
+              </div>
+              <div className="queue-list">
+                {bgJobs.map((job) => {
+                  const statusLabel =
+                    job.status === 'extracting'
+                      ? t.bgExtractingLabel
+                      : job.status === 'queued'
+                        ? t.bgQueuedLabel
+                        : job.progress > 0
+                          ? t.bgDownloadingLabel
+                          : t.bgStartingLabel;
+                  const metaLine = [
+                    statusLabel,
+                    job.platform,
+                    job.sizeText,
+                    job.speedMBs ? `${job.speedMBs} MB/s` : null,
+                    job.etaSec && job.etaSec > 0 ? `${job.etaSec} ${t.secUnit}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+                  return (
+                    <div key={job.jobId} className="bg-job-item">
+                      <div className="bg-job-top">
+                        <div className="queue-item-thumb" aria-hidden="true">
+                          {job.thumbnail ? (
+                            <img src={job.thumbnail} alt={job.title} referrerPolicy="no-referrer" />
+                          ) : (
+                            <EmojiIcon name={job.isAudio ? 'music' : 'video'} size={18} />
+                          )}
+                        </div>
+                        <div className="queue-item-info">
+                          <div className="queue-item-title" dir="auto">
+                            {job.title || job.filename}
+                          </div>
+                          <div className="queue-item-meta">
+                            {job.status === 'queued' && (
+                              <span className="queue-item-pos">#{job.queuePos || 1}</span>
+                            )}
+                            <span>{metaLine}</span>
+                          </div>
+                        </div>
+                        <span className="bg-job-pct">{pct}%</span>
+                        <button
+                          type="button"
+                          className="ghost queue-item-remove"
+                          aria-label={t.bgCancelBtn}
+                          title={t.bgCancelBtn}
+                          disabled={Boolean(job.cancelling)}
+                          onClick={() => handleCancelBgJob(job.jobId)}
+                        >
+                          <X size={15} strokeWidth={2.5} />
+                        </button>
+                      </div>
+                      <div className="bar bg-job-bar">
+                        <div
+                          className="fill run"
+                          style={{ width: `${job.status === 'queued' ? 0 : Math.max(2, pct)}%` }}
+                        ></div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -6539,15 +6797,13 @@ export default function App() {
                     <div className="reminder-sub">{t.reminderSubtitle}</div>
                   </div>
                 </div>
-                <div className="reminder-verse-box">
-                  <p className="reminder-ayah" lang="ar" dir="rtl">
-                    {t.reminderAyah}
-                  </p>
-                  {t.reminderTranslation && (
-                    <p className="reminder-trans">{t.reminderTranslation}</p>
-                  )}
-                  <div className="reminder-ref">{t.reminderRef}</div>
-                </div>
+                <p className="reminder-ayah" lang="ar" dir="rtl">
+                  {t.reminderAyah}
+                </p>
+                {t.reminderTranslation && (
+                  <p className="reminder-trans">{t.reminderTranslation}</p>
+                )}
+                <div className="reminder-ref">{t.reminderRef}</div>
               </div>
 
               {/* Share App Card (matched to Injazati visual identity) */}
@@ -6582,44 +6838,45 @@ export default function App() {
 
               {/* About Card */}
               <div className="card">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
-                  <img
-                    src="/icon-192.png"
-                    alt={t.appName}
-                    width={44}
-                    height={44}
-                    style={{
-                      borderRadius: '50%',
-                      boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
-                    }}
-                  />
-                  <div>
-                    <b style={{ fontSize: '16px', display: 'block' }}>{t.aboutTitle}</b>
-                    <span className="sub" style={{ fontSize: '13px' }}>{t.appName}</span>
-                  </div>
-                </div>
-                <div className="sub" style={{ marginTop: '6px' }}>
+                <b className="about-card-title">{t.aboutTitle}</b>
+                <div className="sub" style={{ lineHeight: 1.55 }}>
                   {t.aboutDesc}
                 </div>
                 <div className="about-foot">
-                  <span className="sub" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                    {t.versionLabel(APP_VERSION)}
+                  <span className="about-ver-row">
+                    <span>{t.versionLabel(APP_VERSION)}</span>
+                    {updateStatus === 'available' && (
+                      <span className="about-upd-tag">{t.updateAvailableParen}</span>
+                    )}
                   </span>
                   <button
                     type="button"
-                    className="upd-btn"
-                    aria-label={t.checkUpdatesBtn}
-                    title={t.checkUpdatesBtn}
+                    className="about-check-btn"
                     onClick={() => checkForUpdates(true)}
                   >
                     <RefreshCw
                       className={updateStatus === 'checking' ? 'upd-spin' : ''}
-                      size={18}
-                      strokeWidth={2.2}
+                      size={15}
+                      strokeWidth={2.3}
                     />
-                    {updateStatus === 'available' && <span className="upd-btn-dot" aria-hidden="true"></span>}
+                    <span>{t.checkUpdatesLabel}</span>
                   </button>
                 </div>
+                {updateStatus === 'available' && updateInfo && (
+                  <div className="about-upd-banner">
+                    <span className="about-upd-banner-txt">
+                      <span aria-hidden="true">🎉</span>
+                      <span>{t.updateNewVersionBanner(updateInfo.version)}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="about-upd-view-btn"
+                      onClick={() => setUpdateDialogOpen(true)}
+                    >
+                      {t.updateViewBtn}
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Feedback & Suggestions Card (matched to Injazati visual identity) */}
@@ -6697,7 +6954,7 @@ export default function App() {
             onClick={() => switchTab('S')}
             style={{ position: 'relative' }}
           >
-            {(isDownloading || dlPhase === 'paused' || downloadQueue.length > 0) && (
+            {(isDownloading || dlPhase === 'paused' || downloadQueue.length > 0 || bgJobs.length > 0) && (
               <span
                 style={{
                   position: 'absolute',
@@ -7210,53 +7467,56 @@ export default function App() {
           aria-modal="true"
         >
           <div className="upd-sheet" onClick={(e) => e.stopPropagation()} dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-            <div className="sheet-handle"></div>
-            {updateStatus !== 'updating' && (
-              <button
-                type="button"
-                className="ghost sheet-close upd-close-corner"
-                aria-label={t.close}
-                title={t.close}
-                onClick={() => setUpdateDialogOpen(false)}
-              >
-                <X size={19} strokeWidth={2.4} />
-              </button>
-            )}
-
             {updateStatus === 'checking' && (
               <>
-                <div className="upd-glow" aria-hidden="true">
-                  <RefreshCw className="upd-spin" size={25} strokeWidth={2.2} />
+                <div className="upd-hdr">
+                  <div className="upd-sparkle" aria-hidden="true">
+                    <RefreshCw className="upd-spin" size={21} strokeWidth={2.2} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updateCheckingTitle}</h3>
+                    <div className="upd-hdr-meta">{t.updateCheckingPill}</div>
+                  </div>
                 </div>
-                <div className="upd-kicker">{t.updateCheckingPill}</div>
-                <h3>{t.updateCheckingTitle}</h3>
-                <p style={{ marginBottom: 0 }}>{t.updateCheckingDesc}</p>
+                <p className="upd-body-desc">{t.updateCheckingDesc}</p>
+                <div className="upd-sheet-actions">
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    style={{ flex: 1 }}
+                    onClick={() => setUpdateDialogOpen(false)}
+                  >
+                    {t.close}
+                  </button>
+                </div>
               </>
             )}
 
             {updateStatus === 'latest' && (
               <>
-                <div className="upd-glow ok" aria-hidden="true">
-                  <Check size={26} strokeWidth={2.8} />
+                <div className="upd-hdr">
+                  <div className="upd-sparkle ok" aria-hidden="true">
+                    <Check size={22} strokeWidth={2.6} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updateLatestTitle}</h3>
+                    <div className="upd-hdr-meta">
+                      {t.versionLabel(APP_VERSION)}
+                    </div>
+                  </div>
                 </div>
-                <div className="upd-kicker ok">{t.updateLatestPill}</div>
-                <h3 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
-                  <span>{t.updateLatestTitle}</span>
-                </h3>
-                <p>
+                <p className="upd-body-desc">
                   {t.updateLatestDescBefore}
-                  <span style={{ color: 'var(--acc)', fontWeight: 700 }}>{APP_VERSION}</span>
+                  <span dir="ltr" style={{ color: 'var(--acc)', fontWeight: 700 }}>{APP_VERSION}</span>
                   {t.updateLatestDescAfter}
                 </p>
                 <div className="upd-sheet-actions">
                   <button
                     type="button"
-                    className="go"
-                    aria-label={t.updateLatestBtn}
-                    title={t.updateLatestBtn}
+                    className="upd-pill-primary"
                     onClick={() => setUpdateDialogOpen(false)}
                   >
-                    <Check size={22} strokeWidth={2.6} />
+                    {t.updateLatestBtn}
                   </button>
                 </div>
               </>
@@ -7264,21 +7524,30 @@ export default function App() {
 
             {updateStatus === 'available' && updateInfo && (
               <>
-                <div className="upd-glow" aria-hidden="true">
-                  <Download size={25} strokeWidth={2.4} />
+                <div className="upd-hdr">
+                  <div className="upd-sparkle" aria-hidden="true">
+                    <Sparkles size={22} strokeWidth={2.1} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updateAvailTitle}</h3>
+                    <div className="upd-hdr-meta">
+                      <span>{t.updateNewVerColon} </span>
+                      <span dir="ltr" style={{ color: 'var(--acc)', fontWeight: 700 }}>{updateInfo.version}</span>
+                      {formattedUpdateDate ? (
+                        <>
+                          {' • '}
+                          <span dir="ltr">{formattedUpdateDate}</span>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
-                <div className="upd-kicker">{t.updateAvailPill} · v{updateInfo.version}</div>
-                <h3>{t.updateAvailTitle}</h3>
-                <p style={{ marginBottom: '14px' }}>{activeUpdateTitle}</p>
 
-                <div className="dlg-features">
-                  <div className="dlg-features-h">{t.updateFeaturesHeading}</div>
+                <div className="upd-whatsnew">
+                  <div className="upd-whatsnew-h">{t.updateFeaturesHeading}</div>
                   <ul>
                     {activeUpdateFeatures.map((feat, idx) => (
-                      <li key={idx}>
-                        <Check size={16} strokeWidth={2.8} />
-                        <span>{feat}</span>
-                      </li>
+                      <li key={idx}>{feat}</li>
                     ))}
                   </ul>
                 </div>
@@ -7286,12 +7555,17 @@ export default function App() {
                 <div className="upd-sheet-actions">
                   <button
                     type="button"
-                    className="go"
-                    aria-label={t.updateNowBtn}
-                    title={t.updateNowBtn}
+                    className="upd-pill-primary"
                     onClick={applyAppUpdate}
                   >
-                    <Download size={22} strokeWidth={2.4} />
+                    {t.updateDownloadNowBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    onClick={() => setUpdateDialogOpen(false)}
+                  >
+                    {t.laterBtn}
                   </button>
                 </div>
               </>
@@ -7299,35 +7573,48 @@ export default function App() {
 
             {updateStatus === 'updating' && (
               <>
-                <div className="upd-glow" aria-hidden="true">
-                  <RefreshCw className="upd-spin" size={25} strokeWidth={2.2} />
+                <div className="upd-hdr">
+                  <div className="upd-sparkle" aria-hidden="true">
+                    <RefreshCw className="upd-spin" size={21} strokeWidth={2.2} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updateUpdatingTitle}</h3>
+                    <div className="upd-hdr-meta">{t.updateUpdatingPill(Math.floor(updateProgress))}</div>
+                  </div>
                 </div>
-                <div className="upd-kicker">{t.updateUpdatingPill(Math.floor(updateProgress))}</div>
-                <h3>{t.updateUpdatingTitle}</h3>
-                <div className="bar" style={{ height: '10px', margin: '6px 0 14px' }}>
+                <div className="bar" style={{ margin: '6px 0 14px' }}>
                   <div className="fill run" style={{ width: `${updateProgress}%` }}></div>
                 </div>
-                <p style={{ marginBottom: 0 }}>{t.updateUpdatingDesc}</p>
+                <p className="upd-body-desc" style={{ marginBottom: 0 }}>{t.updateUpdatingDesc}</p>
               </>
             )}
 
             {updateStatus === 'error' && (
               <>
-                <div className="upd-glow err" aria-hidden="true">
-                  <X size={26} strokeWidth={2.5} />
+                <div className="upd-hdr">
+                  <div className="upd-sparkle err" aria-hidden="true">
+                    <X size={22} strokeWidth={2.4} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updateErrorTitle}</h3>
+                    <div className="upd-hdr-meta">{t.updateErrorPill}</div>
+                  </div>
                 </div>
-                <div className="upd-kicker err">{t.updateErrorPill}</div>
-                <h3>{t.updateErrorTitle}</h3>
-                <p>{t.updateErrorDesc}</p>
+                <p className="upd-body-desc">{t.updateErrorDesc}</p>
                 <div className="upd-sheet-actions">
                   <button
                     type="button"
-                    className="go"
-                    aria-label={t.retryBtn}
-                    title={t.retryBtn}
+                    className="upd-pill-primary"
                     onClick={() => checkForUpdates(true)}
                   >
-                    <RefreshCw size={21} strokeWidth={2.3} />
+                    {t.retryBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    onClick={() => setUpdateDialogOpen(false)}
+                  >
+                    {t.laterBtn}
                   </button>
                 </div>
               </>

@@ -40,16 +40,18 @@
         var f = JSON.parse(window.localStorage.getItem('font-v1') || 'null');
         if (f && f.f) {
           document.documentElement.style.setProperty('--ff', '"' + f.f + '",system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif');
-          var fl = document.createElement('link');
-          fl.rel = 'stylesheet';
-          fl.href = 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(f.f).replace(/%20/g, '+') + ':wght@400;600;700&display=swap';
-          document.head.appendChild(fl);
+          if (f.f !== 'IBM Plex Sans Arabic') {
+            var fl = document.createElement('link');
+            fl.rel = 'stylesheet';
+            fl.href = 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(f.f).replace(/%20/g, '+') + ':wght@400;600;700&display=swap';
+            document.head.appendChild(fl);
+          }
         }
         if (f && f.s) document.documentElement.style.setProperty('--zs', String(f.s));
       } catch (e) {}
     </script>
-    <script type="module" crossorigin src="/assets/index-DVAcFKPL.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-idQDMY3e.css">
+    <script type="module" crossorigin src="/assets/index-BUAeIDMh.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Dr5aTQTj.css">
   </head>
   <body>
     <div id="splash" aria-hidden="true">

@@ -133,6 +133,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private static final ConcurrentHashMap<String, ProgressSink> JOB_SINKS = new ConcurrentHashMap<>();
     private static final ExecutorService BG_QUEUE_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final List<String> BG_QUEUE_IDS = Collections.synchronizedList(new ArrayList<>());
+    private static final Object BG_JOBS_LOCK = new Object();
+    private static final LinkedHashMap<String, JSONObject> BG_JOB_STATES = new LinkedHashMap<>();
+    private static final ConcurrentHashMap<String, AtomicBoolean> BG_CANCEL_FLAGS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Integer> BG_NOTIF_IDS = new ConcurrentHashMap<>();
+    private static volatile long bgLastBroadcastMs = 0L;
     private static volatile String[] cachedInvidiousHosts = new String[0];
     private static volatile long cachedInvidiousAtMs = 0L;
     private static int nextBgNotifId = 4100;
@@ -140,6 +145,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private static volatile TanzeelatiMediaPlugin activeInstance;
     private static volatile String pendingSharedUrl = null;
     private static volatile String pendingSharedSubject = null;
+    private static volatile String pendingOpenTab = null;
 
     private static volatile PluginCall pendingGoogleAuthCall = null;
     private static volatile String pendingGoogleAuthState = null;
@@ -195,6 +201,17 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
     public static void handleSharedIntent(Intent intent) {
         if (intent == null) return;
+        String tabTarget = intent.getStringExtra("tanzeelati_open_tab");
+        if (tabTarget != null && !tabTarget.trim().isEmpty()) {
+            pendingOpenTab = tabTarget.trim();
+            intent.removeExtra("tanzeelati_open_tab");
+            TanzeelatiMediaPlugin instTab = activeInstance;
+            if (instTab != null) {
+                JSObject tabData = new JSObject();
+                tabData.put("tab", pendingOpenTab);
+                instTab.notifyListeners("openTabRequested", tabData, true);
+            }
+        }
         String action = intent.getAction();
         if (!Intent.ACTION_SEND.equals(action)) return;
 
@@ -253,6 +270,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("url", url != null ? url : "");
         res.put("subject", subject != null ? subject : "");
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getPendingOpenTab(PluginCall call) {
+        String tab = pendingOpenTab;
+        pendingOpenTab = null;
+        JSObject res = new JSObject();
+        res.put("tab", tab != null ? tab : "");
         call.resolve(res);
     }
 
@@ -372,6 +398,84 @@ public class TanzeelatiMediaPlugin extends Plugin {
         call.resolve(res);
     }
 
+    private static JSObject buildBgQueueSnapshotLocked() {
+        JSArray arr = new JSArray();
+        int idx = 0;
+        for (JSONObject entry : BG_JOB_STATES.values()) {
+            idx++;
+            try {
+                JSObject item = new JSObject(entry.toString());
+                item.put("queuePos", idx);
+                arr.put(item);
+            } catch (Exception ignored) {}
+        }
+        JSObject snap = new JSObject();
+        snap.put("jobs", arr);
+        return snap;
+    }
+
+    private static void emitBgQueueSnapshot(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && (now - bgLastBroadcastMs) < 220L) {
+            return;
+        }
+        TanzeelatiMediaPlugin inst = activeInstance;
+        if (inst == null) return;
+        JSObject snap;
+        synchronized (BG_JOBS_LOCK) {
+            bgLastBroadcastMs = now;
+            snap = buildBgQueueSnapshotLocked();
+        }
+        try {
+            inst.notifyListeners("bgQueueUpdated", snap, false);
+        } catch (Exception ignored) {}
+    }
+
+    private static void cancelBackgroundJobInternal(Context ctx, String jobId) {
+        if (jobId == null || jobId.isEmpty()) return;
+        AtomicBoolean flag = BG_CANCEL_FLAGS.get(jobId);
+        if (flag != null) {
+            flag.set(true);
+        }
+        Integer nId = BG_NOTIF_IDS.remove(jobId);
+        if (nId != null && ctx != null) {
+            try {
+                NotificationManager nm = (NotificationManager) ctx.getApplicationContext().getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.cancel(nId);
+            } catch (Throwable ignored) {}
+        }
+        synchronized (BG_JOBS_LOCK) {
+            JSONObject st = BG_JOB_STATES.get(jobId);
+            if (st != null && "queued".equals(st.optString("status"))) {
+                BG_JOB_STATES.remove(jobId);
+                BG_QUEUE_IDS.remove(jobId);
+            } else if (st != null) {
+                try {
+                    st.put("cancelling", true);
+                } catch (Exception ignored) {}
+            }
+        }
+        emitBgQueueSnapshot(true);
+    }
+
+    @PluginMethod
+    public void getBackgroundQueueSnapshot(PluginCall call) {
+        JSObject snap;
+        synchronized (BG_JOBS_LOCK) {
+            snap = buildBgQueueSnapshotLocked();
+        }
+        call.resolve(snap);
+    }
+
+    @PluginMethod
+    public void cancelBackgroundDownload(PluginCall call) {
+        String jobId = call.getString("jobId", "");
+        cancelBackgroundJobInternal(safeContext(), jobId);
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
     public static void openInMainAppFromPopup(Context ctx, String url, String subject) {
         if (url != null && !url.trim().isEmpty()) {
             pendingSharedUrl = url.trim();
@@ -459,14 +563,41 @@ public class TanzeelatiMediaPlugin extends Plugin {
         final Context appCtx = ctx.getApplicationContext();
         final String jobId = "bg_" + System.currentTimeMillis() + "_" + Integer.toHexString(Math.abs((sourceUrl + qualityKey).hashCode()));
         final int notifId = nextBgNotifId++;
+        final String safeName = sanitizeFilename(filename);
+        final String displayTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : safeName;
+        final String cleanPlatform = (platform != null && !platform.trim().isEmpty()) ? platform.trim() : "Web";
+        final String cleanSize = (sizeText != null && !"—".equals(sizeText.trim())) ? sizeText.trim() : "";
+
         BG_QUEUE_IDS.add(jobId);
         final int queuePos = BG_QUEUE_IDS.size();
         final String[] uiPrefs = getUiPrefs(appCtx);
         final boolean isAr = !"en".equals(uiPrefs[0]);
 
+        final AtomicBoolean bgCancelled = new AtomicBoolean(false);
+        BG_CANCEL_FLAGS.put(jobId, bgCancelled);
+        BG_NOTIF_IDS.put(jobId, notifId);
+        synchronized (BG_JOBS_LOCK) {
+            try {
+                JSONObject st = new JSONObject();
+                st.put("jobId", jobId);
+                st.put("title", displayTitle);
+                st.put("filename", safeName);
+                st.put("thumbnail", thumbnail != null ? thumbnail : "");
+                st.put("platform", cleanPlatform);
+                st.put("sizeText", cleanSize);
+                st.put("isAudio", isAudio);
+                st.put("status", "queued");
+                st.put("progress", 0);
+                st.put("createdAtMs", System.currentTimeMillis());
+                BG_JOB_STATES.put(jobId, st);
+            } catch (Exception ignored) {}
+        }
+        emitBgQueueSnapshot(true);
+
         ensureDlNotificationChannel(appCtx);
         Intent openIntent = new Intent(appCtx, MainActivity.class);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        openIntent.putExtra("tanzeelati_open_tab", "S");
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(
             appCtx,
             notifId,
@@ -474,7 +605,6 @@ public class TanzeelatiMediaPlugin extends Plugin {
             PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0)
         );
 
-        String displayTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : filename;
         NotificationCompat.Builder queuedNotif = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(displayTitle)
@@ -488,10 +618,62 @@ public class TanzeelatiMediaPlugin extends Plugin {
         safeNotify(appCtx, notifId, queuedNotif);
 
         BG_QUEUE_EXECUTOR.execute(() -> {
+            if (bgCancelled.get()) {
+                synchronized (BG_JOBS_LOCK) {
+                    BG_JOB_STATES.remove(jobId);
+                    BG_QUEUE_IDS.remove(jobId);
+                }
+                BG_CANCEL_FLAGS.remove(jobId);
+                BG_NOTIF_IDS.remove(jobId);
+                try {
+                    NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) nm.cancel(notifId);
+                } catch (Throwable ignored) {}
+                emitBgQueueSnapshot(true);
+                return;
+            }
+
+            synchronized (BG_JOBS_LOCK) {
+                JSONObject st = BG_JOB_STATES.get(jobId);
+                if (st != null) {
+                    try {
+                        st.put("status", isAudio ? "extracting" : "downloading");
+                        st.put("progress", 1);
+                    } catch (Exception ignored) {}
+                }
+            }
+            emitBgQueueSnapshot(true);
+
             TanzeelatiMediaPlugin worker = new TanzeelatiMediaPlugin(appCtx);
-            AtomicBoolean cancelled = new AtomicBoolean(false);
             AtomicBoolean paused = new AtomicBoolean(false);
             JOB_SINKS.put(jobId, (jId, phase, pct, speedMBs, etaSec) -> {
+                if ("complete".equals(phase) || "cancelled".equals(phase) || "error".equals(phase)) {
+                    return;
+                }
+                boolean phaseChanged = false;
+                synchronized (BG_JOBS_LOCK) {
+                    JSONObject st = BG_JOB_STATES.get(jobId);
+                    if (st != null) {
+                        String nextStatus = "extracting".equals(phase) ? "extracting" : "downloading";
+                        phaseChanged = !nextStatus.equals(st.optString("status"));
+                        try {
+                            st.put("status", nextStatus);
+                            st.put("progress", Math.max(0.0, Math.min(100.0, pct)));
+                            if (speedMBs != null && !speedMBs.isEmpty()) {
+                                st.put("speedMBs", speedMBs);
+                            } else {
+                                st.remove("speedMBs");
+                            }
+                            if (etaSec != null && etaSec >= 0) {
+                                st.put("etaSec", etaSec);
+                            } else {
+                                st.remove("etaSec");
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                }
+                emitBgQueueSnapshot(phaseChanged);
+
                 String statusStr = "extracting".equals(phase)
                     ? (isAr ? "جاري التجهيز والاستخراج… " : "Processing… ") + Math.round(pct) + "%"
                     : (isAr ? "جاري التحميل… " : "Downloading… ") + Math.round(pct) + "%";
@@ -518,17 +700,17 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     audioUrl,
                     userAgent,
                     qualityKey,
-                    sanitizeFilename(filename),
+                    safeName,
                     mimeType,
                     "",
                     fallbackUrl,
                     false,
                     isAudio,
                     false,
-                    cancelled,
+                    bgCancelled,
                     paused
                 );
-                String finalName = result.optString("filename", sanitizeFilename(filename));
+                String finalName = result.optString("filename", safeName);
                 long finalSize = result.optLong("fileSize", 0L);
                 String formattedSize = finalSize > 0 ? formatBytes(finalSize, true) : (sizeText != null ? sizeText : "—");
 
@@ -537,7 +719,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 histItem.put("n", finalName);
                 histItem.put("a", isAudio);
                 histItem.put("sourceUrl", extractCleanUrl(sourceUrl));
-                histItem.put("platform", platform != null ? platform : "Web");
+                histItem.put("platform", cleanPlatform);
                 histItem.put("sizeText", formattedSize);
                 if (thumbnail != null && !thumbnail.isEmpty()) histItem.put("thumb", thumbnail);
                 histItem.put("createdAtMs", System.currentTimeMillis());
@@ -553,18 +735,31 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     .setProgress(0, 0, false);
                 safeNotify(appCtx, notifId, done);
             } catch (Exception e) {
-                NotificationCompat.Builder err = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.stat_notify_error)
-                    .setContentTitle(displayTitle)
-                    .setContentText(isAr ? "تعذر إكمال التحميل" : "Download failed")
-                    .setAutoCancel(true)
-                    .setOngoing(false)
-                    .setContentIntent(pi)
-                    .setProgress(0, 0, false);
-                safeNotify(appCtx, notifId, err);
+                if ("CANCELLED".equals(e.getMessage()) || bgCancelled.get()) {
+                    try {
+                        NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) nm.cancel(notifId);
+                    } catch (Throwable ignored) {}
+                } else {
+                    NotificationCompat.Builder err = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.stat_notify_error)
+                        .setContentTitle(displayTitle)
+                        .setContentText(isAr ? "تعذر إكمال التحميل" : "Download failed")
+                        .setAutoCancel(true)
+                        .setOngoing(false)
+                        .setContentIntent(pi)
+                        .setProgress(0, 0, false);
+                    safeNotify(appCtx, notifId, err);
+                }
             } finally {
                 JOB_SINKS.remove(jobId);
-                BG_QUEUE_IDS.remove(jobId);
+                synchronized (BG_JOBS_LOCK) {
+                    BG_JOB_STATES.remove(jobId);
+                    BG_QUEUE_IDS.remove(jobId);
+                }
+                BG_CANCEL_FLAGS.remove(jobId);
+                BG_NOTIF_IDS.remove(jobId);
+                emitBgQueueSnapshot(true);
             }
         });
         return queuePos;
@@ -865,6 +1060,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
     public void cancelDownload(PluginCall call) {
         String jobId = call.getString("jobId", "");
         if (jobId != null && !jobId.isEmpty()) {
+            if (BG_CANCEL_FLAGS.containsKey(jobId) || jobId.startsWith("bg_")) {
+                cancelBackgroundJobInternal(safeContext(), jobId);
+            }
             AtomicBoolean flag = cancelFlags.get(jobId);
             if (flag != null) {
                 flag.set(true);
@@ -888,6 +1086,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
         String userAgent = call.getString("userAgent", MOBILE_CHROME_UA);
         String qualityKey = call.getString("qualityKey", "best");
         String filename = sanitizeFilename(call.getString("filename", "tanzeelati-media.mp4"));
+        String title = call.getString("title", "");
+        String displayTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : filename;
         String mimeType = call.getString("mimeType", "video/mp4");
         String transcodeUrl = call.getString("transcodeUrl", "");
         String fallbackUrl = call.getString("fallbackUrl", "");
@@ -901,6 +1101,55 @@ public class TanzeelatiMediaPlugin extends Plugin {
         pauseFlags.put(jobId, paused);
 
         final Context appCtx = safeContext().getApplicationContext();
+        final int notifId = nextBgNotifId++;
+        final String[] uiPrefs = getUiPrefs(appCtx);
+        final boolean isAr = !"en".equals(uiPrefs[0]);
+        ensureDlNotificationChannel(appCtx);
+        Intent openIntent = new Intent(appCtx, MainActivity.class);
+        openIntent.putExtra("tanzeelati_open_tab", "S");
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        final PendingIntent pi = PendingIntent.getActivity(
+            appCtx,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+        final long[] lastNotifAt = new long[] { 0L };
+
+        NotificationCompat.Builder startNotif = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(displayTitle)
+            .setContentText(isAr ? "جاري بدء التحميل…" : "Starting download…")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(pi)
+            .setProgress(100, 2, true);
+        safeNotify(appCtx, notifId, startNotif);
+
+        JOB_SINKS.put(jobId, (jId, phase, pct, speedMBs, etaSec) -> {
+            if ("complete".equals(phase) || "cancelled".equals(phase) || "paused".equals(phase) || "error".equals(phase)) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if ((now - lastNotifAt[0]) < 350L) return;
+            lastNotifAt[0] = now;
+            String statusStr = "extracting".equals(phase)
+                ? (isAr ? "جاري التجهيز والاستخراج… " : "Processing… ") + Math.round(pct) + "%"
+                : (isAr ? "جاري التحميل… " : "Downloading… ") + Math.round(pct) + "%";
+            if (speedMBs != null && !speedMBs.isEmpty()) {
+                statusStr += " · " + speedMBs + " MB/s";
+            }
+            NotificationCompat.Builder upd = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(displayTitle)
+                .setContentText(statusStr)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(pi)
+                .setProgress(100, (int) Math.max(0, Math.min(100, Math.round(pct))), false);
+            safeNotify(appCtx, notifId, upd);
+        });
+
         executor.execute(() -> {
             try {
                 JSObject result = runDownloadCore(
@@ -921,8 +1170,24 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     cancelled,
                     paused
                 );
+                String finalName = result.optString("filename", filename);
+                long finalSize = result.optLong("fileSize", 0L);
+                String formattedSize = finalSize > 0 ? formatBytes(finalSize, true) : "";
+                NotificationCompat.Builder done = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle(isAr ? "اكتمل الحفظ في التنزيلات" : "Saved to Downloads")
+                    .setContentText(finalName + (!formattedSize.isEmpty() ? (" · " + formattedSize) : ""))
+                    .setAutoCancel(true)
+                    .setOngoing(false)
+                    .setContentIntent(pi)
+                    .setProgress(0, 0, false);
+                safeNotify(appCtx, notifId, done);
                 call.resolve(result);
             } catch (Exception e) {
+                try {
+                    NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) nm.cancel(notifId);
+                } catch (Throwable ignored) {}
                 if ("CANCELLED".equals(e.getMessage()) || cancelled.get()) {
                     emitProgress(jobId, "cancelled", 0, null, null);
                     call.reject("CANCELLED");
@@ -930,10 +1195,20 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     emitProgress(jobId, "paused", -1, null, null);
                     call.reject("PAUSED");
                 } else {
+                    NotificationCompat.Builder err = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.stat_notify_error)
+                        .setContentTitle(displayTitle)
+                        .setContentText(isAr ? "تعذر إكمال التحميل" : "Download failed")
+                        .setAutoCancel(true)
+                        .setOngoing(false)
+                        .setContentIntent(pi)
+                        .setProgress(0, 0, false);
+                    safeNotify(appCtx, notifId, err);
                     emitProgress(jobId, "error", 0, null, null);
                     call.reject(e.getMessage() != null ? e.getMessage() : "DOWNLOAD_FAILED");
                 }
             } finally {
+                JOB_SINKS.remove(jobId);
                 cancelFlags.remove(jobId);
                 pauseFlags.remove(jobId);
             }
@@ -1111,51 +1386,42 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
                             if (!mp3Ready && typedRawFile != null) {
                                 emitProgress(jobId, "extracting", 82, null, 4);
+                                File encodeInput = typedRawFile;
+                                File adtsNormM4a = null;
+                                if (isAdtsAacHeader(typedRawFile)) {
+                                    adtsNormM4a = new File(workDir, "adts_norm_mp3.m4a");
+                                    if (remuxAdtsAacToM4a(typedRawFile, adtsNormM4a)) {
+                                        encodeInput = adtsNormM4a;
+                                    }
+                                }
                                 mp3Ready = OnDeviceMp3Encoder.encodeToMp3(
-                                    typedRawFile,
+                                    encodeInput,
                                     finalTempFile,
                                     targetKbps,
                                     cancelled,
                                     ratio -> emitProgress(jobId, "extracting", 82.0 + ratio * 15.0, null, null),
                                     mp3Diag
                                 );
+                                if (!mp3Ready && encodeInput == typedRawFile && !isMp3Header(typedRawFile)) {
+                                    File m4aNorm = new File(workDir, "norm_for_mp3.m4a");
+                                    if (demuxAudioToM4a(typedRawFile, m4aNorm) || transcodeAudioOnDeviceToM4a(typedRawFile, m4aNorm, cancelled)) {
+                                        if (finalTempFile.exists()) finalTempFile.delete();
+                                        mp3Ready = OnDeviceMp3Encoder.encodeToMp3(
+                                            m4aNorm,
+                                            finalTempFile,
+                                            targetKbps,
+                                            cancelled,
+                                            ratio -> emitProgress(jobId, "extracting", 84.0 + ratio * 13.0, null, null),
+                                            mp3Diag
+                                        );
+                                    }
+                                    if (m4aNorm.exists()) m4aNorm.delete();
+                                }
+                                if (adtsNormM4a != null && adtsNormM4a.exists()) adtsNormM4a.delete();
                                 if (!mp3Ready && finalTempFile.exists()) finalTempFile.delete();
                             }
 
-                            // Retry Cobalt v10 direct MP3 if local decode/server failed or raw download failed
-                            if (!mp3Ready && !sourcePageUrl.isEmpty() && !sourcePageUrl.contains("/api/download/file/")) {
-                                emitProgress(jobId, "extracting", 84, null, 4);
-                                AudioCandidate cobaltMp3 = fetchCobaltDirectAudioCandidate(sourcePageUrl, "mp3", String.valueOf(targetKbps));
-                                if (cobaltMp3 != null && !cobaltMp3.url.isEmpty()) {
-                                    File cobTmp = new File(workDir, "cobalt_mp3_tmp.bin");
-                                    try {
-                                        downloadFile(cobaltMp3.url, cobaltMp3.ua, cobTmp, jobId, "extracting", 84, 95, cancelled, paused);
-                                        if (cobTmp.exists() && cobTmp.length() > 512 && !isFakeTextOrHtml(cobTmp)) {
-                                            File typedCob = ensureTypedAudioFile(workDir, cobTmp, ".mp3", "cobalt_audio");
-                                            if (isMp3Header(typedCob)) {
-                                                copyFile(typedCob, finalTempFile);
-                                                mp3Ready = finalTempFile.exists() && finalTempFile.length() > 512;
-                                            } else {
-                                                mp3Ready = OnDeviceMp3Encoder.encodeToMp3(
-                                                    typedCob,
-                                                    finalTempFile,
-                                                    targetKbps,
-                                                    cancelled,
-                                                    ratio -> emitProgress(jobId, "extracting", 86.0 + ratio * 11.0, null, null),
-                                                    mp3Diag
-                                                );
-                                            }
-                                            typedCob.delete();
-                                        }
-                                    } catch (Exception cErr) {
-                                        if ("CANCELLED".equals(cErr.getMessage()) || cancelled.get()) throw cErr;
-                                        if ("PAUSED".equals(cErr.getMessage()) || paused.get()) throw cErr;
-                                        if (cobTmp.exists()) cobTmp.delete();
-                                    }
-                                }
-                            }
-
-                            // Final multi-source safety net: try alternate M4A/HLS/WebM/MP4 streams and encode MP3 on-device
+                            // Multi-source safety net: try alternate ANDROID_VR/ANDROID/IOS HLS/WebM/MP4 streams and encode MP3 on-device
                             if (!mp3Ready && !sourcePageUrl.isEmpty() && !sourcePageUrl.contains("/api/download/file/")) {
                                 List<AudioCandidate> altPool = collectExtraAudioCandidates(sourcePageUrl, "m4a", extractYouTubeId(sourcePageUrl));
                                 Set<String> altTried = new HashSet<>();
@@ -1165,6 +1431,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                                     if (cancelled.get()) throw new Exception("CANCELLED");
                                     if (paused.get()) throw new Exception("PAUSED");
                                     if (alt == null || alt.url.isEmpty() || altTried.contains(alt.url)) continue;
+                                    if ("__YOUTUBE_BOT_CHECK__".equals(alt.url)) continue;
                                     altTried.add(alt.url);
                                     altIdx++;
                                     File altBin = new File(workDir, "alt_audio_" + altIdx + ".bin");
@@ -1179,14 +1446,38 @@ public class TanzeelatiMediaPlugin extends Plugin {
                                             copyFile(typedAlt, finalTempFile);
                                             mp3Ready = finalTempFile.exists() && finalTempFile.length() > 512;
                                         } else {
+                                            File altEncodeIn = typedAlt;
+                                            File altNormM4a = null;
+                                            if (isAdtsAacHeader(typedAlt)) {
+                                                altNormM4a = new File(workDir, "alt_norm_" + altIdx + ".m4a");
+                                                if (remuxAdtsAacToM4a(typedAlt, altNormM4a)) {
+                                                    altEncodeIn = altNormM4a;
+                                                }
+                                            }
                                             mp3Ready = OnDeviceMp3Encoder.encodeToMp3(
-                                                typedAlt,
+                                                altEncodeIn,
                                                 finalTempFile,
                                                 targetKbps,
                                                 cancelled,
                                                 ratio -> emitProgress(jobId, "extracting", 86.0 + ratio * 11.0, null, null),
                                                 mp3Diag
                                             );
+                                            if (!mp3Ready && altEncodeIn == typedAlt) {
+                                                File m4aNorm2 = new File(workDir, "alt_norm2_" + altIdx + ".m4a");
+                                                if (demuxAudioToM4a(typedAlt, m4aNorm2) || transcodeAudioOnDeviceToM4a(typedAlt, m4aNorm2, cancelled)) {
+                                                    if (finalTempFile.exists()) finalTempFile.delete();
+                                                    mp3Ready = OnDeviceMp3Encoder.encodeToMp3(
+                                                        m4aNorm2,
+                                                        finalTempFile,
+                                                        targetKbps,
+                                                        cancelled,
+                                                        ratio -> emitProgress(jobId, "extracting", 86.0 + ratio * 11.0, null, null),
+                                                        mp3Diag
+                                                    );
+                                                }
+                                                if (m4aNorm2.exists()) m4aNorm2.delete();
+                                            }
+                                            if (altNormM4a != null && altNormM4a.exists()) altNormM4a.delete();
                                         }
                                         typedAlt.delete();
                                         if (mp3Ready && finalTempFile.exists() && finalTempFile.length() > 512) {
@@ -1221,30 +1512,6 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             if (typedRawFile != null && isOggHeader(typedRawFile)) {
                                 copyFile(typedRawFile, finalTempFile);
                                 opusReady = finalTempFile.exists() && finalTempFile.length() > 256;
-                            }
-
-                            if (!opusReady && !sourcePageUrl.isEmpty() && !sourcePageUrl.contains("/api/download/file/")) {
-                                AudioCandidate cobaltOpus = fetchCobaltDirectAudioCandidate(sourcePageUrl, "opus", "128");
-                                if (cobaltOpus != null && !cobaltOpus.url.isEmpty()) {
-                                    File cobTmp = new File(workDir, "cobalt_opus_tmp.bin");
-                                    try {
-                                        downloadFile(cobaltOpus.url, cobaltOpus.ua, cobTmp, jobId, "extracting", 84, 94, cancelled, paused);
-                                        if (cobTmp.exists() && cobTmp.length() > 256 && !isFakeTextOrHtml(cobTmp)) {
-                                            File typedCob = ensureTypedAudioFile(workDir, cobTmp, ".ogg", "cobalt_opus");
-                                            if (isOggHeader(typedCob)) {
-                                                copyFile(typedCob, finalTempFile);
-                                                opusReady = true;
-                                            } else if (isWebmHeader(typedCob) && remuxWebmOpusToOgg(typedCob, finalTempFile)) {
-                                                opusReady = true;
-                                            }
-                                            typedCob.delete();
-                                        }
-                                    } catch (Exception cErr) {
-                                        if ("CANCELLED".equals(cErr.getMessage()) || cancelled.get()) throw cErr;
-                                        if ("PAUSED".equals(cErr.getMessage()) || paused.get()) throw cErr;
-                                        if (cobTmp.exists()) cobTmp.delete();
-                                    }
-                                }
                             }
 
                             if (!opusReady && typedRawFile != null && isWebmHeader(typedRawFile)) {
@@ -1698,12 +1965,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private JSObject resolveYouTubeInnerTube(String videoId, String originalUrl) {
         String vrUa162 = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
         String visitorData = fetchYouTubeVisitorData(videoId);
-        // Prefer IOS / ANDROID / ANDROID_VR ahead of ANDROID_MUSIC (which frequently asks for OAuth sign-in)
+        // Prioritize ANDROID_VR (returns PO-token-free adaptive M4A/WebM), then ANDROID, IOS (for HLS ADTS audio + fallback), embedded TV, and ANDROID_MUSIC
         String[][] clients = new String[][] {
-            { "IOS", "20.10.4", IOS_YT_UA, "", "iOS", "18.3.2.22D82" },
-            { "ANDROID", "20.10.38", ANDROID_YT_UA, "34", "Android", "14" },
             { "ANDROID_VR", "1.62.27", vrUa162, "32", "Android", "12L" },
             { "ANDROID_VR", "1.60.19", ANDROID_VR_UA, "32", "Android", "12L" },
+            { "ANDROID", "20.10.38", ANDROID_YT_UA, "34", "Android", "14" },
+            { "IOS", "20.10.4", IOS_YT_UA, "", "iOS", "18.3.2.22D82" },
+            { "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", DESKTOP_CHROME_UA, "", "Linux", "x86_64" },
             { "ANDROID_MUSIC", "7.29.52", ANDROID_MUSIC_UA, "34", "Android", "14" }
         };
 
@@ -1737,6 +2005,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 } else if ("iOS".equals(clientCfg[4])) {
                     clientObj.put("deviceMake", "Apple");
                     clientObj.put("deviceModel", "iPhone16,2");
+                } else if ("TVHTML5_SIMPLY_EMBEDDED_PLAYER".equals(clientCfg[0])) {
+                    clientObj.put("clientScreen", "EMBED");
                 }
                 clientObj.put("osName", clientCfg[4]);
                 clientObj.put("osVersion", clientCfg[5]);
@@ -1748,6 +2018,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
                 JSONObject contextObj = new JSONObject();
                 contextObj.put("client", clientObj);
+                if ("TVHTML5_SIMPLY_EMBEDDED_PLAYER".equals(clientCfg[0])) {
+                    JSONObject tp = new JSONObject();
+                    tp.put("embedUrl", "https://www.youtube.com/embed/" + videoId);
+                    contextObj.put("thirdParty", tp);
+                }
 
                 JSONObject body = new JSONObject();
                 body.put("videoId", videoId);
@@ -2063,6 +2338,12 @@ public class TanzeelatiMediaPlugin extends Plugin {
         if (softFallback != null) {
             JSONArray sfVid = softFallback.optJSONArray("videoOptions");
             if (sfVid != null && sfVid.length() > 0) {
+                if (!fallbackHlsAudioUrl.isEmpty()) {
+                    try {
+                        softFallback.put("audioOptions", buildAudioOptions(fallbackHlsDur, fallbackHlsAudioUrl, "", IOS_YT_UA, 0L, 0L, ""));
+                        softFallback.put("fallbackAudioUrl", fallbackHlsAudioUrl);
+                    } catch (Exception ignored) {}
+                }
                 return softFallback;
             }
         }
@@ -2563,10 +2844,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
         if (ytVideoId != null && !ytVideoId.isEmpty()) {
             String vrUa162 = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
             String[][] clients = new String[][] {
-                { "IOS", "20.10.4", IOS_YT_UA, "", "iOS", "18.3.2.22D82" },
-                { "ANDROID", "20.10.38", ANDROID_YT_UA, "34", "Android", "14" },
                 { "ANDROID_VR", "1.62.27", vrUa162, "32", "Android", "12L" },
                 { "ANDROID_VR", "1.60.19", ANDROID_VR_UA, "32", "Android", "12L" },
+                { "ANDROID", "20.10.38", ANDROID_YT_UA, "34", "Android", "14" },
+                { "IOS", "20.10.4", IOS_YT_UA, "", "iOS", "18.3.2.22D82" },
+                { "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", DESKTOP_CHROME_UA, "", "Linux", "x86_64" },
                 { "ANDROID_MUSIC", "7.29.52", ANDROID_MUSIC_UA, "34", "Android", "14" }
             };
             String visitorData = fetchYouTubeVisitorData(ytVideoId);
@@ -2574,6 +2856,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
             int workingClients = 0;
 
             List<AudioCandidate> hlsCandidates = new ArrayList<>();
+            List<AudioCandidate> progCandidates = new ArrayList<>();
             List<AudioCandidate> softCandidates = new ArrayList<>();
 
             for (String[] clientCfg : clients) {
@@ -2597,6 +2880,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     } else if ("iOS".equals(clientCfg[4])) {
                         clientObj.put("deviceMake", "Apple");
                         clientObj.put("deviceModel", "iPhone16,2");
+                    } else if ("TVHTML5_SIMPLY_EMBEDDED_PLAYER".equals(clientCfg[0])) {
+                        clientObj.put("clientScreen", "EMBED");
                     }
                     clientObj.put("osName", clientCfg[4]);
                     clientObj.put("osVersion", clientCfg[5]);
@@ -2606,6 +2891,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
                     JSONObject contextObj = new JSONObject();
                     contextObj.put("client", clientObj);
+                    if ("TVHTML5_SIMPLY_EMBEDDED_PLAYER".equals(clientCfg[0])) {
+                        JSONObject tp = new JSONObject();
+                        tp.put("embedUrl", "https://www.youtube.com/embed/" + ytVideoId);
+                        contextObj.put("thirdParty", tp);
+                    }
                     JSONObject body = new JSONObject();
                     body.put("videoId", ytVideoId);
                     body.put("contentCheckOk", true);
@@ -2702,8 +2992,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             JSONObject f = progArr.getJSONObject(i);
                             String pUrl = f.optString("url", "");
                             if (!pUrl.isEmpty() && f.optString("mimeType", "").contains("video/mp4")) {
-                                list.add(new AudioCandidate(pUrl, clientCfg[2], "mp4", parseLongSafe(f.optString("contentLength", "0"))));
-                                addedFromClient = true;
+                                long pLen = parseLongSafe(f.optString("contentLength", "0"));
+                                if (isYouTubeStreamHealthyPast1Mb(pUrl, clientCfg[2], pLen, durSec)) {
+                                    progCandidates.add(new AudioCandidate(pUrl, clientCfg[2], "mp4", pLen));
+                                    addedFromClient = true;
+                                } else {
+                                    softCandidates.add(new AudioCandidate(pUrl, clientCfg[2], "mp4", pLen));
+                                }
                                 break;
                             }
                         }
@@ -2716,8 +3011,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 if (workingClients >= 2 && !hlsCandidates.isEmpty()) break;
             }
 
-            // Append IOS HLS manifest audio playlists (pure ADTS AAC segments bypass single-stream 1 MiB cap!)
+            // Prefer pure HLS ADTS AAC audio segments ahead of progressive video fallback
             list.addAll(hlsCandidates);
+            list.addAll(progCandidates);
+
+            // Fallback: parse direct watch page ytInitialPlayerResponse for cipherless audio / HLS
+            if (list.isEmpty()) {
+                appendWatchPageAudioCandidates(ytVideoId, preferContainer, list);
+            }
+
             // Append Piped / Invidious as independent external sources
             try {
                 JSObject piped = resolveYouTubePiped(ytVideoId, sourcePageUrl);
@@ -2740,6 +3042,110 @@ public class TanzeelatiMediaPlugin extends Plugin {
             } catch (Exception ignored) {}
         }
         return list;
+    }
+
+    private void appendWatchPageAudioCandidates(String videoId, String preferContainer, List<AudioCandidate> outList) {
+        if (videoId == null || videoId.isEmpty()) return;
+        HttpURLConnection conn = null;
+        try {
+            String watchUrl = "https://www.youtube.com/watch?v=" + videoId + "&bpctr=9999999999&has_verified=1";
+            conn = openConnectionFollowingRedirects(watchUrl, DESKTOP_CHROME_UA, 6500, "GET", true);
+            if (conn.getResponseCode() != 200) return;
+            String html = readStreamAsString(conn.getInputStream());
+            if (html == null || html.isEmpty()) return;
+
+            int idx = html.indexOf("ytInitialPlayerResponse");
+            if (idx < 0) return;
+            int eq = html.indexOf('=', idx);
+            if (eq < 0) return;
+            int startBrace = html.indexOf('{', eq);
+            if (startBrace < 0) return;
+
+            int depth = 0;
+            boolean inStr = false;
+            boolean esc = false;
+            int endBrace = -1;
+            int limit = Math.min(html.length(), startBrace + 650000);
+            for (int i = startBrace; i < limit; i++) {
+                char c = html.charAt(i);
+                if (inStr) {
+                    if (esc) {
+                        esc = false;
+                    } else if (c == '\\') {
+                        esc = true;
+                    } else if (c == '"') {
+                        inStr = false;
+                    }
+                    continue;
+                }
+                if (c == '"') {
+                    inStr = true;
+                } else if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        endBrace = i;
+                        break;
+                    }
+                }
+            }
+            if (endBrace <= startBrace) return;
+            JSONObject pr = new JSONObject(html.substring(startBrace, endBrace + 1));
+            JSONObject streaming = pr.optJSONObject("streamingData");
+            if (streaming == null) return;
+
+            String hlsUrl = streaming.optString("hlsManifestUrl", "");
+            if (!hlsUrl.isEmpty()) {
+                outList.add(new AudioCandidate(hlsUrl, DESKTOP_CHROME_UA, "aac", 0L));
+            }
+            String m4aU = "";
+            long m4aLen = 0L;
+            int m4aBr = -1;
+            String webmU = "";
+            long webmLen = 0L;
+            int webmBr = -1;
+            JSONArray adapArr = streaming.optJSONArray("adaptiveFormats");
+            if (adapArr != null) {
+                for (int i = 0; i < adapArr.length(); i++) {
+                    JSONObject f = adapArr.getJSONObject(i);
+                    String uStr = f.optString("url", "");
+                    String mime = f.optString("mimeType", "").toLowerCase(Locale.US);
+                    if (uStr.isEmpty()) continue;
+                    int br = f.optInt("bitrate", 0);
+                    if (mime.startsWith("audio/mp4") && br > m4aBr) {
+                        m4aBr = br;
+                        m4aU = uStr;
+                        m4aLen = parseLongSafe(f.optString("contentLength", "0"));
+                    } else if (mime.startsWith("audio/") && br > webmBr) {
+                        webmBr = br;
+                        webmU = uStr;
+                        webmLen = parseLongSafe(f.optString("contentLength", "0"));
+                    }
+                }
+            }
+            if ("webm".equals(preferContainer)) {
+                if (!webmU.isEmpty()) outList.add(new AudioCandidate(webmU, DESKTOP_CHROME_UA, "webm", webmLen));
+                if (!m4aU.isEmpty()) outList.add(new AudioCandidate(m4aU, DESKTOP_CHROME_UA, "m4a", m4aLen));
+            } else {
+                if (!m4aU.isEmpty()) outList.add(new AudioCandidate(m4aU, DESKTOP_CHROME_UA, "m4a", m4aLen));
+                if (!webmU.isEmpty()) outList.add(new AudioCandidate(webmU, DESKTOP_CHROME_UA, "webm", webmLen));
+            }
+            JSONArray progArr = streaming.optJSONArray("formats");
+            if (progArr != null) {
+                for (int i = progArr.length() - 1; i >= 0; i--) {
+                    JSONObject f = progArr.getJSONObject(i);
+                    String pUrl = f.optString("url", "");
+                    if (!pUrl.isEmpty() && f.optString("mimeType", "").contains("video/mp4")) {
+                        outList.add(new AudioCandidate(pUrl, DESKTOP_CHROME_UA, "mp4", parseLongSafe(f.optString("contentLength", "0"))));
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private void appendAudioCandidatesFromResolved(JSObject res, List<AudioCandidate> outList) {
@@ -4791,9 +5197,17 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
 
         List<String> segUrls = new ArrayList<>();
+        String initMapUrl = "";
         URL baseUrl = new URL(manifestUrl);
         for (String line : playlistText.split("\\r?\\n")) {
             String t = line.trim();
+            if (t.startsWith("#EXT-X-MAP") && initMapUrl.isEmpty()) {
+                Matcher mm = Pattern.compile("URI=\"([^\"]+)\"").matcher(t);
+                if (mm.find()) {
+                    initMapUrl = new URL(baseUrl, mm.group(1)).toString();
+                }
+                continue;
+            }
             if (t.isEmpty() || t.startsWith("#")) continue;
             segUrls.add(new URL(baseUrl, t).toString());
         }
@@ -4802,6 +5216,30 @@ public class TanzeelatiMediaPlugin extends Plugin {
         long totalBytes = 0L;
         long startMs = System.currentTimeMillis();
         try (OutputStream out = new BufferedOutputStream(new FileOutputStream(destFile, false), 32768)) {
+            if (!initMapUrl.isEmpty()) {
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    HttpURLConnection mapConn = null;
+                    try {
+                        mapConn = openConnectionFollowingRedirects(initMapUrl, activeUa, 10000, "GET", false);
+                        if (mapConn.getResponseCode() == 200) {
+                            try (InputStream min = new BufferedInputStream(mapConn.getInputStream(), 16384)) {
+                                byte[] mbuf = new byte[16384];
+                                int mn;
+                                while ((mn = min.read(mbuf)) != -1) {
+                                    if (cancelled.get()) throw new Exception("CANCELLED");
+                                    out.write(mbuf, 0, mn);
+                                    totalBytes += mn;
+                                }
+                            }
+                            break;
+                        }
+                    } catch (Exception me) {
+                        if ("CANCELLED".equals(me.getMessage()) || cancelled.get()) throw me;
+                    } finally {
+                        if (mapConn != null) mapConn.disconnect();
+                    }
+                }
+            }
             for (int idx = 0; idx < segUrls.size(); idx++) {
                 if (cancelled.get()) throw new Exception("CANCELLED");
                 if (paused != null && paused.get()) throw new Exception("PAUSED");
@@ -5163,7 +5601,130 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
     }
 
+    private static final int[] ADTS_SAMPLE_RATES = new int[] {
+        96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350
+    };
+
+    private boolean remuxAdtsAacToM4a(File adtsFile, File outM4a) {
+        if (adtsFile == null || !adtsFile.exists() || adtsFile.length() < 16) return false;
+        MediaMuxer muxer = null;
+        boolean muxStarted = false;
+        long frameCount = 0L;
+        boolean success = false;
+        try (InputStream fis = new BufferedInputStream(new FileInputStream(adtsFile), 65536)) {
+            ByteArrayOutputStream rawHolder = new ByteArrayOutputStream((int) Math.min(adtsFile.length(), 16 * 1024 * 1024));
+            byte[] tmp = new byte[16384];
+            int n;
+            while ((n = fis.read(tmp)) != -1) {
+                rawHolder.write(tmp, 0, n);
+            }
+            byte[] data = rawHolder.toByteArray();
+            int len = data.length;
+            int pos = 0;
+
+            // Skip optional leading ID3v2 header
+            while (pos + 10 <= len && data[pos] == 'I' && data[pos + 1] == 'D' && data[pos + 2] == '3') {
+                int tagSize = ((data[pos + 6] & 0x7F) << 21)
+                    | ((data[pos + 7] & 0x7F) << 14)
+                    | ((data[pos + 8] & 0x7F) << 7)
+                    | (data[pos + 9] & 0x7F);
+                pos += 10 + tagSize;
+            }
+
+            muxer = new MediaMuxer(outM4a.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            int outTrack = -1;
+            int sampleRate = 44100;
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            ByteBuffer frameBuf = ByteBuffer.allocate(16384);
+
+            while (pos + 7 <= len) {
+                // Skip inline ID3v2 tags inserted at HLS segment boundaries if any
+                if (pos + 10 <= len && data[pos] == 'I' && data[pos + 1] == 'D' && data[pos + 2] == '3') {
+                    int tagSize = ((data[pos + 6] & 0x7F) << 21)
+                        | ((data[pos + 7] & 0x7F) << 14)
+                        | ((data[pos + 8] & 0x7F) << 7)
+                        | (data[pos + 9] & 0x7F);
+                    pos += 10 + tagSize;
+                    continue;
+                }
+                if ((data[pos] & 0xFF) != 0xFF || (data[pos + 1] & 0xF6) != 0xF0) {
+                    pos++;
+                    continue;
+                }
+
+                int protectionAbsent = data[pos + 1] & 0x01;
+                int hdrSize = protectionAbsent == 1 ? 7 : 9;
+                if (pos + hdrSize > len) break;
+
+                int profile = ((data[pos + 2] & 0xC0) >> 6) + 1;
+                if (profile < 1 || profile > 4) profile = 2;
+                int freqIdx = (data[pos + 2] & 0x3C) >> 2;
+                if (freqIdx < 0 || freqIdx >= ADTS_SAMPLE_RATES.length) {
+                    pos++;
+                    continue;
+                }
+                int chanCfg = ((data[pos + 2] & 0x01) << 2) | ((data[pos + 3] & 0xC0) >> 6);
+                if (chanCfg <= 0 || chanCfg > 7) chanCfg = 2;
+                int frameLen = ((data[pos + 3] & 0x03) << 11)
+                    | ((data[pos + 4] & 0xFF) << 3)
+                    | ((data[pos + 5] & 0xE0) >> 5);
+                if (frameLen < hdrSize || pos + frameLen > len) {
+                    pos++;
+                    continue;
+                }
+
+                if (!muxStarted) {
+                    sampleRate = ADTS_SAMPLE_RATES[freqIdx];
+                    int asc = (profile << 11) | (freqIdx << 7) | (chanCfg << 3);
+                    byte[] csd0 = new byte[] { (byte) ((asc >> 8) & 0xFF), (byte) (asc & 0xFF) };
+                    MediaFormat fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, chanCfg);
+                    fmt.setByteBuffer("csd-0", ByteBuffer.wrap(csd0));
+                    fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, profile);
+                    fmt.setInteger(MediaFormat.KEY_IS_ADTS, 0);
+                    outTrack = muxer.addTrack(fmt);
+                    muxer.start();
+                    muxStarted = true;
+                }
+
+                int payloadLen = frameLen - hdrSize;
+                if (payloadLen > 0) {
+                    if (frameBuf.capacity() < payloadLen) {
+                        frameBuf = ByteBuffer.allocate(payloadLen + 1024);
+                    }
+                    frameBuf.clear();
+                    frameBuf.put(data, pos + hdrSize, payloadLen);
+                    frameBuf.flip();
+
+                    info.offset = 0;
+                    info.size = payloadLen;
+                    info.presentationTimeUs = (frameCount * 1024L * 1_000_000L) / Math.max(8000, sampleRate);
+                    info.flags = MediaCodec.BUFFER_FLAG_KEY_FRAME;
+                    muxer.writeSampleData(outTrack, frameBuf, info);
+                    frameCount++;
+                }
+                pos += frameLen;
+            }
+            success = muxStarted && frameCount > 0 && outM4a.exists() && outM4a.length() > 512;
+            return success;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            try {
+                if (muxer != null) {
+                    if (muxStarted && frameCount > 0) muxer.stop();
+                    muxer.release();
+                }
+            } catch (Throwable ignored) {}
+            if (!success && outM4a != null && outM4a.exists()) {
+                outM4a.delete();
+            }
+        }
+    }
+
     private boolean demuxAudioToM4a(File inputMedia, File outM4a) {
+        if (isAdtsAacHeader(inputMedia) && remuxAdtsAacToM4a(inputMedia, outM4a)) {
+            return true;
+        }
         MediaExtractor extractor = new MediaExtractor();
         MediaMuxer muxer = null;
         boolean muxStarted = false;
@@ -5349,14 +5910,25 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     if (inIdx >= 0) {
                         ByteBuffer inBuf = decoder.getInputBuffer(inIdx);
                         if (inBuf != null) {
-                            int sz = extractor.readSampleData(inBuf, 0);
-                            if (sz < 0) {
-                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                                extractorDone = true;
+                            inBuf.clear();
+                            long sampleSize = -1L;
+                            try {
+                                sampleSize = extractor.getSampleSize();
+                            } catch (Throwable ignored) {}
+                            if (sampleSize > inBuf.remaining()) {
+                                boolean advanced = extractor.advance();
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, advanced ? 0 : MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                if (!advanced) extractorDone = true;
                             } else {
-                                long pts = Math.max(0L, extractor.getSampleTime());
-                                decoder.queueInputBuffer(inIdx, 0, sz, pts, 0);
-                                extractor.advance();
+                                int sz = extractor.readSampleData(inBuf, 0);
+                                if (sz < 0) {
+                                    decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                    extractorDone = true;
+                                } else {
+                                    long pts = Math.max(0L, extractor.getSampleTime());
+                                    decoder.queueInputBuffer(inIdx, 0, sz, pts, 0);
+                                    extractor.advance();
+                                }
                             }
                         }
                     }

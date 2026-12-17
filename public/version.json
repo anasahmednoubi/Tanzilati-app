@@ -1,33 +1,30 @@
 {
-  "version": "1.7.3",
-  "build": 20,
-  "date": "2026-12-12",
-  "title": "تحديث شامل: إصلاح صوت يوتيوب وبناء tanzelati.apk الموقّع وتجربة موحدة",
-  "title_ar": "تحديث شامل: إصلاح صوت يوتيوب وبناء tanzelati.apk الموقّع وتجربة موحدة",
-  "title_en": "Full Release: YouTube Audio Fix, Signed tanzelati.apk & Unified UI",
+  "version": "1.7.4",
+  "build": 21,
+  "date": "2026-12-16",
+  "title": "تحديث 1.7.4: حل نهائي لصوت يوتيوب، تبويب التنزيلات المباشر، وتصميم التحديثات الجديد",
+  "title_ar": "تحديث 1.7.4: حل نهائي لصوت يوتيوب، تبويب التنزيلات المباشر، وتصميم التحديثات الجديد",
+  "title_en": "Update 1.7.4: Definitive YouTube Audio Fix, Live Background Queue & New Update UI",
   "features": [
-    "استبدال نصوص الأزرار الرئيسية وزر الجلب بأيقونات احترافية متناسقة وتوحيد تصميم النافذة المنبثقة للمشاركة",
-    "تحديث رابط مشاركة التطبيق ليحمل ملف التثبيت tanzelati.apk مباشرة بدون كلمة Debug",
-    "إضافة توقيع ثابت وموحّد لبناء الأندرويد يتيح التحديث المباشر فوق النسخة الحالية دون إلغاء التثبيت",
-    "حل جذري لتحميل الصوت من يوتيوب (MP3 / M4A / Opus) على الأندرويد عبر أكثر من مصدر وبث iOS HLS AAC وتحويل MP3 محلياً",
-    "إصلاح أخطاء بناء Gradle ودمج مكتبة تحويل MP3 المتوافقة كلياً مع أندرويد",
-    "إضافة بطاقة تذكرة قرآنية في تبويب المزيد أسفل الإعدادات للتذكير بمراقبة الله فيما نرى ونسمع"
+    "حل نهائي لمشكلة تحميل الصوت من فيديوهات يوتيوب (MP3 / M4A / Opus) عبر إعادة تغليف بث AAC وإزالة الروابط المعطلة وإصلاح محوّل MP3 المحلي",
+    "تطوير شريط التقدم ليصبح رفيعاً وأكثر احترافية مع توهج مضيء متناسق مع لون التطبيق",
+    "إظهار جميع التنزيلات الجارية في الخلفية في الإشعارات وتبويب السجل معاً لحظة بلحظة مع شريط التقدم المضيء والسرعة والوقت المتبقي",
+    "إعادة تصميم بطاقة التحقق من التحديثات ونافذة التحديث السفلية بتصميم أنيق ومباشر",
+    "تحسين بطاقة الآية القرآنية وتضمين خط IBM Plex Sans Arabic داخل التطبيق ليعمل فوراً بدون إعادة تحميل"
   ],
   "features_ar": [
-    "استبدال نصوص الأزرار الرئيسية وزر الجلب بأيقونات احترافية متناسقة وتوحيد تصميم النافذة المنبثقة للمشاركة",
-    "تحديث رابط مشاركة التطبيق ليحمل ملف التثبيت tanzelati.apk مباشرة بدون كلمة Debug",
-    "إضافة توقيع ثابت وموحّد لبناء الأندرويد يتيح التحديث المباشر فوق النسخة الحالية دون إلغاء التثبيت",
-    "حل جذري لتحميل الصوت من يوتيوب (MP3 / M4A / Opus) على الأندرويد عبر أكثر من مصدر وبث iOS HLS AAC وتحويل MP3 محلياً",
-    "إصلاح أخطاء بناء Gradle ودمج مكتبة تحويل MP3 المتوافقة كلياً مع أندرويد",
-    "إضافة بطاقة تذكرة قرآنية في تبويب المزيد أسفل الإعدادات للتذكير بمراقبة الله فيما نرى ونسمع"
+    "حل نهائي لمشكلة تحميل الصوت من فيديوهات يوتيوب (MP3 / M4A / Opus) عبر إعادة تغليف بث AAC وإزالة الروابط المعطلة وإصلاح محوّل MP3 المحلي",
+    "تطوير شريط التقدم ليصبح رفيعاً وأكثر احترافية مع توهج مضيء متناسق مع لون التطبيق",
+    "إظهار جميع التنزيلات الجارية في الخلفية في الإشعارات وتبويب السجل معاً لحظة بلحظة مع شريط التقدم المضيء والسرعة والوقت المتبقي",
+    "إعادة تصميم بطاقة التحقق من التحديثات ونافذة التحديث السفلية بتصميم أنيق ومباشر",
+    "تحسين بطاقة الآية القرآنية وتضمين خط IBM Plex Sans Arabic داخل التطبيق ليعمل فوراً بدون إعادة تحميل"
   ],
   "features_en": [
-    "Replaced action and fetch button text with sleek unified icons and matched the share popup sheet to the app design",
-    "Updated the app share link to directly download tanzelati.apk without any Debug suffix",
-    "Configured persistent Android release signing so updates install cleanly over existing versions without uninstalling",
-    "Root fix for YouTube audio downloads (MP3 / M4A / Opus) on Android via multi-client recovery, iOS HLS AAC, and on-device MP3 encoding",
-    "Fixed Android Gradle/javac compilation and bundled an Android-safe MP3 encoder dependency free of desktop javax.sound classes",
-    "Added an Islamic accountability reminder card (Surah Al-Isra 17:36) below Settings in the More tab"
+    "Definitive fix for YouTube audio downloads (MP3 / M4A / Opus) via ADTS-to-M4A remuxing, clean InnerTube recovery, and fixed on-device MP3 encoding",
+    "Refined the progress bar to be sleeker and thinner with a glowing accent highlight",
+    "Display active and queued background downloads simultaneously in system notifications and the History tab with sleek glowing progress bars",
+    "Redesigned the update check banner and bottom sheet UI with a cleaner modern layout",
+    "Refined the Quranic reminder card and bundled IBM Plex Sans Arabic offline so it loads instantly"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

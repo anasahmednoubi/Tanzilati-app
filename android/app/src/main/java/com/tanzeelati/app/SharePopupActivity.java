@@ -68,6 +68,15 @@ public class SharePopupActivity extends AppCompatActivity {
         String audioUrl;
         String userAgent;
         boolean isAudio;
+        boolean isImage;
+        boolean isSaveAll;
+    }
+
+    private static final class CarouselEntry {
+        String type;
+        String directUrl;
+        String userAgent;
+        String sizeText;
     }
 
     private enum IconKind {
@@ -77,6 +86,7 @@ public class SharePopupActivity extends AppCompatActivity {
         OPEN_APP,
         VIDEO,
         AUDIO,
+        IMAGE,
         CHECK,
         REFRESH,
         ALERT
@@ -191,6 +201,17 @@ public class SharePopupActivity extends AppCompatActivity {
                     canvas.drawCircle(16.5f, 15.5f, 2.5f, strokePaint);
                     break;
                 }
+                case IMAGE: {
+                    rect.set(3f, 4f, 21f, 20f);
+                    canvas.drawRoundRect(rect, 2.5f, 2.5f, strokePaint);
+                    canvas.drawCircle(8.5f, 9f, 1.5f, fillPaint);
+                    path.reset();
+                    path.moveTo(21f, 15f);
+                    path.lineTo(16f, 10f);
+                    path.lineTo(6f, 20f);
+                    canvas.drawPath(path, strokePaint);
+                    break;
+                }
                 case CHECK: {
                     path.reset();
                     path.moveTo(5.5f, 12.5f);
@@ -246,7 +267,9 @@ public class SharePopupActivity extends AppCompatActivity {
 
     private final List<OptionItem> videoOptions = new ArrayList<>();
     private final List<OptionItem> audioOptions = new ArrayList<>();
-    private boolean currentModeAudio = false;
+    private final List<OptionItem> imageOptions = new ArrayList<>();
+    private final List<CarouselEntry> mediaItems = new ArrayList<>();
+    private String currentMode = "video";
     private int selectedIndex = 0;
     private int resolveEpoch = 0;
     private boolean pendingQueueFlag = false;
@@ -273,6 +296,9 @@ public class SharePopupActivity extends AppCompatActivity {
     private LinearLayout tabAudioBtn;
     private VectorIconView tabAudioIcon;
     private TextView tabAudioTxt;
+    private LinearLayout tabImageBtn;
+    private VectorIconView tabImageIcon;
+    private TextView tabImageTxt;
     private LinearLayout optionsListContainer;
     private LinearLayout summaryRow;
     private VectorIconView summaryIcon;
@@ -692,7 +718,7 @@ public class SharePopupActivity extends AppCompatActivity {
         tabVideoBtn.addView(tabVideoTxt);
         tabVideoBtn.setOnClickListener(v -> {
             if (!videoOptions.isEmpty()) {
-                currentModeAudio = false;
+                currentMode = "video";
                 selectedIndex = 0;
                 renderOptions();
             }
@@ -714,12 +740,34 @@ public class SharePopupActivity extends AppCompatActivity {
         tabAudioBtn.addView(tabAudioTxt);
         tabAudioBtn.setOnClickListener(v -> {
             if (!audioOptions.isEmpty()) {
-                currentModeAudio = true;
+                currentMode = "audio";
                 selectedIndex = 0;
                 renderOptions();
             }
         });
         modeRow.addView(tabAudioBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        tabImageBtn = new LinearLayout(this);
+        tabImageBtn.setOrientation(LinearLayout.HORIZONTAL);
+        tabImageBtn.setGravity(Gravity.CENTER);
+        tabImageBtn.setPadding(dp(8), dp(9), dp(8), dp(9));
+        tabImageIcon = new VectorIconView(this, IconKind.IMAGE, textMuted, 2.2f);
+        LinearLayout.LayoutParams tiILp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        if (isAr) tiILp.leftMargin = dp(6); else tiILp.rightMargin = dp(6);
+        tabImageBtn.addView(tabImageIcon, tiILp);
+        tabImageTxt = new TextView(this);
+        tabImageTxt.setText(isAr ? "صور" : "Photos");
+        tabImageTxt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tabImageTxt.setTypeface(null, Typeface.BOLD);
+        tabImageBtn.addView(tabImageTxt);
+        tabImageBtn.setOnClickListener(v -> {
+            if (!imageOptions.isEmpty()) {
+                currentMode = "image";
+                selectedIndex = 0;
+                renderOptions();
+            }
+        });
+        modeRow.addView(tabImageBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         resolvedContainer.addView(modeRow, mrLp);
 
         // Rectangular quality stack (.q-rect-list replica, capped up to 225dp scrollable)
@@ -894,6 +942,8 @@ public class SharePopupActivity extends AppCompatActivity {
         final int epoch = ++resolveEpoch;
         videoOptions.clear();
         audioOptions.clear();
+        imageOptions.clear();
+        mediaItems.clear();
         selectedIndex = 0;
 
         metaCard.setVisibility(View.GONE);
@@ -940,6 +990,27 @@ public class SharePopupActivity extends AppCompatActivity {
 
         videoOptions.clear();
         audioOptions.clear();
+        imageOptions.clear();
+        mediaItems.clear();
+
+        try {
+            Object rawM = info.get("mediaItems");
+            if (rawM instanceof JSArray) {
+                JSArray arr = (JSArray) rawM;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String u = o.optString("directUrl", "");
+                    if (u.isEmpty()) continue;
+                    CarouselEntry ce = new CarouselEntry();
+                    ce.type = o.optString("type", "image");
+                    ce.directUrl = u;
+                    ce.userAgent = o.optString("userAgent", "");
+                    ce.sizeText = o.optString("sizeText", "—");
+                    mediaItems.add(ce);
+                }
+            }
+        } catch (Exception ignored) {}
 
         try {
             Object rawV = info.get("videoOptions");
@@ -957,6 +1028,7 @@ public class SharePopupActivity extends AppCompatActivity {
                     item.audioUrl = o.optString("audioUrl", "");
                     item.userAgent = o.optString("userAgent", "");
                     item.isAudio = false;
+                    item.isImage = false;
                     videoOptions.add(item);
                 }
             }
@@ -978,18 +1050,68 @@ public class SharePopupActivity extends AppCompatActivity {
                     item.audioUrl = "";
                     item.userAgent = o.optString("userAgent", "");
                     item.isAudio = true;
+                    item.isImage = false;
                     audioOptions.add(item);
                 }
             }
         } catch (Exception ignored) {}
 
-        if (videoOptions.isEmpty() && audioOptions.isEmpty()) {
+        try {
+            Object rawI = info.get("imageOptions");
+            if (rawI instanceof JSArray) {
+                JSArray arr = (JSArray) rawI;
+                if (mediaItems.size() > 1 && arr.length() > 1) {
+                    OptionItem all = new OptionItem();
+                    all.key = "save_all";
+                    all.label = isAr ? ("حفظ كل الوسائط (" + mediaItems.size() + ")") : ("Save All Media (" + mediaItems.size() + ")");
+                    all.desc = isAr ? "تنزيل كافة الصور والفيديوهات دفعة واحدة" : "Download all carousel items at once";
+                    all.sizeText = mediaItems.size() + (isAr ? " ملفات" : " files");
+                    all.directUrl = mediaItems.get(0).directUrl;
+                    all.userAgent = mediaItems.get(0).userAgent;
+                    all.isAudio = false;
+                    all.isImage = true;
+                    all.isSaveAll = true;
+                    imageOptions.add(all);
+                }
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    OptionItem item = new OptionItem();
+                    item.key = o.optString("key", "img_" + (i + 1));
+                    item.label = isAr ? o.optString("labelAr", item.key) : o.optString("labelEn", item.key);
+                    item.desc = isAr ? o.optString("descAr", "") : o.optString("descEn", "");
+                    item.sizeText = o.optString("sizeText", "—");
+                    item.directUrl = o.optString("directUrl", "");
+                    item.audioUrl = "";
+                    item.userAgent = o.optString("userAgent", "");
+                    item.isAudio = false;
+                    item.isImage = true;
+                    imageOptions.add(item);
+                }
+            }
+        } catch (Exception ignored) {}
+
+        if (mediaItems.size() > 1 && !videoOptions.isEmpty()) {
+            OptionItem allV = new OptionItem();
+            allV.key = "save_all";
+            allV.label = isAr ? ("حفظ كل العناصر المتعددة (" + mediaItems.size() + ")") : ("Save All Carousel Items (" + mediaItems.size() + ")");
+            allV.desc = isAr ? "إضافة جميع الفيديوهات والصور للخلفية" : "Queue all videos & photos in background";
+            allV.sizeText = mediaItems.size() + (isAr ? " ملفات" : " files");
+            allV.directUrl = mediaItems.get(0).directUrl;
+            allV.userAgent = mediaItems.get(0).userAgent;
+            allV.isAudio = false;
+            allV.isImage = false;
+            allV.isSaveAll = true;
+            videoOptions.add(0, allV);
+        }
+
+        if (videoOptions.isEmpty() && audioOptions.isEmpty() && imageOptions.isEmpty()) {
             showError(isAr ? "لا توجد صيغ قابلة للتحميل لهذا الرابط." : "No downloadable streams found for this link.");
             return;
         }
 
         String kicker = mediaPlatform;
-        if (!mediaDuration.isEmpty()) kicker += " · " + mediaDuration;
+        if (!mediaDuration.isEmpty() && !"—".equals(mediaDuration)) kicker += " · " + mediaDuration;
         urlHostView.setText(kicker);
 
         titleView.setText(mediaTitle);
@@ -1011,12 +1133,20 @@ public class SharePopupActivity extends AppCompatActivity {
             });
         }
 
-        currentModeAudio = videoOptions.isEmpty();
+        if (!videoOptions.isEmpty()) {
+            currentMode = "video";
+        } else if (!imageOptions.isEmpty()) {
+            currentMode = "image";
+        } else {
+            currentMode = "audio";
+        }
         selectedIndex = 0;
 
         tabVideoBtn.setVisibility(videoOptions.isEmpty() ? View.GONE : View.VISIBLE);
         tabAudioBtn.setVisibility(audioOptions.isEmpty() ? View.GONE : View.VISIBLE);
-        modeRow.setVisibility((!videoOptions.isEmpty() && !audioOptions.isEmpty()) ? View.VISIBLE : View.GONE);
+        tabImageBtn.setVisibility(imageOptions.isEmpty() ? View.GONE : View.VISIBLE);
+        int visibleTabs = (videoOptions.isEmpty() ? 0 : 1) + (audioOptions.isEmpty() ? 0 : 1) + (imageOptions.isEmpty() ? 0 : 1);
+        modeRow.setVisibility(visibleTabs > 1 ? View.VISIBLE : View.GONE);
 
         resolvedContainer.setVisibility(View.VISIBLE);
         renderOptions();
@@ -1042,7 +1172,9 @@ public class SharePopupActivity extends AppCompatActivity {
     }
 
     private List<OptionItem> currentList() {
-        return currentModeAudio ? audioOptions : videoOptions;
+        if ("audio".equals(currentMode)) return audioOptions;
+        if ("image".equals(currentMode)) return imageOptions;
+        return videoOptions;
     }
 
     private void renderOptions() {
@@ -1052,14 +1184,21 @@ public class SharePopupActivity extends AppCompatActivity {
             selectedIndex = 0;
         }
 
-        // Update .mt segmented bar active pill
-        tabVideoBtn.setBackground(currentModeAudio ? null : accentButtonBg(10));
-        tabVideoTxt.setTextColor(currentModeAudio ? textMuted : Color.WHITE);
-        tabVideoIcon.setTintColor(currentModeAudio ? textMuted : Color.WHITE);
+        boolean vActive = "video".equals(currentMode);
+        boolean aActive = "audio".equals(currentMode);
+        boolean iActive = "image".equals(currentMode);
 
-        tabAudioBtn.setBackground(currentModeAudio ? accentButtonBg(10) : null);
-        tabAudioTxt.setTextColor(currentModeAudio ? Color.WHITE : textMuted);
-        tabAudioIcon.setTintColor(currentModeAudio ? Color.WHITE : textMuted);
+        tabVideoBtn.setBackground(vActive ? accentButtonBg(10) : null);
+        tabVideoTxt.setTextColor(vActive ? Color.WHITE : textMuted);
+        tabVideoIcon.setTintColor(vActive ? Color.WHITE : textMuted);
+
+        tabAudioBtn.setBackground(aActive ? accentButtonBg(10) : null);
+        tabAudioTxt.setTextColor(aActive ? Color.WHITE : textMuted);
+        tabAudioIcon.setTintColor(aActive ? Color.WHITE : textMuted);
+
+        tabImageBtn.setBackground(iActive ? accentButtonBg(10) : null);
+        tabImageTxt.setTextColor(iActive ? Color.WHITE : textMuted);
+        tabImageIcon.setTintColor(iActive ? Color.WHITE : textMuted);
 
         optionsListContainer.removeAllViews();
         for (int i = 0; i < list.size(); i++) {
@@ -1143,9 +1282,9 @@ public class SharePopupActivity extends AppCompatActivity {
         OptionItem sel = list.get(selectedIndex);
         boolean hasKnownSize = sel.sizeText != null && !sel.sizeText.isEmpty() && !"—".equals(sel.sizeText);
         String sizeDisplay = hasKnownSize ? sel.sizeText : (isAr ? "تلقائي" : "Auto");
-        String formatTag = currentModeAudio
+        String formatTag = aActive
             ? (sel.key.toUpperCase(Locale.US).startsWith("MP3") ? "MP3" : sel.key.toUpperCase(Locale.US))
-            : "MP4";
+            : (iActive || sel.isImage ? "JPG" : "MP4");
         summaryIcon.setTintColor(accentColor);
         summaryView.setText(formatTag + " · " + sel.label + " · " + sizeDisplay);
 
@@ -1192,9 +1331,47 @@ public class SharePopupActivity extends AppCompatActivity {
             safeTitle = safeTitle.substring(0, 72);
         }
 
+        if (sel.isSaveAll && !mediaItems.isEmpty()) {
+            int lastPos = 1;
+            for (int i = 0; i < mediaItems.size(); i++) {
+                CarouselEntry ce = mediaItems.get(i);
+                boolean ceImg = "image".equalsIgnoreCase(ce.type);
+                String itemExt = ceImg ? ".jpg" : ".mp4";
+                String itemMime = ceImg ? "image/jpeg" : "video/mp4";
+                String itemTitle = mediaTitle + " (" + (i + 1) + "/" + mediaItems.size() + ")";
+                String itemName = safeTitle + "_" + (i + 1) + itemExt;
+                lastPos = TanzeelatiMediaPlugin.enqueueBackgroundShareDownload(
+                    getApplicationContext(),
+                    sharedUrl,
+                    itemTitle,
+                    mediaThumb,
+                    mediaPlatform,
+                    ce.directUrl,
+                    "",
+                    ce.userAgent,
+                    "best",
+                    ce.sizeText,
+                    itemName,
+                    itemMime,
+                    ce.directUrl,
+                    false,
+                    ceImg
+                );
+            }
+            String toastAll = isAr
+                ? ("جاري حفظ " + mediaItems.size() + " ملفات في الخلفية")
+                : ("Downloading " + mediaItems.size() + " files in background (#" + lastPos + ")");
+            Toast.makeText(getApplicationContext(), toastAll, Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+
         String ext = ".mp4";
         String mime = "video/mp4";
-        if (sel.isAudio) {
+        if (sel.isImage) {
+            ext = ".jpg";
+            mime = "image/jpeg";
+        } else if (sel.isAudio) {
             if ("m4a".equalsIgnoreCase(sel.key)) {
                 ext = ".m4a";
                 mime = "audio/mp4";
@@ -1228,7 +1405,8 @@ public class SharePopupActivity extends AppCompatActivity {
             filename,
             mime,
             fallback,
-            sel.isAudio
+            sel.isAudio,
+            sel.isImage
         );
 
         String toastMsg;

@@ -1,30 +1,30 @@
 {
-  "version": "1.7.4",
-  "build": 21,
-  "date": "2026-12-16",
-  "title": "تحديث 1.7.4: حل نهائي لصوت يوتيوب، تبويب التنزيلات المباشر، وتصميم التحديثات الجديد",
-  "title_ar": "تحديث 1.7.4: حل نهائي لصوت يوتيوب، تبويب التنزيلات المباشر، وتصميم التحديثات الجديد",
-  "title_en": "Update 1.7.4: Definitive YouTube Audio Fix, Live Background Queue & New Update UI",
+  "version": "1.7.5",
+  "build": 22,
+  "date": "2026-12-17",
+  "title": "تحديث 1.7.5: تحميل الصور والألبومات ومنشورات يوتيوب، استخراج صوت أسرع، والتحكم بالتحميل من الإشعارات",
+  "title_ar": "تحديث 1.7.5: تحميل الصور والألبومات ومنشورات يوتيوب، استخراج صوت أسرع، والتحكم بالتحميل من الإشعارات",
+  "title_en": "Update 1.7.5: Photos & Multi-Media Downloads, Faster Cipher & Audio Extraction, Notification Controls & Update Alerts",
   "features": [
-    "حل نهائي لمشكلة تحميل الصوت من فيديوهات يوتيوب (MP3 / M4A / Opus) عبر إعادة تغليف بث AAC وإزالة الروابط المعطلة وإصلاح محوّل MP3 المحلي",
-    "تطوير شريط التقدم ليصبح رفيعاً وأكثر احترافية مع توهج مضيء متناسق مع لون التطبيق",
-    "إظهار جميع التنزيلات الجارية في الخلفية في الإشعارات وتبويب السجل معاً لحظة بلحظة مع شريط التقدم المضيء والسرعة والوقت المتبقي",
-    "إعادة تصميم بطاقة التحقق من التحديثات ونافذة التحديث السفلية بتصميم أنيق ومباشر",
-    "تحسين بطاقة الآية القرآنية وتضمين خط IBM Plex Sans Arabic داخل التطبيق ليعمل فوراً بدون إعادة تحميل"
+    "دعم تحميل الصور والمنشورات متعددة الوسائط (الألبومات) في X (تويتر) وإنستغرام وثريدز وفيسبوك ومنشورات يوتيوب مع زر حفظ الكل",
+    "تسريع فك تشفير وحل روابط يوتيوب عبر التخزين المؤقت وفحص المصادر بالتوازي",
+    "استخراج مسار الصوت النظيف أولاً قبل التحويل لحل مشاكل تحويل الفيديو إلى MP3 / M4A / Opus وتسريع المعالجة",
+    "إمكانية الإيقاف المؤقت والاستئناف أو الإلغاء مباشرة من شريط الإشعارات وقائمة الخلفية مع استكمال التحميل من نفس النقطة",
+    "إشعار تلقائي للمستخدم فور توفر إصدار جديد من التطبيق مع فتح نافذة التحديث مباشرة عند الضغط"
   ],
   "features_ar": [
-    "حل نهائي لمشكلة تحميل الصوت من فيديوهات يوتيوب (MP3 / M4A / Opus) عبر إعادة تغليف بث AAC وإزالة الروابط المعطلة وإصلاح محوّل MP3 المحلي",
-    "تطوير شريط التقدم ليصبح رفيعاً وأكثر احترافية مع توهج مضيء متناسق مع لون التطبيق",
-    "إظهار جميع التنزيلات الجارية في الخلفية في الإشعارات وتبويب السجل معاً لحظة بلحظة مع شريط التقدم المضيء والسرعة والوقت المتبقي",
-    "إعادة تصميم بطاقة التحقق من التحديثات ونافذة التحديث السفلية بتصميم أنيق ومباشر",
-    "تحسين بطاقة الآية القرآنية وتضمين خط IBM Plex Sans Arabic داخل التطبيق ليعمل فوراً بدون إعادة تحميل"
+    "دعم تحميل الصور والمنشورات متعددة الوسائط (الألبومات) في X (تويتر) وإنستغرام وثريدز وفيسبوك ومنشورات يوتيوب مع زر حفظ الكل",
+    "تسريع فك تشفير وحل روابط يوتيوب عبر التخزين المؤقت وفحص المصادر بالتوازي",
+    "استخراج مسار الصوت النظيف أولاً قبل التحويل لحل مشاكل تحويل الفيديو إلى MP3 / M4A / Opus وتسريع المعالجة",
+    "إمكانية الإيقاف المؤقت والاستئناف أو الإلغاء مباشرة من شريط الإشعارات وقائمة الخلفية مع استكمال التحميل من نفس النقطة",
+    "إشعار تلقائي للمستخدم فور توفر إصدار جديد من التطبيق مع فتح نافذة التحديث مباشرة عند الضغط"
   ],
   "features_en": [
-    "Definitive fix for YouTube audio downloads (MP3 / M4A / Opus) via ADTS-to-M4A remuxing, clean InnerTube recovery, and fixed on-device MP3 encoding",
-    "Refined the progress bar to be sleeker and thinner with a glowing accent highlight",
-    "Display active and queued background downloads simultaneously in system notifications and the History tab with sleek glowing progress bars",
-    "Redesigned the update check banner and bottom sheet UI with a cleaner modern layout",
-    "Refined the Quranic reminder card and bundled IBM Plex Sans Arabic offline so it loads instantly"
+    "Added photo, multi-image carousel, and multi-video support across X, Instagram, Threads, Facebook, and YouTube Community Posts with Save All",
+    "Faster YouTube cipher decryption and parallel InnerTube stream probing with smart caching",
+    "Two-stage audio extraction: strips clean audio track first before MP3/M4A/Opus conversion for rock-solid audio downloads",
+    "Interactive Pause, Resume, and Cancel controls directly inside Android notifications and the background queue",
+    "Automatic new version alerts with system notifications that open the release update sheet when tapped"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

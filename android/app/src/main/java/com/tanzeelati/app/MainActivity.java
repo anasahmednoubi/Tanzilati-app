@@ -17,6 +17,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TanzeelatiMediaPlugin.class);
         super.onCreate(savedInstanceState);
         TanzeelatiMediaPlugin.handleSharedIntent(getIntent());
+        UpdateCheckJobService.schedulePeriodic(this);
+        TanzeelatiMediaPlugin.maybeAutoCheckUpdate(this);
         requestNotificationPermissionIfNeeded();
     }
 

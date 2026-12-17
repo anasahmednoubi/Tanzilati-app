@@ -3,8 +3,10 @@ import { flushSync } from 'react-dom';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Clipboard } from '@capacitor/clipboard';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Ban,
   BookOpen,
   Check,
   ClipboardPaste,
@@ -167,11 +169,17 @@ const inferPlatformLabel = (rawUrl: string): string => {
   return 'Web';
 };
 
+type HistoryStatus = 'completed' | 'failed' | 'cancelled' | 'paused';
+
 interface HistoryEntry {
   id: string;
   n: string;
   enName?: string;
   a: boolean;
+  isImage?: boolean;
+  status?: HistoryStatus;
+  errorMsg?: string;
+  formatKey?: string;
   fresh?: boolean;
   sourceUrl?: string;
   platform?: string;
@@ -188,13 +196,25 @@ interface ActiveDownloadMeta {
   qualityLabel: string;
   sizeText?: string;
   isAudio: boolean;
+  isImage?: boolean;
   filename?: string;
+}
+
+interface MediaCarouselItem {
+  index: number;
+  type: 'video' | 'image';
+  url?: string;
+  thumbnail?: string;
+  userAgent?: string;
+  sizeText?: string;
+  sizeBytes?: number;
 }
 
 interface QueuedDownloadJob {
   id: string;
   targetUrl: string;
   isAudio: boolean;
+  isImage?: boolean;
   formatKey: string;
   title: string;
   thumbnail?: string;
@@ -212,8 +232,11 @@ interface QueuedDownloadJob {
     resolvedUrl?: string;
     fallbackStreamUrl?: string;
     fallbackAudioUrl?: string;
+    isPhotoPost?: boolean;
     videoOptions?: ServerFormatOption[];
     audioOptions?: ServerFormatOption[];
+    imageOptions?: ServerFormatOption[];
+    mediaItems?: MediaCarouselItem[];
   } | null;
 }
 
@@ -256,8 +279,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.4';
-const APP_BUILD = 21;
+const APP_VERSION = '1.7.5';
+const APP_BUILD = 22;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -317,6 +340,7 @@ interface ServerFormatOption {
   directUrl?: string;
   audioUrl?: string;
   userAgent?: string;
+  isImage?: boolean;
 }
 
 interface ServerMediaInfo {
@@ -329,8 +353,11 @@ interface ServerMediaInfo {
   platformAr: string;
   platformEn: string;
   engine: string;
+  isPhotoPost?: boolean;
   videoOptions: ServerFormatOption[];
   audioOptions: ServerFormatOption[];
+  imageOptions?: ServerFormatOption[];
+  mediaItems?: MediaCarouselItem[];
   fallbackStreamUrl?: string;
   fallbackAudioUrl?: string;
   previewUrl?: string;
@@ -360,7 +387,8 @@ interface BgQueueJob {
   platform?: string;
   sizeText?: string;
   isAudio: boolean;
-  status: 'queued' | 'downloading' | 'extracting';
+  isImage?: boolean;
+  status: 'queued' | 'downloading' | 'extracting' | 'paused';
   progress: number;
   speedMBs?: string;
   etaSec?: number;
@@ -373,6 +401,8 @@ interface TanzeelatiMediaPlugin {
   resolveMedia(options: { url: string }): Promise<ServerMediaInfo>;
   getPendingSharedUrl(): Promise<{ url: string; subject?: string }>;
   getPendingOpenTab(): Promise<{ tab?: string }>;
+  getPendingOpenUpdate(): Promise<{ openUpdate?: boolean }>;
+  showUpdateNotification(options: { version: string; build?: number; notes?: string }): Promise<{ ok: boolean }>;
   clearPendingSharedUrl(): Promise<{ ok: boolean }>;
   shareAppLink(options: {
     title?: string;
@@ -389,11 +419,14 @@ interface TanzeelatiMediaPlugin {
     qualityKey?: string;
     filename: string;
     title?: string;
+    thumbnail?: string;
+    platform?: string;
     mimeType: string;
     transcodeUrl?: string;
     fallbackUrl?: string;
     alreadyTranscoded?: boolean;
     isAudio: boolean;
+    isImage?: boolean;
     resume?: boolean;
   }): Promise<{ ok: boolean; jobId: string; filename: string; savedPath?: string; fileSize?: number }>;
   pauseDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
@@ -428,6 +461,10 @@ interface TanzeelatiMediaPlugin {
       id: string;
       n: string;
       a: boolean;
+      isImage?: boolean;
+      status?: HistoryStatus;
+      errorMsg?: string;
+      formatKey?: string;
       sourceUrl?: string;
       platform?: string;
       sizeText?: string;
@@ -437,6 +474,8 @@ interface TanzeelatiMediaPlugin {
   }>;
   getBgQueueCount(): Promise<{ count: number }>;
   getBackgroundQueueSnapshot(): Promise<{ jobs: BgQueueJob[] }>;
+  pauseBackgroundDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
+  resumeBackgroundDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   cancelBackgroundDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   addListener(
     eventName: 'downloadProgress',
@@ -457,11 +496,19 @@ interface TanzeelatiMediaPlugin {
     listenerFunc: (data: { tab?: string }) => void
   ): Promise<{ remove: () => Promise<void> }>;
   addListener(
+    eventName: 'openUpdateRequested',
+    listenerFunc: (data: { version?: string }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
     eventName: 'nativeHistoryAdded',
     listenerFunc: (data: {
       id: string;
       n: string;
       a: boolean;
+      isImage?: boolean;
+      status?: HistoryStatus;
+      errorMsg?: string;
+      formatKey?: string;
       sourceUrl?: string;
       platform?: string;
       sizeText?: string;
@@ -488,8 +535,11 @@ interface CaughtVideoInfo {
   embedUrl?: string;
   fallbackStreamUrl?: string;
   fallbackAudioUrl?: string;
+  isPhotoPost?: boolean;
   videoOptions?: ServerFormatOption[];
   audioOptions?: ServerFormatOption[];
+  imageOptions?: ServerFormatOption[];
+  mediaItems?: MediaCarouselItem[];
   source?: 'share' | 'clipboard';
 }
 
@@ -827,7 +877,7 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
     }
   }
 
-  // 3. TWITTER / X (fxtwitter first, vxtwitter backup)
+  // 3. TWITTER / X (fxtwitter first, vxtwitter backup — supports photos, videos & multi-media carousels)
   const twMatch = cleanUrl.match(/(?:twitter\.com|x\.com)\/([^/]+)\/status\/(\d+)/i);
   if (twMatch) {
     const screenName = twMatch[1];
@@ -839,13 +889,55 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
       if (fxRes.ok) {
         const fxJson = await fxRes.json();
         const tweet = fxJson?.tweet;
-        const vid = tweet?.media?.videos?.[0];
+        const vidList = Array.isArray(tweet?.media?.videos) ? tweet.media.videos : [];
+        const photoList = Array.isArray(tweet?.media?.photos) ? tweet.media.photos : [];
+        const vid = vidList[0];
         const mp4Variants = (vid?.variants || [])
           .filter((v: any) => v.content_type === 'video/mp4' && v.url)
           .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0));
         const bestVariant = mp4Variants[0];
         const bestUrl = bestVariant?.url || vid?.url;
-        if (bestUrl) {
+
+        const mediaItems: MediaCarouselItem[] = [];
+        const imageOptions: ServerFormatOption[] = [];
+
+        for (const v of vidList) {
+          const vVars = (v?.variants || [])
+            .filter((x: any) => x.content_type === 'video/mp4' && x.url)
+            .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0));
+          const vu = vVars[0]?.url || v?.url;
+          if (vu) {
+            mediaItems.push({
+              index: mediaItems.length,
+              type: 'video',
+              url: vu,
+              thumbnail: v.thumbnail_url || '',
+            });
+          }
+        }
+        photoList.forEach((p: any, idx: number) => {
+          const pu = p?.url;
+          if (pu) {
+            imageOptions.push({
+              key: `img-${idx + 1}`,
+              labelAr: photoList.length > 1 ? `صورة ${idx + 1} من ${photoList.length} (أصلية)` : 'الصورة الأصلية (HD)',
+              labelEn: photoList.length > 1 ? `Photo ${idx + 1} of ${photoList.length} (Original)` : 'Original Photo (HD)',
+              descAr: 'صورة · دقة كاملة',
+              descEn: 'Image · Full Resolution',
+              sizeText: '—',
+              directUrl: pu,
+              isImage: true,
+            });
+            mediaItems.push({
+              index: mediaItems.length,
+              type: 'image',
+              url: pu,
+              thumbnail: pu,
+            });
+          }
+        });
+
+        if (bestUrl || imageOptions.length > 0) {
           const durSec = Number(vid?.duration) || 0;
           const durStr =
             durSec > 0
@@ -858,39 +950,46 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
           const estAudioBytes = durSec > 0 ? Math.round((320 * 1000 * durSec) / 8) : 0;
           return {
             url: cleanUrl,
-            title: (tweet?.text || (isEn ? 'X Video' : 'فيديو منصة X')).slice(0, 70),
+            title: (tweet?.text || (isEn ? 'X Post' : 'منشور منصة X')).slice(0, 70),
             author: tweet?.author?.name ? `${tweet.author.name} (@${tweet.author.screen_name})` : 'X User',
             duration: durStr,
             durationSec: durSec,
-            thumbnail: vid?.thumbnail_url || '',
+            thumbnail: vid?.thumbnail_url || imageOptions[0]?.directUrl || '',
             platformAr: 'منصة X',
             platformEn: 'X Platform',
             engine: 'fxtwitter',
-            previewUrl: mp4Variants[1]?.url || bestUrl,
-            videoOptions: [
-              {
-                key: 'best',
-                labelAr: 'أفضل جودة متاحة (MP4)',
-                labelEn: 'Best Available (MP4)',
-                descAr: 'MP4 · جودة أصلية',
-                descEn: 'MP4 · Original Quality',
-                sizeText: estVideoBytes > 0 ? formatClientBytes(estVideoBytes, false) : '—',
-                sizeBytes: estVideoBytes > 0 ? estVideoBytes : undefined,
-                directUrl: bestUrl,
-              },
-            ],
-            audioOptions: [
-              {
-                key: 'mp3-320',
-                labelAr: 'MP3 – استخراج الصوت',
-                labelEn: 'MP3 – Audio Extract',
-                descAr: 'MP3 · صوت فقط',
-                descEn: 'MP3 · Audio Only',
-                sizeText: estAudioBytes > 0 ? formatClientBytes(estAudioBytes, false) : '—',
-                sizeBytes: estAudioBytes > 0 ? estAudioBytes : undefined,
-                directUrl: bestUrl,
-              },
-            ],
+            isPhotoPost: !bestUrl && imageOptions.length > 0,
+            previewUrl: bestUrl ? mp4Variants[1]?.url || bestUrl : undefined,
+            videoOptions: bestUrl
+              ? [
+                  {
+                    key: 'best',
+                    labelAr: 'أفضل جودة متاحة (MP4)',
+                    labelEn: 'Best Available (MP4)',
+                    descAr: 'MP4 · جودة أصلية',
+                    descEn: 'MP4 · Original Quality',
+                    sizeText: estVideoBytes > 0 ? formatClientBytes(estVideoBytes, false) : '—',
+                    sizeBytes: estVideoBytes > 0 ? estVideoBytes : undefined,
+                    directUrl: bestUrl,
+                  },
+                ]
+              : [],
+            audioOptions: bestUrl
+              ? [
+                  {
+                    key: 'mp3-320',
+                    labelAr: 'MP3 – استخراج الصوت',
+                    labelEn: 'MP3 – Audio Extract',
+                    descAr: 'MP3 · صوت فقط',
+                    descEn: 'MP3 · Audio Only',
+                    sizeText: estAudioBytes > 0 ? formatClientBytes(estAudioBytes, false) : '—',
+                    sizeBytes: estAudioBytes > 0 ? estAudioBytes : undefined,
+                    directUrl: bestUrl,
+                  },
+                ]
+              : [],
+            imageOptions: imageOptions.length > 0 ? imageOptions : undefined,
+            mediaItems: mediaItems.length > 0 ? mediaItems : undefined,
           };
         }
       }
@@ -902,56 +1001,113 @@ async function resolveMediaClientSide(targetUrl: string, currentLang: AppLang): 
       });
       if (res.ok) {
         const j = await res.json();
-        const media = j.media_extended?.[0];
-        const videoUrl = media?.type === 'video' ? media.url : undefined;
+        const ext = Array.isArray(j.media_extended) ? j.media_extended : [];
+        const vidMedia = ext.find((m: any) => m?.type === 'video' && m?.url);
+        const videoUrl = vidMedia?.url;
+        const photoUrls = ext.filter((m: any) => m?.type === 'image' && m?.url).map((m: any) => m.url);
+        const mediaItems: MediaCarouselItem[] = [];
         if (videoUrl) {
+          mediaItems.push({ index: 0, type: 'video', url: videoUrl, thumbnail: vidMedia?.thumbnail_url || '' });
+        }
+        const imageOptions: ServerFormatOption[] = photoUrls.map((pu: string, idx: number) => {
+          mediaItems.push({ index: mediaItems.length, type: 'image', url: pu, thumbnail: pu });
+          return {
+            key: `img-${idx + 1}`,
+            labelAr: photoUrls.length > 1 ? `صورة ${idx + 1} من ${photoUrls.length} (أصلية)` : 'الصورة الأصلية (HD)',
+            labelEn: photoUrls.length > 1 ? `Photo ${idx + 1} of ${photoUrls.length} (Original)` : 'Original Photo (HD)',
+            descAr: 'صورة · دقة كاملة',
+            descEn: 'Image · Full Resolution',
+            sizeText: '—',
+            directUrl: pu,
+            isImage: true,
+          };
+        });
+        if (videoUrl || imageOptions.length > 0) {
           return {
             url: cleanUrl,
-            title: (j.text || (isEn ? 'X / Twitter Video' : 'فيديو منصة X')).slice(0, 70),
+            title: (j.text || (isEn ? 'X / Twitter Post' : 'منشور منصة X')).slice(0, 70),
             author: j.user_name ? `${j.user_name} (@${j.user_screen_name})` : 'X User',
             duration: '—',
             durationSec: 0,
-            thumbnail: media?.thumbnail_url || '',
+            thumbnail: vidMedia?.thumbnail_url || photoUrls[0] || '',
             platformAr: 'منصة X',
             platformEn: 'X Platform',
             engine: 'vxtwitter',
+            isPhotoPost: !videoUrl && imageOptions.length > 0,
             previewUrl: videoUrl,
-            videoOptions: [
-              {
-                key: 'best',
-                labelAr: 'أفضل جودة متاحة (MP4)',
-                labelEn: 'Best Available (MP4)',
-                descAr: 'MP4 · جودة أصلية',
-                descEn: 'MP4 · Original Quality',
-                sizeText: '—',
-                directUrl: videoUrl,
-              },
-            ],
-            audioOptions: [
-              {
-                key: 'mp3-320',
-                labelAr: 'MP3 – استخراج الصوت',
-                labelEn: 'MP3 – Audio Extract',
-                descAr: 'MP3 · صوت فقط',
-                descEn: 'MP3 · Audio Only',
-                sizeText: '—',
-                directUrl: videoUrl,
-              },
-            ],
+            videoOptions: videoUrl
+              ? [
+                  {
+                    key: 'best',
+                    labelAr: 'أفضل جودة متاحة (MP4)',
+                    labelEn: 'Best Available (MP4)',
+                    descAr: 'MP4 · جودة أصلية',
+                    descEn: 'MP4 · Original Quality',
+                    sizeText: '—',
+                    directUrl: videoUrl,
+                  },
+                ]
+              : [],
+            audioOptions: videoUrl
+              ? [
+                  {
+                    key: 'mp3-320',
+                    labelAr: 'MP3 – استخراج الصوت',
+                    labelEn: 'MP3 – Audio Extract',
+                    descAr: 'MP3 · صوت فقط',
+                    descEn: 'MP3 · Audio Only',
+                    sizeText: '—',
+                    directUrl: videoUrl,
+                  },
+                ]
+              : [],
+            imageOptions: imageOptions.length > 0 ? imageOptions : undefined,
+            mediaItems: mediaItems.length > 0 ? mediaItems : undefined,
           };
         }
       }
     } catch {}
   }
 
-  // 4. DIRECT MEDIA FILES ONLY (.mp4, .mp3, etc.)
-  const isDirectMedia = /\.(mp4|m4v|mov|webm|mp3|m4a|aac|wav|ogg)($|\?)/i.test(cleanUrl);
+  // 4. DIRECT MEDIA FILES (.mp4, .mp3, .jpg, .png, .webp, etc.)
+  const isDirectImage = /\.(jpg|jpeg|png|webp|gif|avif|bmp)($|\?)/i.test(cleanUrl);
+  const isDirectMedia = isDirectImage || /\.(mp4|m4v|mov|webm|mp3|m4a|aac|wav|ogg)($|\?)/i.test(cleanUrl);
   if (!isDirectMedia) {
     return null;
   }
 
-  const isAudioExt = /\.(mp3|m4a|aac|wav|ogg)($|\?)/i.test(cleanUrl);
   const cleanTitle = cleanUrl.replace(/^https?:\/\/(www\.)?/, '').slice(0, 50);
+  if (isDirectImage) {
+    return {
+      url: cleanUrl,
+      title: cleanTitle,
+      author: isEn ? 'Direct Image Link' : 'رابط صورة مباشر',
+      duration: '—',
+      durationSec: 0,
+      thumbnail: cleanUrl,
+      platformAr: 'صورة مباشرة',
+      platformEn: 'Direct Image',
+      engine: 'direct-image',
+      isPhotoPost: true,
+      videoOptions: [],
+      audioOptions: [],
+      imageOptions: [
+        {
+          key: 'img-1',
+          labelAr: 'الصورة الأصلية (HD)',
+          labelEn: 'Original Photo (HD)',
+          descAr: 'صورة · دقة كاملة',
+          descEn: 'Image · Full Resolution',
+          sizeText: '—',
+          directUrl: cleanUrl,
+          isImage: true,
+        },
+      ],
+      mediaItems: [{ index: 0, type: 'image', url: cleanUrl, thumbnail: cleanUrl }],
+    };
+  }
+
+  const isAudioExt = /\.(mp3|m4a|aac|wav|ogg)($|\?)/i.test(cleanUrl);
   return {
     url: cleanUrl,
     title: cleanTitle,
@@ -1006,7 +1162,7 @@ const resolvePreviewSrc = (raw?: string): string | undefined => {
 };
 
 const stripMediaExt = (name: string) =>
-  name.replace(/\.(mp4|m4a|mp3|opus|webm|mkv|avi|mov)$/i, '').trim();
+  name.replace(/\.(mp4|m4a|mp3|opus|webm|mkv|avi|mov|jpg|jpeg|png|webp|gif)$/i, '').trim();
 
 const sanitizeBaseFilename = (rawTitle: string, fallback = 'tanzeelati-media') =>
   stripMediaExt(rawTitle)
@@ -1015,7 +1171,14 @@ const sanitizeBaseFilename = (rawTitle: string, fallback = 'tanzeelati-media') =
     .trim()
     .slice(0, 80) || fallback;
 
-const getPredictedExt = (isAudio: boolean, formatKey: string, _directUrl?: string) => {
+const getPredictedExt = (isAudio: boolean, formatKey: string, directUrl?: string, isImage = false) => {
+  if (isImage) {
+    const clean = (directUrl || '').split('?')[0].toLowerCase();
+    if (clean.endsWith('.png')) return 'png';
+    if (clean.endsWith('.webp')) return 'webp';
+    if (clean.endsWith('.gif')) return 'gif';
+    return 'jpg';
+  }
   if (!isAudio) return 'mp4';
   if (formatKey === 'm4a') return 'm4a';
   if (formatKey === 'opus') return 'opus';
@@ -1026,10 +1189,11 @@ const buildPredictedFilename = (
   rawTitle: string,
   isAudio: boolean,
   formatKey: string,
-  directUrl?: string
+  directUrl?: string,
+  isImage = false
 ) => {
   const safe = sanitizeBaseFilename(rawTitle);
-  const ext = getPredictedExt(isAudio, formatKey, directUrl);
+  const ext = getPredictedExt(isAudio, formatKey, directUrl, isImage);
   return `${safe}.${ext}`;
 };
 
@@ -1145,16 +1309,16 @@ export default function App() {
   const [fOpen, setFOpen] = useState(false);
   const [sOpen, setSOpen] = useState(false);
 
-  // Video Fetch & Mode
+  // Video / Audio / Photos Fetch & Mode
   const [url, setUrl] = useState('');
   const [isFetching, setIsFetching] = useState(false);
   const [isRevealed, setIsRevealed] = useState(false);
-  const [mode, setMode] = useState<'video' | 'audio'>('video');
+  const [mode, setMode] = useState<'video' | 'audio' | 'image'>('video');
   const [qv, setQv] = useState<string>(OPTIONS_I18N.ar.video[0][0]);
   const [customFilenameStem, setCustomFilenameStem] = useState('');
   const [isEditingFilename, setIsEditingFilename] = useState(false);
 
-  // Video Details in Main Card (null means prompt/default)
+  // Media Details in Main Card (null means prompt/default)
   const [customVideoMeta, setCustomVideoMeta] = useState<{
     title: string;
     author: string;
@@ -1165,8 +1329,11 @@ export default function App() {
     resolvedUrl?: string;
     fallbackStreamUrl?: string;
     fallbackAudioUrl?: string;
+    isPhotoPost?: boolean;
     videoOptions?: ServerFormatOption[];
     audioOptions?: ServerFormatOption[];
+    imageOptions?: ServerFormatOption[];
+    mediaItems?: MediaCarouselItem[];
   } | null>(null);
 
   const [mainPreviewActive, setMainPreviewActive] = useState(false);
@@ -1196,7 +1363,8 @@ export default function App() {
         isAudio: boolean,
         formatKey: string,
         overrideMeta?: QueuedDownloadJob['meta'] extends infer M ? Exclude<M, null> : never,
-        customStem?: string
+        customStem?: string,
+        isImage?: boolean
       ) => Promise<void>)
     | null
   >(null);
@@ -1211,6 +1379,7 @@ export default function App() {
     jobId: string;
     targetUrl: string;
     isAudio: boolean;
+    isImage?: boolean;
     formatKey: string;
     meta?: {
       title: string;
@@ -1220,8 +1389,11 @@ export default function App() {
       resolvedUrl?: string;
       fallbackStreamUrl?: string;
       fallbackAudioUrl?: string;
+      isPhotoPost?: boolean;
       videoOptions?: ServerFormatOption[];
       audioOptions?: ServerFormatOption[];
+      imageOptions?: ServerFormatOption[];
+      mediaItems?: MediaCarouselItem[];
     } | null;
     customStem?: string;
     title?: string;
@@ -1256,6 +1428,12 @@ export default function App() {
               : t.downloadComplete;
   const speedText = `${t.speedLabel} ${speedVal ? `${speedVal} MB/s` : '—'}`;
   const etaText = `${t.etaLabel} ${etaSec !== null ? `${etaSec} ${t.secUnit}` : '—'}`;
+
+  const [motQuoteIdx, setMotQuoteIdx] = useState<number>(() => {
+    const d = new Date();
+    return (d.getDate() + d.getHours()) % 6;
+  });
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'completed' | 'issues'>('all');
 
   // History List (persisted)
   const [history, setHistory] = useState<HistoryEntry[]>(() => {
@@ -1340,17 +1518,29 @@ export default function App() {
 
   const recordNewHistoryEntry = (entry: HistoryEntry) => {
     const entryId = sanitizeDownloadId(entry.id);
-    if (historyRef.current.some((h) => sanitizeDownloadId(h.id) === entryId)) {
-      return;
+    const nextStatus: HistoryStatus = entry.status || 'completed';
+    const existingItem = historyRef.current.find((h) => sanitizeDownloadId(h.id) === entryId);
+    if (existingItem) {
+      const existingStatus: HistoryStatus = existingItem.status || 'completed';
+      if (existingStatus === nextStatus || existingStatus === 'completed') {
+        return;
+      }
     }
+
     const activeUser = firebaseUserRef.current;
-    const canCloudSync = Boolean(activeUser && activeUser.emailVerified);
+    const isCompleted = nextStatus === 'completed';
+    const canCloudSync = Boolean(isCompleted && activeUser && activeUser.emailVerified);
     const normalized: HistoryEntry = {
       ...entry,
+      status: nextStatus,
       createdAtMs: entry.createdAtMs || Date.now(),
       synced: false,
     };
-    setHistory((prev) => [normalized, ...prev]);
+
+    setHistory((prev) => {
+      const withoutSame = prev.filter((h) => sanitizeDownloadId(h.id) !== entryId);
+      return [normalized, ...withoutSame];
+    });
 
     if (canCloudSync && activeUser) {
       setIsSyncingCloud(true);
@@ -1435,7 +1625,12 @@ export default function App() {
         if (!meta.fromCache && !hasMergedLocalOnLoginRef.current) {
           hasMergedLocalOnLoginRef.current = true;
           const localToUpload = existingLocal
-            .filter((item) => !item.synced && !cloudIds.has(sanitizeDownloadId(item.id)))
+            .filter(
+              (item) =>
+                (item.status || 'completed') === 'completed' &&
+                !item.synced &&
+                !cloudIds.has(sanitizeDownloadId(item.id))
+            )
             .map((item) => toCloudDownload(item));
 
           if (localToUpload.length > 0) {
@@ -1474,6 +1669,7 @@ export default function App() {
           n: r.name,
           enName: r.enName,
           a: r.isAudio,
+          status: 'completed',
           fresh: freshIds.has(r.id),
           sourceUrl: r.sourceUrl,
           platform: r.platform,
@@ -1483,9 +1679,13 @@ export default function App() {
           synced: true,
         }));
 
-        // Preserve ONLY genuinely unsynced local entries; already-synced items removed on another device stay deleted.
+        // Preserve unsynced local entries AND failed/cancelled/paused local items; completed synced items removed on another device stay deleted.
         const pendingLocals = existingLocal
-          .filter((item) => !item.synced && !cloudIds.has(sanitizeDownloadId(item.id)))
+          .filter(
+            (item) =>
+              (!item.synced && !cloudIds.has(sanitizeDownloadId(item.id))) ||
+              (item.status && item.status !== 'completed')
+          )
           .map((item) => ({
             ...item,
             createdAtMs: item.createdAtMs || Date.now(),
@@ -1563,7 +1763,7 @@ export default function App() {
 
   // --- Clipboard & Share Sheet Catcher State ---
   const [caughtVideo, setCaughtVideo] = useState<CaughtVideoInfo | null>(null);
-  const [caughtMode, setCaughtMode] = useState<'video' | 'audio'>('video');
+  const [caughtMode, setCaughtMode] = useState<'video' | 'audio' | 'image'>('video');
   const [caughtQuality, setCaughtQuality] = useState<string>(OPTIONS_I18N.ar.video[0][0]);
   const [caughtPreviewActive, setCaughtPreviewActive] = useState(false);
   const [caughtPreviewMode, setCaughtPreviewMode] = useState<'video' | 'embed' | 'none'>('video');
@@ -1643,6 +1843,41 @@ export default function App() {
     return { titleAr, titleEn, featuresAr, featuresEn };
   };
 
+  const notifyUserAboutUpdate = (nextUpdate: UpdateInfo) => {
+    try {
+      const notifiedVer = localStorage.getItem('tz_notified_update_ver');
+      if (notifiedVer === nextUpdate.version) return;
+      localStorage.setItem('tz_notified_update_ver', nextUpdate.version);
+    } catch {}
+
+    const curT = UI_TEXT[langRef.current];
+    const featList = langRef.current === 'ar' ? nextUpdate.featuresAr : nextUpdate.featuresEn;
+    const summaryNotes = featList.slice(0, 3).join(' • ');
+
+    if (Capacitor.isNativePlatform()) {
+      TanzeelatiMedia.showUpdateNotification({
+        version: nextUpdate.version,
+        build: nextUpdate.build || APP_BUILD,
+        notes: summaryNotes,
+      }).catch(() => {});
+      return;
+    }
+
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const n = new Notification(curT.updateNotifTitle(nextUpdate.version), {
+          body: curT.updateNotifBody,
+        });
+        n.onclick = () => {
+          try {
+            window.focus();
+          } catch {}
+          setUpdateDialogOpen(true);
+        };
+      }
+    } catch {}
+  };
+
   const checkForUpdates = async (manual = false) => {
     if (updateStatus === 'checking' || updateStatus === 'updating') return;
     if (manual) setUpdateDialogOpen(true);
@@ -1715,6 +1950,7 @@ export default function App() {
           if (!manual) {
             const curT = UI_TEXT[langRef.current];
             triggerToast(curT.updateAvailToastTitle, curT.updateAvailToastBody(nextUpdate.version));
+            notifyUserAboutUpdate(nextUpdate);
           }
           return;
         }
@@ -1749,6 +1985,7 @@ export default function App() {
           if (!manual) {
             const curT = UI_TEXT[langRef.current];
             triggerToast(curT.updateAvailToastTitle, curT.updateAvailToastBody(nextUpdate.version));
+            notifyUserAboutUpdate(nextUpdate);
           }
           return;
         }
@@ -1801,6 +2038,7 @@ export default function App() {
               curT.updateAvailToastTitle,
               langRef.current === 'ar' ? nextUpdate.featuresAr[0] : nextUpdate.featuresEn[0]
             );
+            notifyUserAboutUpdate(nextUpdate);
           }
           return;
         }
@@ -1974,7 +2212,10 @@ export default function App() {
       .then((real) => {
         if (
           !real ||
-          ((real.videoOptions?.length || 0) === 0 && (real.audioOptions?.length || 0) === 0)
+          ((real.videoOptions?.length || 0) === 0 &&
+            (real.audioOptions?.length || 0) === 0 &&
+            (real.imageOptions?.length || 0) === 0 &&
+            (real.mediaItems?.length || 0) === 0)
         ) {
           return;
         }
@@ -1992,14 +2233,20 @@ export default function App() {
                 embedUrl: real.embedUrl,
                 fallbackStreamUrl: real.fallbackStreamUrl,
                 fallbackAudioUrl: real.fallbackAudioUrl,
+                isPhotoPost: real.isPhotoPost,
                 videoOptions: real.videoOptions,
                 audioOptions: real.audioOptions,
+                imageOptions: real.imageOptions,
+                mediaItems: real.mediaItems,
                 source,
               }
             : prev
         );
         setCaughtPreviewMode(real.previewUrl ? 'video' : real.embedUrl ? 'embed' : 'none');
-        if (real.videoOptions.length > 0) {
+        if (real.isPhotoPost || (real.videoOptions.length === 0 && (real.imageOptions?.length || 0) > 0)) {
+          setCaughtMode('image');
+          setCaughtQuality(real.imageOptions?.[0]?.key || 'img-1');
+        } else if (real.videoOptions.length > 0) {
           setCaughtMode('video');
           setCaughtQuality(real.videoOptions[0].key);
         } else if (real.audioOptions.length > 0) {
@@ -2079,6 +2326,7 @@ export default function App() {
     // 2. Native Android ACTION_SEND Share Sheet (cold start + warm onNewIntent) + SharePopupActivity history drain + live background queue
     let shareListenerHandle: { remove: () => Promise<void> } | null = null;
     let openTabListenerHandle: { remove: () => Promise<void> } | null = null;
+    let openUpdateListenerHandle: { remove: () => Promise<void> } | null = null;
     let nativeHistListenerHandle: { remove: () => Promise<void> } | null = null;
     let bgQueueListenerHandle: { remove: () => Promise<void> } | null = null;
     let prevBgCount = 0;
@@ -2094,6 +2342,10 @@ export default function App() {
               id: it.id,
               n: it.n,
               a: Boolean(it.a),
+              isImage: Boolean(it.isImage),
+              status: it.status || 'completed',
+              errorMsg: it.errorMsg,
+              formatKey: it.formatKey,
               fresh: true,
               sourceUrl: it.sourceUrl,
               platform: it.platform,
@@ -2106,8 +2358,28 @@ export default function App() {
         .catch(() => {});
     };
 
+    const isSameBgJobs = (a: BgQueueJob[], b: BgQueueJob[]) => {
+      if (a === b) return true;
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i += 1) {
+        const x = a[i];
+        const y = b[i];
+        if (
+          x.jobId !== y.jobId ||
+          x.status !== y.status ||
+          Math.floor(x.progress || 0) !== Math.floor(y.progress || 0) ||
+          x.speedMBs !== y.speedMBs ||
+          x.etaSec !== y.etaSec ||
+          x.cancelling !== y.cancelling
+        ) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     const applyBgSnapshot = (nextJobs: BgQueueJob[]) => {
-      setBgJobs(nextJobs);
+      setBgJobs((prev) => (isSameBgJobs(prev, nextJobs) ? prev : nextJobs));
       if (nextJobs.length < prevBgCount) {
         drainNativePopupHistory();
       }
@@ -2123,6 +2395,12 @@ export default function App() {
         .catch(() => {});
     };
 
+    const triggerUpdateSheetFromNotification = () => {
+      setCurTab('H');
+      setUpdateDialogOpen(true);
+      void checkForUpdates(true);
+    };
+
     const handleResumeOrFocus = () => {
       checkClipboard(true);
       drainNativePopupHistory();
@@ -2132,6 +2410,13 @@ export default function App() {
           .then((res) => {
             if (res?.tab === 'S' || res?.tab === 'D' || res?.tab === 'W' || res?.tab === 'H') {
               setCurTab(res.tab);
+            }
+          })
+          .catch(() => {});
+        TanzeelatiMedia.getPendingOpenUpdate()
+          .then((res) => {
+            if (res?.openUpdate) {
+              triggerUpdateSheetFromNotification();
             }
           })
           .catch(() => {});
@@ -2150,6 +2435,14 @@ export default function App() {
         .then((res) => {
           if (res?.tab === 'S' || res?.tab === 'D' || res?.tab === 'W' || res?.tab === 'H') {
             setCurTab(res.tab);
+          }
+        })
+        .catch(() => {});
+
+      TanzeelatiMedia.getPendingOpenUpdate()
+        .then((res) => {
+          if (res?.openUpdate) {
+            triggerUpdateSheetFromNotification();
           }
         })
         .catch(() => {});
@@ -2187,12 +2480,24 @@ export default function App() {
         })
         .catch(() => {});
 
+      TanzeelatiMedia.addListener('openUpdateRequested', () => {
+        triggerUpdateSheetFromNotification();
+      })
+        .then((handle) => {
+          openUpdateListenerHandle = handle;
+        })
+        .catch(() => {});
+
       TanzeelatiMedia.addListener('nativeHistoryAdded', (it) => {
         if (it?.id && it?.n) {
           recordNewHistoryEntry({
             id: it.id,
             n: it.n,
             a: Boolean(it.a),
+            isImage: Boolean(it.isImage),
+            status: it.status || 'completed',
+            errorMsg: it.errorMsg,
+            formatKey: it.formatKey,
             fresh: true,
             sourceUrl: it.sourceUrl,
             platform: it.platform,
@@ -2221,6 +2526,7 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleResumeOrFocus);
       shareListenerHandle?.remove().catch(() => {});
       openTabListenerHandle?.remove().catch(() => {});
+      openUpdateListenerHandle?.remove().catch(() => {});
       nativeHistListenerHandle?.remove().catch(() => {});
       bgQueueListenerHandle?.remove().catch(() => {});
     };
@@ -2248,6 +2554,10 @@ export default function App() {
                       id: it.id,
                       n: it.n,
                       a: Boolean(it.a),
+                      isImage: Boolean(it.isImage),
+                      status: it.status || 'completed',
+                      errorMsg: it.errorMsg,
+                      formatKey: it.formatKey,
                       fresh: true,
                       sourceUrl: it.sourceUrl,
                       platform: it.platform,
@@ -2258,6 +2568,25 @@ export default function App() {
                   }
                 })
                 .catch(() => {});
+            }
+            if (prev.length === next.length) {
+              let same = true;
+              for (let i = 0; i < prev.length; i += 1) {
+                const a = prev[i];
+                const b = next[i];
+                if (
+                  a.jobId !== b.jobId ||
+                  a.status !== b.status ||
+                  Math.floor(a.progress || 0) !== Math.floor(b.progress || 0) ||
+                  a.speedMBs !== b.speedMBs ||
+                  a.etaSec !== b.etaSec ||
+                  a.cancelling !== b.cancelling
+                ) {
+                  same = false;
+                  break;
+                }
+              }
+              if (same) return prev;
             }
             return next;
           });
@@ -2615,6 +2944,36 @@ export default function App() {
     } catch {}
   };
 
+  const handlePauseBgJob = (jobId: string) => {
+    if (!Capacitor.isNativePlatform()) return;
+    setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, status: 'paused' } : j)));
+    TanzeelatiMedia.pauseBackgroundDownload({ jobId })
+      .then(() => {
+        const curT = UI_TEXT[langRef.current];
+        triggerToast(curT.appName, curT.bgPausedToast, 'bell');
+        return TanzeelatiMedia.getBackgroundQueueSnapshot();
+      })
+      .then((res) => {
+        if (res) setBgJobs(Array.isArray(res.jobs) ? res.jobs : []);
+      })
+      .catch(() => {});
+  };
+
+  const handleResumeBgJob = (jobId: string) => {
+    if (!Capacitor.isNativePlatform()) return;
+    setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, status: 'downloading' } : j)));
+    TanzeelatiMedia.resumeBackgroundDownload({ jobId })
+      .then(() => {
+        const curT = UI_TEXT[langRef.current];
+        triggerToast(curT.appName, curT.bgResumedToast, 'check');
+        return TanzeelatiMedia.getBackgroundQueueSnapshot();
+      })
+      .then((res) => {
+        if (res) setBgJobs(Array.isArray(res.jobs) ? res.jobs : []);
+      })
+      .catch(() => {});
+  };
+
   const handleCancelBgJob = (jobId: string) => {
     if (!Capacitor.isNativePlatform()) return;
     setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, cancelling: true } : j)));
@@ -2652,6 +3011,10 @@ export default function App() {
               id: it.id,
               n: it.n,
               a: Boolean(it.a),
+              isImage: Boolean(it.isImage),
+              status: it.status || 'completed',
+              errorMsg: it.errorMsg,
+              formatKey: it.formatKey,
               fresh: true,
               sourceUrl: it.sourceUrl,
               platform: it.platform,
@@ -2725,25 +3088,28 @@ export default function App() {
   useEffect(() => {
     let sx: number | null = null;
     let sy = 0;
+    let startTarget: Element | null = null;
     let ok = true;
     const hScroll = (start: Element | null) => {
       let cur = start as HTMLElement | null;
       while (cur && cur !== document.body) {
-        const cs = window.getComputedStyle(cur);
-        if ((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && cur.scrollWidth > cur.clientWidth + 2) {
-          return true;
+        if (cur.scrollWidth > cur.clientWidth + 2) {
+          const cs = window.getComputedStyle(cur);
+          if (cs.overflowX === 'auto' || cs.overflowX === 'scroll') {
+            return true;
+          }
         }
         cur = cur.parentElement;
       }
       return false;
     };
     const onStart = (e: TouchEvent) => {
-      const targetEl = e.target as HTMLElement;
-      ok =
-        !(
-          targetEl.closest &&
-          targetEl.closest('input,textarea,select,.sheet-container,.sheet-backdrop,.dlg-backdrop,.upd-sheet')
-        ) && !hScroll(targetEl);
+      const targetEl = e.target as HTMLElement | null;
+      startTarget = targetEl;
+      ok = !(
+        targetEl?.closest &&
+        targetEl.closest('input,textarea,select,.sheet-container,.sheet-backdrop,.dlg-backdrop,.upd-sheet')
+      );
       sx = e.touches[0].clientX;
       sy = e.touches[0].clientY;
     };
@@ -2751,8 +3117,11 @@ export default function App() {
       if (sx === null) return;
       const dx = e.changedTouches[0].clientX - sx;
       const dy = e.changedTouches[0].clientY - sy;
+      const el = startTarget;
       sx = null;
+      startTarget = null;
       if (!ok || Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.3) return;
+      if (hScroll(el)) return;
       const order = ['D', 'S', 'W', 'H'] as const;
       const i = order.indexOf(curTabRef.current);
       const forward = langRef.current === 'en' ? dx < 0 : dx > 0;
@@ -2769,8 +3138,24 @@ export default function App() {
 
   // Active quality options (strictly from resolved media metadata — never show dummy options without a link)
   const activeQualityList = (): [string, string, string, string][] => {
-    const primary = mode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
-    const secondary = mode === 'video' ? customVideoMeta?.audioOptions : customVideoMeta?.videoOptions;
+    const primary =
+      mode === 'image'
+        ? customVideoMeta?.imageOptions
+        : mode === 'video'
+          ? customVideoMeta?.videoOptions
+          : customVideoMeta?.audioOptions;
+    const secondary =
+      mode === 'image'
+        ? customVideoMeta?.videoOptions?.length
+          ? customVideoMeta.videoOptions
+          : customVideoMeta?.audioOptions
+        : mode === 'video'
+          ? customVideoMeta?.audioOptions?.length
+            ? customVideoMeta.audioOptions
+            : customVideoMeta?.imageOptions
+          : customVideoMeta?.videoOptions?.length
+            ? customVideoMeta.videoOptions
+            : customVideoMeta?.imageOptions;
     const serverList = primary && primary.length > 0 ? primary : secondary;
     if (serverList && serverList.length > 0) {
       return serverList.map((o) => [
@@ -2795,9 +3180,14 @@ export default function App() {
   const getQualityLabel = (val: string) => getQualityTuple(val)[1];
 
   // Mode Change
-  const handleModeChange = (newMode: 'video' | 'audio') => {
+  const handleModeChange = (newMode: 'video' | 'audio' | 'image') => {
     setMode(newMode);
-    const serverList = newMode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
+    const serverList =
+      newMode === 'image'
+        ? customVideoMeta?.imageOptions
+        : newMode === 'video'
+          ? customVideoMeta?.videoOptions
+          : customVideoMeta?.audioOptions;
     if (serverList && serverList.length > 0) {
       setQv(serverList[0].key);
     } else {
@@ -2830,8 +3220,11 @@ export default function App() {
       resolvedUrl: info.url,
       fallbackStreamUrl: info.fallbackStreamUrl,
       fallbackAudioUrl: info.fallbackAudioUrl,
+      isPhotoPost: info.isPhotoPost,
       videoOptions: info.videoOptions,
       audioOptions: info.audioOptions,
+      imageOptions: info.imageOptions,
+      mediaItems: info.mediaItems,
     });
     setCustomFilenameStem('');
     setIsEditingFilename(false);
@@ -2839,15 +3232,27 @@ export default function App() {
 
     const hasVid = (info.videoOptions?.length || 0) > 0;
     const hasAud = (info.audioOptions?.length || 0) > 0;
-    let nextMode: 'video' | 'audio' = mode;
-    if (nextMode === 'video' && !hasVid && hasAud) {
-      nextMode = 'audio';
-      setMode('audio');
-    } else if (nextMode === 'audio' && !hasAud && hasVid) {
-      nextMode = 'video';
-      setMode('video');
+    const hasImg = (info.imageOptions?.length || 0) > 0;
+    let nextMode: 'video' | 'audio' | 'image' = mode;
+    if (info.isPhotoPost || (!hasVid && !hasAud && hasImg)) {
+      nextMode = 'image';
+      setMode('image');
+    } else if (nextMode === 'image' && !hasImg) {
+      nextMode = hasVid ? 'video' : 'audio';
+      setMode(nextMode);
+    } else if (nextMode === 'video' && !hasVid) {
+      nextMode = hasAud ? 'audio' : hasImg ? 'image' : 'video';
+      setMode(nextMode);
+    } else if (nextMode === 'audio' && !hasAud) {
+      nextMode = hasVid ? 'video' : hasImg ? 'image' : 'audio';
+      setMode(nextMode);
     }
-    const list = nextMode === 'video' ? info.videoOptions : info.audioOptions;
+    const list =
+      nextMode === 'image'
+        ? info.imageOptions
+        : nextMode === 'video'
+          ? info.videoOptions
+          : info.audioOptions;
     if (list && list.length > 0) {
       setQv(list[0].key);
     }
@@ -2944,7 +3349,13 @@ export default function App() {
     if (epoch !== resolveEpochRef.current) return;
     setIsFetching(false);
 
-    if (!info || ((info.videoOptions?.length || 0) === 0 && (info.audioOptions?.length || 0) === 0)) {
+    if (
+      !info ||
+      ((info.videoOptions?.length || 0) === 0 &&
+        (info.audioOptions?.length || 0) === 0 &&
+        (info.imageOptions?.length || 0) === 0 &&
+        (info.mediaItems?.length || 0) === 0)
+    ) {
       setCustomVideoMeta(null);
       setIsRevealed(false);
       triggerToast(t.warningTitle, t.fetchErrorBody, 'bell');
@@ -3013,9 +3424,11 @@ export default function App() {
     let upstreamCt = resume && params.upstreamCt ? params.upstreamCt : '';
     clientActionRef.current = 'none';
 
+    const jobId = activeSessionRef.current?.jobId || `cli_${Date.now().toString(36)}`;
+    activeJobIdRef.current = jobId;
     activeSessionRef.current = {
       engine: 'client',
-      jobId: activeSessionRef.current?.jobId || `cli_${Date.now().toString(36)}`,
+      jobId,
       targetUrl: cleanTarget,
       isAudio,
       formatKey,
@@ -3168,9 +3581,11 @@ export default function App() {
 
       const curT = UI_TEXT[langRef.current];
       const newEntry: HistoryEntry = {
-        id: uid(),
+        id: jobId,
         n: finalFilename,
         a: isAudio,
+        status: 'completed',
+        formatKey,
         fresh: true,
         sourceUrl: cleanTarget,
         platform: inferPlatformLabel(cleanTarget),
@@ -3184,11 +3599,25 @@ export default function App() {
     } catch {
       const action = clientActionRef.current as 'none' | 'pause' | 'cancel';
       clientActionRef.current = 'none';
+      const curT = UI_TEXT[langRef.current];
       if (action === 'pause') {
         setIsDownloading(false);
         setDlPhase('paused');
         setSpeedVal(null);
         setEtaSec(null);
+        recordNewHistoryEntry({
+          id: jobId,
+          n: filename,
+          a: isAudio,
+          status: 'paused',
+          formatKey,
+          fresh: true,
+          sourceUrl: cleanTarget,
+          platform: inferPlatformLabel(cleanTarget),
+          sizeText: selectedSizeText,
+          thumb: thumbnail,
+          createdAtMs: Date.now(),
+        });
         return;
       }
       if (action === 'cancel') {
@@ -3198,6 +3627,19 @@ export default function App() {
         setDlPhase('cancelled');
         setSpeedVal(null);
         setEtaSec(null);
+        recordNewHistoryEntry({
+          id: jobId,
+          n: filename,
+          a: isAudio,
+          status: 'cancelled',
+          formatKey,
+          fresh: true,
+          sourceUrl: cleanTarget,
+          platform: inferPlatformLabel(cleanTarget),
+          sizeText: selectedSizeText,
+          thumb: thumbnail,
+          createdAtMs: Date.now(),
+        });
         return;
       }
       activeJobIdRef.current = null;
@@ -3207,7 +3649,20 @@ export default function App() {
       setProgress(0);
       setSpeedVal(null);
       setEtaSec(null);
-      const curT = UI_TEXT[langRef.current];
+      recordNewHistoryEntry({
+        id: jobId,
+        n: filename,
+        a: isAudio,
+        status: 'failed',
+        errorMsg: curT.downloadErrorBody,
+        formatKey,
+        fresh: true,
+        sourceUrl: cleanTarget,
+        platform: inferPlatformLabel(cleanTarget),
+        sizeText: selectedSizeText,
+        thumb: thumbnail,
+        createdAtMs: Date.now(),
+      });
       triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
       processNextInQueue();
     }
@@ -3218,7 +3673,8 @@ export default function App() {
     targetUrl: string,
     isAudio: boolean,
     formatKey: string,
-    customStem?: string
+    customStem?: string,
+    isImage = false
   ) => {
     const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
     let meta = customVideoMeta;
@@ -3231,23 +3687,41 @@ export default function App() {
           duration: resolved.duration,
           thumbnail: resolved.thumbnail,
           resolvedUrl: resolved.url,
+          isPhotoPost: resolved.isPhotoPost,
           videoOptions: resolved.videoOptions,
           audioOptions: resolved.audioOptions,
+          imageOptions: resolved.imageOptions,
+          mediaItems: resolved.mediaItems,
         };
         setCustomVideoMeta(meta);
       }
     }
 
-    const effectiveTitle = (customStem || '').trim() || meta?.title || (isAudio ? 'audio' : 'video');
-    const cleanExt = isAudio ? (formatKey === 'm4a' ? 'm4a' : formatKey === 'opus' ? 'opus' : 'mp3') : 'mp4';
-    const safeTitle = sanitizeBaseFilename(effectiveTitle);
-    const filename = `${safeTitle}.${cleanExt}`;
-
-    const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
+    const effectiveTitle =
+      (customStem || '').trim() ||
+      meta?.title ||
+      (isImage ? 'photo' : isAudio ? 'audio' : 'video');
+    const optionsList = isImage
+      ? meta?.imageOptions
+      : isAudio
+        ? meta?.audioOptions
+        : meta?.videoOptions;
     const selectedOption = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
     const directMediaUrl =
       selectedOption?.directUrl ||
-      (isAudio ? meta?.fallbackAudioUrl || meta?.fallbackStreamUrl : meta?.fallbackStreamUrl);
+      (isImage
+        ? meta?.mediaItems?.find((m) => m.type === 'image' && m.url)?.url
+        : isAudio
+          ? meta?.fallbackAudioUrl || meta?.fallbackStreamUrl
+          : meta?.fallbackStreamUrl);
+
+    const filename = buildPredictedFilename(
+      effectiveTitle,
+      isAudio,
+      formatKey,
+      directMediaUrl,
+      isImage
+    );
 
     if (!directMediaUrl) {
       activeJobIdRef.current = null;
@@ -3258,6 +3732,24 @@ export default function App() {
       setSpeedVal(null);
       setEtaSec(null);
       const curT = UI_TEXT[langRef.current];
+      recordNewHistoryEntry({
+        id: `err_${uid()}`,
+        n: filename,
+        a: isAudio,
+        isImage,
+        status: 'failed',
+        errorMsg: curT.downloadErrorBody,
+        formatKey,
+        fresh: true,
+        sourceUrl: cleanTarget,
+        platform: inferPlatformLabel(cleanTarget),
+        sizeText:
+          selectedOption?.sizeText && selectedOption.sizeText !== '—'
+            ? selectedOption.sizeText
+            : undefined,
+        thumb: meta?.thumbnail,
+        createdAtMs: Date.now(),
+      });
       triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
       processNextInQueue();
       return;
@@ -3266,7 +3758,9 @@ export default function App() {
     const curLang = langRef.current;
     const optLabel =
       (curLang === 'ar' ? selectedOption?.labelAr : selectedOption?.labelEn) ||
-      OPTIONS_I18N[curLang][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
+      OPTIONS_I18N[curLang][isImage ? 'image' : isAudio ? 'audio' : 'video'].find(
+        (o) => o[0] === formatKey
+      )?.[1] ||
       formatKey;
     const selectedSizeText =
       selectedOption?.sizeText && selectedOption.sizeText !== '—' ? selectedOption.sizeText : undefined;
@@ -3277,6 +3771,7 @@ export default function App() {
       qualityLabel: optLabel,
       sizeText: selectedSizeText,
       isAudio,
+      isImage,
       filename,
     });
     setShowRes(false);
@@ -3289,7 +3784,7 @@ export default function App() {
     await runClientDirectDownload({
       directMediaUrl,
       cleanTarget,
-      isAudio,
+      isAudio: isImage ? false : isAudio,
       formatKey,
       effectiveTitle,
       filename,
@@ -3315,6 +3810,7 @@ export default function App() {
       fallbackUrl?: string;
       alreadyTranscoded?: boolean;
       isAudio: boolean;
+      isImage?: boolean;
       selectedSizeText?: string;
       meta?: {
         title: string;
@@ -3324,8 +3820,11 @@ export default function App() {
         resolvedUrl?: string;
         fallbackStreamUrl?: string;
         fallbackAudioUrl?: string;
+        isPhotoPost?: boolean;
         videoOptions?: ServerFormatOption[];
         audioOptions?: ServerFormatOption[];
+        imageOptions?: ServerFormatOption[];
+        mediaItems?: MediaCarouselItem[];
       } | null;
       customStem?: string;
     },
@@ -3344,6 +3843,7 @@ export default function App() {
       fallbackUrl,
       alreadyTranscoded,
       isAudio,
+      isImage,
       selectedSizeText,
       meta,
       customStem,
@@ -3355,6 +3855,7 @@ export default function App() {
       jobId,
       targetUrl: cleanTarget,
       isAudio,
+      isImage,
       formatKey,
       meta,
       customStem,
@@ -3396,11 +3897,14 @@ export default function App() {
         qualityKey: formatKey,
         filename,
         title: (customStem || '').trim() || meta?.title || filename,
+        thumbnail: meta?.thumbnail,
+        platform: inferPlatformLabel(cleanTarget),
         mimeType,
         transcodeUrl,
         fallbackUrl,
         alreadyTranscoded,
         isAudio,
+        isImage: Boolean(isImage),
         resume,
       });
 
@@ -3417,9 +3921,12 @@ export default function App() {
       setActiveDlMeta((prev) => (prev ? { ...prev, filename: entryName } : prev));
       const curT = UI_TEXT[langRef.current];
       const newEntry: HistoryEntry = {
-        id: uid(),
+        id: jobId || uid(),
         n: entryName,
         a: isAudio,
+        isImage: Boolean(isImage),
+        status: 'completed',
+        formatKey,
         fresh: true,
         sourceUrl: cleanTarget,
         platform: inferPlatformLabel(cleanTarget),
@@ -3439,6 +3946,20 @@ export default function App() {
         setSpeedVal(null);
         setEtaSec(null);
         setDlPhase('paused');
+        recordNewHistoryEntry({
+          id: jobId,
+          n: filename,
+          a: isAudio,
+          isImage: Boolean(isImage),
+          status: 'paused',
+          formatKey,
+          fresh: true,
+          sourceUrl: cleanTarget,
+          platform: inferPlatformLabel(cleanTarget),
+          sizeText: selectedSizeText,
+          thumb: meta?.thumbnail,
+          createdAtMs: Date.now(),
+        });
         return 'paused';
       }
       if (msg === 'CANCELLED') {
@@ -3448,6 +3969,20 @@ export default function App() {
         setSpeedVal(null);
         setEtaSec(null);
         setDlPhase('cancelled');
+        recordNewHistoryEntry({
+          id: jobId,
+          n: filename,
+          a: isAudio,
+          isImage: Boolean(isImage),
+          status: 'cancelled',
+          formatKey,
+          fresh: true,
+          sourceUrl: cleanTarget,
+          platform: inferPlatformLabel(cleanTarget),
+          sizeText: selectedSizeText,
+          thumb: meta?.thumbnail,
+          createdAtMs: Date.now(),
+        });
         return 'cancelled';
       }
       return 'error';
@@ -3461,6 +3996,7 @@ export default function App() {
     title: string;
     cleanTarget: string;
     isAudio: boolean;
+    isImage?: boolean;
     formatKey: string;
     meta?: {
       title: string;
@@ -3468,12 +4004,15 @@ export default function App() {
       duration: string;
       thumbnail?: string;
       resolvedUrl?: string;
+      isPhotoPost?: boolean;
       videoOptions?: ServerFormatOption[];
       audioOptions?: ServerFormatOption[];
+      imageOptions?: ServerFormatOption[];
+      mediaItems?: MediaCarouselItem[];
     } | null;
     customStem?: string;
   }) => {
-    const { jobId, filename, title, cleanTarget, isAudio, formatKey, meta, customStem } = params;
+    const { jobId, filename, title, cleanTarget, isAudio, isImage, formatKey, meta, customStem } = params;
     const isNativeAndroid = Capacitor.isNativePlatform();
     const curLangNowForExt = langRef.current;
 
@@ -3488,6 +4027,7 @@ export default function App() {
       jobId,
       targetUrl: cleanTarget,
       isAudio,
+      isImage,
       formatKey,
       meta,
       customStem,
@@ -3510,6 +4050,19 @@ export default function App() {
           setDlPhase('paused');
           setSpeedVal(null);
           setEtaSec(null);
+          recordNewHistoryEntry({
+            id: jobId,
+            n: filename || `${title}.${isImage ? 'jpg' : isAudio ? 'mp3' : 'mp4'}`,
+            a: isAudio,
+            isImage: Boolean(isImage),
+            status: 'paused',
+            formatKey,
+            fresh: true,
+            sourceUrl: cleanTarget,
+            platform: inferPlatformLabel(cleanTarget),
+            thumb: (meta || customVideoMeta)?.thumbnail,
+            createdAtMs: Date.now(),
+          });
           return;
         }
 
@@ -3526,17 +4079,25 @@ export default function App() {
             timerRef.current = null;
           }
 
-          const entryName = st.filename || filename || `${title}.mp4`;
+          const entryName = st.filename || filename || (isImage ? `${title}.jpg` : `${title}.mp4`);
           if (isNativeAndroid) {
             try {
               const fileEndpoint = apiUrl(`/api/download/file/${jobId}`);
-              const mimeType = isAudio
-                ? entryName.endsWith('.m4a')
-                  ? 'audio/mp4'
-                  : entryName.endsWith('.opus')
-                    ? 'audio/ogg'
-                    : 'audio/mpeg'
-                : 'video/mp4';
+              const mimeType = isImage
+                ? entryName.endsWith('.png')
+                  ? 'image/png'
+                  : entryName.endsWith('.webp')
+                    ? 'image/webp'
+                    : entryName.endsWith('.gif')
+                      ? 'image/gif'
+                      : 'image/jpeg'
+                : isAudio
+                  ? entryName.endsWith('.m4a')
+                    ? 'audio/mp4'
+                    : entryName.endsWith('.opus')
+                      ? 'audio/ogg'
+                      : 'audio/mpeg'
+                  : 'video/mp4';
               await TanzeelatiMedia.downloadMedia({
                 jobId,
                 url: fileEndpoint,
@@ -3548,6 +4109,7 @@ export default function App() {
                 mimeType,
                 alreadyTranscoded: true,
                 isAudio,
+                isImage: Boolean(isImage),
               });
             } catch {
               triggerDeviceSave(jobId, entryName);
@@ -3566,9 +4128,11 @@ export default function App() {
 
           const curT = UI_TEXT[langRef.current];
           const activeMetaObj = meta || customVideoMeta;
-          const activeOptList = isAudio
-            ? activeMetaObj?.audioOptions
-            : activeMetaObj?.videoOptions;
+          const activeOptList = isImage
+            ? activeMetaObj?.imageOptions
+            : isAudio
+              ? activeMetaObj?.audioOptions
+              : activeMetaObj?.videoOptions;
           const matchedOpt = activeOptList?.find((o) => o.key === formatKey) || activeOptList?.[0];
           setActiveDlMeta((prev) =>
             prev
@@ -3584,9 +4148,12 @@ export default function App() {
               : prev
           );
           const newEntry: HistoryEntry = {
-            id: uid(),
+            id: jobId || uid(),
             n: entryName,
             a: isAudio,
+            isImage: Boolean(isImage),
+            status: 'completed',
+            formatKey,
             fresh: true,
             sourceUrl: cleanTarget,
             platform: inferPlatformLabel(cleanTarget),
@@ -3609,8 +4176,21 @@ export default function App() {
           setEtaSec(null);
           if (st.status === 'cancelled') {
             setDlPhase('cancelled');
+            recordNewHistoryEntry({
+              id: jobId,
+              n: filename || `${title}.${isImage ? 'jpg' : isAudio ? 'mp3' : 'mp4'}`,
+              a: isAudio,
+              isImage: Boolean(isImage),
+              status: 'cancelled',
+              formatKey,
+              fresh: true,
+              sourceUrl: cleanTarget,
+              platform: inferPlatformLabel(cleanTarget),
+              thumb: (meta || customVideoMeta)?.thumbnail,
+              createdAtMs: Date.now(),
+            });
           } else {
-            startDirectClientDownload(cleanTarget, isAudio, formatKey, customStem);
+            startDirectClientDownload(cleanTarget, isAudio, formatKey, customStem, Boolean(isImage));
           }
         }
       } catch {}
@@ -3630,10 +4210,14 @@ export default function App() {
       resolvedUrl?: string;
       fallbackStreamUrl?: string;
       fallbackAudioUrl?: string;
+      isPhotoPost?: boolean;
       videoOptions?: ServerFormatOption[];
       audioOptions?: ServerFormatOption[];
+      imageOptions?: ServerFormatOption[];
+      mediaItems?: MediaCarouselItem[];
     },
-    customStem?: string
+    customStem?: string,
+    isImage = false
   ) => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
@@ -3642,14 +4226,27 @@ export default function App() {
     const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
     const trimmedCustomStem = stripMediaExt(customStem || '');
     const initialMeta = overrideMeta || customVideoMeta;
-    const initialOptList = isAudio ? initialMeta?.audioOptions : initialMeta?.videoOptions;
+    const initialOptList = isImage
+      ? initialMeta?.imageOptions
+      : isAudio
+        ? initialMeta?.audioOptions
+        : initialMeta?.videoOptions;
     const initialOpt = initialOptList?.find((o) => o.key === formatKey) || initialOptList?.[0];
     const curLangNow = langRef.current;
     const fallbackQualLabel =
       (curLangNow === 'ar' ? initialOpt?.labelAr : initialOpt?.labelEn) ||
-      OPTIONS_I18N[curLangNow][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
+      OPTIONS_I18N[curLangNow][isImage ? 'image' : isAudio ? 'audio' : 'video'].find(
+        (o) => o[0] === formatKey
+      )?.[1] ||
       formatKey;
-    const previewBaseTitle = trimmedCustomStem || initialMeta?.title || (isAudio ? UI_TEXT[curLangNow].audioTab : UI_TEXT[curLangNow].videoTab);
+    const previewBaseTitle =
+      trimmedCustomStem ||
+      initialMeta?.title ||
+      (isImage
+        ? UI_TEXT[curLangNow].photosTab
+        : isAudio
+          ? UI_TEXT[curLangNow].audioTab
+          : UI_TEXT[curLangNow].videoTab);
     setActiveDlMeta({
       title: previewBaseTitle,
       thumbnail: initialMeta?.thumbnail,
@@ -3657,9 +4254,17 @@ export default function App() {
       qualityLabel: fallbackQualLabel,
       sizeText: initialOpt?.sizeText && initialOpt.sizeText !== '—' ? initialOpt.sizeText : undefined,
       isAudio,
-      filename: trimmedCustomStem || initialMeta
-        ? buildPredictedFilename(trimmedCustomStem || initialMeta?.title || 'tanzeelati-media', isAudio, formatKey, initialOpt?.directUrl)
-        : undefined,
+      isImage,
+      filename:
+        trimmedCustomStem || initialMeta
+          ? buildPredictedFilename(
+              trimmedCustomStem || initialMeta?.title || 'tanzeelati-media',
+              isAudio,
+              formatKey,
+              initialOpt?.directUrl,
+              isImage
+            )
+          : undefined,
     });
     setShowRes(false);
     setProgress(2);
@@ -3677,7 +4282,12 @@ export default function App() {
       const hasNativeDirectStream = Boolean(
         meta &&
           meta.resolvedUrl === cleanTarget &&
-          (isAudio ? meta.audioOptions : meta.videoOptions)?.some((o) => o.directUrl)
+          (isImage
+            ? meta.imageOptions
+            : isAudio
+              ? meta.audioOptions
+              : meta.videoOptions
+          )?.some((o) => o.directUrl)
       );
 
       if (!meta || meta.resolvedUrl !== cleanTarget || !hasNativeDirectStream) {
@@ -3692,52 +4302,76 @@ export default function App() {
               resolvedUrl: fresh.url,
               fallbackStreamUrl: fresh.fallbackStreamUrl,
               fallbackAudioUrl: fresh.fallbackAudioUrl,
+              isPhotoPost: fresh.isPhotoPost,
               videoOptions: fresh.videoOptions,
               audioOptions: fresh.audioOptions,
+              imageOptions: fresh.imageOptions,
+              mediaItems: fresh.mediaItems,
             };
             setCustomVideoMeta(meta);
           }
         } catch {}
       }
 
-      const optionsList = isAudio ? meta?.audioOptions : meta?.videoOptions;
+      const mediaSlideMatch = formatKey.match(/^media-(\d+)$/);
+      const matchedSlide =
+        mediaSlideMatch && meta?.mediaItems
+          ? meta.mediaItems.find((m) => m.index === Number(mediaSlideMatch[1]))
+          : undefined;
+
+      const optionsList = isImage
+        ? meta?.imageOptions
+        : isAudio
+          ? meta?.audioOptions
+          : meta?.videoOptions;
       const chosen = optionsList?.find((o) => o.key === formatKey) || optionsList?.[0];
+      const slideDirectUrl = matchedSlide?.url || chosen?.directUrl;
 
       const safeTitle = sanitizeBaseFilename(
-        trimmedCustomStem || meta?.title || (isAudio ? 'audio' : 'video')
+        trimmedCustomStem || meta?.title || (isImage ? 'photo' : isAudio ? 'audio' : 'video')
       );
-      const ext = isAudio
-        ? formatKey === 'm4a'
-          ? 'm4a'
-          : formatKey === 'opus'
-            ? 'opus'
-            : 'mp3'
-        : 'mp4';
-      const mimeType = isAudio
-        ? ext === 'm4a'
-          ? 'audio/mp4'
-          : ext === 'opus'
-            ? 'audio/ogg'
-            : 'audio/mpeg'
-        : 'video/mp4';
+      const ext = getPredictedExt(isAudio, formatKey, slideDirectUrl, isImage);
+      const mimeType = isImage
+        ? ext === 'png'
+          ? 'image/png'
+          : ext === 'webp'
+            ? 'image/webp'
+            : ext === 'gif'
+              ? 'image/gif'
+              : 'image/jpeg'
+        : isAudio
+          ? ext === 'm4a'
+            ? 'audio/mp4'
+            : ext === 'opus'
+              ? 'audio/ogg'
+              : 'audio/mpeg'
+          : 'video/mp4';
       const filename = `${safeTitle}.${ext}`;
       const progressiveVideoFb = meta?.videoOptions?.find((o) => o.directUrl && !o.audioUrl)?.directUrl;
-      const fallbackUrl = isAudio
-        ? (meta?.fallbackAudioUrl || meta?.fallbackStreamUrl || progressiveVideoFb)
-        : (meta?.fallbackStreamUrl || progressiveVideoFb);
+      const fallbackUrl = isImage
+        ? slideDirectUrl || meta?.thumbnail
+        : isAudio
+          ? meta?.fallbackAudioUrl || meta?.fallbackStreamUrl || progressiveVideoFb
+          : meta?.fallbackStreamUrl || progressiveVideoFb;
       const outcome = await runNativeDownloadJob({
         jobId: nativeJobId,
         cleanTarget,
-        videoUrl: isAudio ? undefined : (chosen?.directUrl || fallbackUrl),
-        audioUrl: isAudio ? (chosen?.directUrl || fallbackUrl) : chosen?.audioUrl,
-        userAgent: chosen?.userAgent,
+        videoUrl: isAudio ? undefined : (slideDirectUrl || fallbackUrl),
+        audioUrl: isAudio ? (slideDirectUrl || fallbackUrl) : chosen?.audioUrl,
+        userAgent: matchedSlide?.userAgent || chosen?.userAgent,
         formatKey,
         filename,
         mimeType,
         transcodeUrl: isAudio ? apiUrl('/api/audio/transcode') : undefined,
         fallbackUrl,
-        isAudio,
-        selectedSizeText: chosen?.sizeText && chosen.sizeText !== '—' ? chosen.sizeText : undefined,
+        isAudio: isImage ? false : isAudio,
+        isImage,
+        selectedSizeText:
+          (matchedSlide?.sizeText && matchedSlide.sizeText !== '—'
+            ? matchedSlide.sizeText
+            : chosen?.sizeText && chosen.sizeText !== '—'
+              ? chosen.sizeText
+              : undefined),
         meta,
         customStem: trimmedCustomStem,
       });
@@ -3766,6 +4400,26 @@ export default function App() {
         setSpeedVal(null);
         setEtaSec(null);
         const curT = UI_TEXT[langRef.current];
+        recordNewHistoryEntry({
+          id: nativeJobId,
+          n: filename,
+          a: isImage ? false : isAudio,
+          isImage: Boolean(isImage),
+          status: 'failed',
+          errorMsg: curT.downloadErrorBody,
+          formatKey,
+          fresh: true,
+          sourceUrl: cleanTarget,
+          platform: inferPlatformLabel(cleanTarget),
+          sizeText:
+            matchedSlide?.sizeText && matchedSlide.sizeText !== '—'
+              ? matchedSlide.sizeText
+              : chosen?.sizeText && chosen.sizeText !== '—'
+                ? chosen.sizeText
+                : undefined,
+          thumb: meta?.thumbnail,
+          createdAtMs: Date.now(),
+        });
         triggerToast(curT.warningTitle, curT.downloadErrorBody, 'bell');
         processNextInQueue();
         return;
@@ -3782,7 +4436,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           url: cleanTarget,
-          mode: isAudio ? 'audio' : 'video',
+          mode: isImage ? 'image' : isAudio ? 'audio' : 'video',
           quality: formatKey,
           ...(trimmedCustomStem ? { customName: trimmedCustomStem } : {}),
         }),
@@ -3805,13 +4459,14 @@ export default function App() {
         filename,
         title,
         cleanTarget,
-        isAudio,
+        isAudio: isImage ? false : isAudio,
+        isImage,
         formatKey,
         meta: overrideMeta || customVideoMeta,
         customStem: trimmedCustomStem,
       });
     } catch {
-      startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem);
+      startDirectClientDownload(cleanTarget, isAudio, formatKey, trimmedCustomStem, isImage);
     }
   };
 
@@ -3829,7 +4484,8 @@ export default function App() {
         nextJob.isAudio,
         nextJob.formatKey,
         nextJob.meta || undefined,
-        nextJob.customStem
+        nextJob.customStem,
+        Boolean(nextJob.isImage)
       );
     }, 180);
     return true;
@@ -3840,21 +4496,29 @@ export default function App() {
     isAudio: boolean,
     formatKey: string,
     metaObj: QueuedDownloadJob['meta'],
-    customStem?: string
+    customStem?: string,
+    isImage = false
   ): QueuedDownloadJob => {
     const cleanUrl = extractUrlFromText(targetUrl) || targetUrl.trim();
-    const list = isAudio ? metaObj?.audioOptions : metaObj?.videoOptions;
+    const list = isImage
+      ? metaObj?.imageOptions
+      : isAudio
+        ? metaObj?.audioOptions
+        : metaObj?.videoOptions;
     const opt = list?.find((o) => o.key === formatKey) || list?.[0];
     const curLang = langRef.current;
     const qLabel =
       (curLang === 'ar' ? opt?.labelAr : opt?.labelEn) ||
-      OPTIONS_I18N[curLang][isAudio ? 'audio' : 'video'].find((o) => o[0] === formatKey)?.[1] ||
+      OPTIONS_I18N[curLang][isImage ? 'image' : isAudio ? 'audio' : 'video'].find(
+        (o) => o[0] === formatKey
+      )?.[1] ||
       formatKey;
     const cleanTitle = (customStem || '').trim() || metaObj?.title || cleanUrl;
     return {
       id: `q_${uid()}`,
       targetUrl: cleanUrl,
-      isAudio,
+      isAudio: isImage ? false : isAudio,
+      isImage,
       formatKey,
       title: cleanTitle,
       thumbnail: metaObj?.thumbnail,
@@ -3883,7 +4547,8 @@ export default function App() {
         job.isAudio,
         job.formatKey,
         job.meta || undefined,
-        job.customStem
+        job.customStem,
+        Boolean(job.isImage)
       );
       return;
     }
@@ -3903,6 +4568,102 @@ export default function App() {
       setIsEditingFilename(false);
       setMainPreviewActive(false);
       setIsRevealed(false);
+    }
+  };
+
+  const enqueueMediaCarouselSlide = (
+    item: MediaCarouselItem,
+    targetUrl: string,
+    metaObj: QueuedDownloadJob['meta'],
+    customStem?: string,
+    silentToast = false
+  ) => {
+    const isImg = item.type === 'image';
+    const baseStem = stripMediaExt(customStem || metaObj?.title || 'tanzeelati-media');
+    const slideStem = `${baseStem}_${item.index + 1}`;
+    const slideFormatKey = `media-${item.index}`;
+    const slideMeta: QueuedDownloadJob['meta'] = metaObj
+      ? {
+          ...metaObj,
+          thumbnail: item.thumbnail || metaObj.thumbnail,
+          imageOptions:
+            isImg && item.url
+              ? [
+                  {
+                    key: slideFormatKey,
+                    labelAr: `${UI_TEXT.ar.photoTypeLabel} ${item.index + 1}`,
+                    labelEn: `${UI_TEXT.en.photoTypeLabel} ${item.index + 1}`,
+                    descAr: 'صورة · دقة كاملة',
+                    descEn: 'Image · Full Resolution',
+                    sizeText: item.sizeText || '—',
+                    directUrl: item.url,
+                    userAgent: item.userAgent,
+                    isImage: true,
+                  },
+                ]
+              : metaObj.imageOptions,
+          videoOptions:
+            !isImg && item.url
+              ? [
+                  {
+                    key: slideFormatKey,
+                    labelAr: `${UI_TEXT.ar.videoTypeLabel} ${item.index + 1}`,
+                    labelEn: `${UI_TEXT.en.videoTypeLabel} ${item.index + 1}`,
+                    descAr: 'MP4 · جودة أصلية',
+                    descEn: 'MP4 · Original Quality',
+                    sizeText: item.sizeText || '—',
+                    directUrl: item.url,
+                    userAgent: item.userAgent,
+                  },
+                ]
+              : metaObj.videoOptions,
+        }
+      : null;
+
+    const job = buildQueuedJobFromState(
+      targetUrl,
+      false,
+      slideFormatKey,
+      slideMeta,
+      slideStem,
+      isImg
+    );
+    if (item.sizeText && item.sizeText !== '—') job.sizeText = item.sizeText;
+    if (silentToast) {
+      const isBusy =
+        isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
+      if (!isBusy) {
+        void startRealDownload(
+          job.targetUrl,
+          false,
+          job.formatKey,
+          job.meta || undefined,
+          job.customStem,
+          isImg
+        );
+      } else {
+        const nextQueue = [...downloadQueueRef.current, job];
+        downloadQueueRef.current = nextQueue;
+        setDownloadQueue(nextQueue);
+      }
+      return;
+    }
+    enqueueDownloadJob(job, false);
+  };
+
+  const enqueueAllMediaCarousel = (
+    items: MediaCarouselItem[],
+    targetUrl: string,
+    metaObj: QueuedDownloadJob['meta'],
+    customStem?: string
+  ) => {
+    if (!items.length) return;
+    items.forEach((item, idx) => {
+      enqueueMediaCarouselSlide(item, targetUrl, metaObj, customStem, idx > 0);
+    });
+    const curT = UI_TEXT[langRef.current];
+    if (items.length > 1) {
+      triggerToast(curT.queueAddedToastTitle, curT.savingPhotosToast(items.length));
     }
   };
 
@@ -3943,6 +4704,25 @@ export default function App() {
       } else {
         fetch(apiUrl(`/api/download/pause/${jid}`), { method: 'POST' }).catch(() => {});
       }
+      recordNewHistoryEntry({
+        id: jid,
+        n:
+          session?.filename ||
+          activeDlMeta?.filename ||
+          session?.meta?.title ||
+          activeDlMeta?.title ||
+          'tanzeelati-media',
+        a: Boolean(session?.isAudio),
+        isImage: Boolean(session?.isImage),
+        status: 'paused',
+        formatKey: session?.formatKey,
+        fresh: true,
+        sourceUrl: session?.targetUrl,
+        platform: session?.targetUrl ? inferPlatformLabel(session.targetUrl) : activeDlMeta?.platform,
+        sizeText: session?.selectedSizeText || activeDlMeta?.sizeText,
+        thumb: session?.meta?.thumbnail || activeDlMeta?.thumbnail,
+        createdAtMs: Date.now(),
+      });
     }
     triggerToast(t.pausedToastTitle, t.pausedToastBody, 'bell');
   };
@@ -3967,11 +4747,14 @@ export default function App() {
           userAgent: session.userAgent,
           formatKey: session.formatKey,
           filename: session.filename || 'tanzeelati-media.mp4',
-          mimeType: session.mimeType || (session.isAudio ? 'audio/mpeg' : 'video/mp4'),
+          mimeType:
+            session.mimeType ||
+            (session.isImage ? 'image/jpeg' : session.isAudio ? 'audio/mpeg' : 'video/mp4'),
           transcodeUrl: session.transcodeUrl,
           fallbackUrl: session.fallbackUrl,
           alreadyTranscoded: session.alreadyTranscoded,
           isAudio: session.isAudio,
+          isImage: session.isImage,
           selectedSizeText: session.selectedSizeText,
           meta: session.meta,
           customStem: session.customStem,
@@ -3984,7 +4767,8 @@ export default function App() {
           session.isAudio,
           session.formatKey,
           session.meta || undefined,
-          session.customStem
+          session.customStem,
+          Boolean(session.isImage)
         );
       }
       return;
@@ -3997,7 +4781,10 @@ export default function App() {
           cleanTarget: session.targetUrl,
           isAudio: session.isAudio,
           formatKey: session.formatKey,
-          effectiveTitle: session.customStem || session.meta?.title || (session.isAudio ? 'audio' : 'video'),
+          effectiveTitle:
+            session.customStem ||
+            session.meta?.title ||
+            (session.isImage ? 'photo' : session.isAudio ? 'audio' : 'video'),
           filename: session.filename || 'tanzeelati-media.mp4',
           selectedSizeText: session.selectedSizeText,
           thumbnail: session.meta?.thumbnail,
@@ -4023,6 +4810,7 @@ export default function App() {
         title: session.title || session.meta?.title || 'Media',
         cleanTarget: session.targetUrl,
         isAudio: session.isAudio,
+        isImage: session.isImage,
         formatKey: session.formatKey,
         meta: session.meta,
         customStem: session.customStem,
@@ -4033,7 +4821,8 @@ export default function App() {
         session.isAudio,
         session.formatKey,
         session.meta || undefined,
-        session.customStem
+        session.customStem,
+        Boolean(session.isImage)
       );
     }
   };
@@ -4057,6 +4846,25 @@ export default function App() {
       } else {
         fetch(apiUrl(`/api/download/cancel/${jid}`), { method: 'POST' }).catch(() => {});
       }
+      recordNewHistoryEntry({
+        id: jid,
+        n:
+          session?.filename ||
+          activeDlMeta?.filename ||
+          session?.meta?.title ||
+          activeDlMeta?.title ||
+          'tanzeelati-media',
+        a: Boolean(session?.isAudio),
+        isImage: Boolean(session?.isImage),
+        status: 'cancelled',
+        formatKey: session?.formatKey,
+        fresh: true,
+        sourceUrl: session?.targetUrl,
+        platform: session?.targetUrl ? inferPlatformLabel(session.targetUrl) : activeDlMeta?.platform,
+        sizeText: session?.selectedSizeText || activeDlMeta?.sizeText,
+        thumb: session?.meta?.thumbnail || activeDlMeta?.thumbnail,
+        createdAtMs: Date.now(),
+      });
     }
 
     activeJobIdRef.current = null;
@@ -4068,6 +4876,35 @@ export default function App() {
     processNextInQueue();
   };
 
+  const handleRemoveHistoryItem = (entryId: string) => {
+    setHistory((prev) => prev.filter((item) => item.id !== entryId));
+  };
+
+  const handleRetryHistoryItem = (item: HistoryEntry) => {
+    if (item.status === 'paused') {
+      if (bgJobs.some((b) => b.jobId === item.id)) {
+        handleResumeBgJob(item.id);
+        return;
+      }
+      if (activeSessionRef.current?.jobId === item.id && dlPhase === 'paused') {
+        void handleResumeDownload();
+        return;
+      }
+    }
+    if (!item.sourceUrl) return;
+    handleRemoveHistoryItem(item.id);
+    const fmt = item.formatKey || (item.isImage ? 'img-best' : item.a ? 'mp3-320' : '1080p');
+    const job = buildQueuedJobFromState(
+      item.sourceUrl,
+      item.a,
+      fmt,
+      null,
+      stripMediaExt(item.n),
+      Boolean(item.isImage)
+    );
+    enqueueDownloadJob(job, false);
+  };
+
   const handleDownloadToggle = () => {
     const targetUrl = url.trim() || customVideoMeta?.resolvedUrl || '';
     const isBusy = isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
@@ -4075,7 +4912,14 @@ export default function App() {
     if (isBusy) {
       const cleanInput = targetUrl ? extractUrlFromText(targetUrl) || targetUrl : '';
       if (cleanInput && customVideoMeta && customVideoMeta.resolvedUrl === cleanInput) {
-        const job = buildQueuedJobFromState(cleanInput, mode === 'audio', qv, customVideoMeta, customFilenameStem);
+        const job = buildQueuedJobFromState(
+          cleanInput,
+          mode === 'audio',
+          qv,
+          customVideoMeta,
+          customFilenameStem,
+          mode === 'image'
+        );
         enqueueDownloadJob(job, true);
         return;
       }
@@ -4095,7 +4939,7 @@ export default function App() {
       return;
     }
     setIsEditingFilename(false);
-    startRealDownload(targetUrl, mode === 'audio', qv, undefined, customFilenameStem);
+    startRealDownload(targetUrl, mode === 'audio', qv, undefined, customFilenameStem, mode === 'image');
   };
 
   // Apply and start/queue download directly from Share / Caught Video Sheet
@@ -4111,8 +4955,11 @@ export default function App() {
       resolvedUrl: caughtVideo.url,
       fallbackStreamUrl: caughtVideo.fallbackStreamUrl,
       fallbackAudioUrl: caughtVideo.fallbackAudioUrl,
+      isPhotoPost: caughtVideo.isPhotoPost,
       videoOptions: caughtVideo.videoOptions,
       audioOptions: caughtVideo.audioOptions,
+      imageOptions: caughtVideo.imageOptions,
+      mediaItems: caughtVideo.mediaItems,
     };
     const chosenRename = caughtFilenameStem;
     const job = buildQueuedJobFromState(
@@ -4120,7 +4967,8 @@ export default function App() {
       caughtMode === 'audio',
       caughtQuality,
       nextMeta,
-      chosenRename
+      chosenRename,
+      caughtMode === 'image'
     );
     const isBusy = isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
     setCaughtPreviewActive(false);
@@ -4155,8 +5003,11 @@ export default function App() {
       resolvedUrl: caughtVideo.url,
       fallbackStreamUrl: caughtVideo.fallbackStreamUrl,
       fallbackAudioUrl: caughtVideo.fallbackAudioUrl,
+      isPhotoPost: caughtVideo.isPhotoPost,
       videoOptions: caughtVideo.videoOptions,
       audioOptions: caughtVideo.audioOptions,
+      imageOptions: caughtVideo.imageOptions,
+      mediaItems: caughtVideo.mediaItems,
     });
     setCustomFilenameStem(caughtFilenameStem);
     setIsEditingFilename(false);
@@ -4452,11 +5303,19 @@ export default function App() {
     try {
       await syncUserProfile(firebaseUser);
       const pending = historyRef.current
-        .filter((h) => !h.synced || !cloudIdsRef.current.has(sanitizeDownloadId(h.id)))
+        .filter(
+          (h) =>
+            (h.status || 'completed') === 'completed' &&
+            (!h.synced || !cloudIdsRef.current.has(sanitizeDownloadId(h.id)))
+        )
         .map((h) => toCloudDownload(h));
       if (pending.length > 0) {
         await uploadDownloadItems(firebaseUser.uid, pending, cloudIdsRef.current);
-        setHistory((prev) => prev.map((h) => ({ ...h, synced: true })));
+        setHistory((prev) =>
+          prev.map((h) =>
+            (h.status || 'completed') === 'completed' ? { ...h, synced: true } : h
+          )
+        );
       }
       await saveUserPreferences(firebaseUser.uid, {
         lang,
@@ -4584,7 +5443,8 @@ export default function App() {
         <p className="sub lead">{t.tagline}</p>
 
         {/* Tab: Download (#pD) */}
-        <div id="pD" className={`${curTab === 'D' ? '' : 'hide'} ${tabDirection}`}>
+        {curTab === 'D' && (
+        <div id="pD" className={tabDirection}>
           <section className="card">
             <div className="row">
               <div className="url-wrap">
@@ -4774,11 +5634,13 @@ export default function App() {
                 !customVideoMeta?.resolvedUrl || customVideoMeta.resolvedUrl === cleanUrlNow;
               const hasVideoOpts = (customVideoMeta?.videoOptions?.length || 0) > 0;
               const hasAudioOpts = (customVideoMeta?.audioOptions?.length || 0) > 0;
+              const hasImageOpts = (customVideoMeta?.imageOptions?.length || 0) > 0;
+              const carouselItems = customVideoMeta?.mediaItems || [];
               const canShowQualityOptions = Boolean(
                 isValidCandidate &&
                   customVideoMeta &&
                   matchesResolved &&
-                  (hasVideoOpts || hasAudioOpts)
+                  (hasVideoOpts || hasAudioOpts || hasImageOpts || carouselItems.length > 0)
               );
 
               if (!canShowQualityOptions) {
@@ -4796,15 +5658,33 @@ export default function App() {
                 );
               }
 
+              const availableModes: Array<'video' | 'audio' | 'image'> = [];
+              if (hasVideoOpts) availableModes.push('video');
+              if (hasAudioOpts) availableModes.push('audio');
+              if (hasImageOpts) availableModes.push('image');
+              const activeTabIdx = Math.max(0, availableModes.indexOf(mode));
+
               const selectedTuple = getQualityTuple(qv);
-              const rawOpts = mode === 'video' ? customVideoMeta?.videoOptions : customVideoMeta?.audioOptions;
+              const rawOpts =
+                mode === 'image'
+                  ? customVideoMeta?.imageOptions
+                  : mode === 'video'
+                    ? customVideoMeta?.videoOptions
+                    : customVideoMeta?.audioOptions;
               const matchedOpt = rawOpts?.find((o) => o.key === qv) || rawOpts?.[0];
-              const predictedExt = getPredictedExt(mode === 'audio', qv, matchedOpt?.directUrl);
+              const predictedExt = getPredictedExt(
+                mode === 'audio',
+                qv,
+                matchedOpt?.directUrl,
+                mode === 'image'
+              );
               const defaultStem = customVideoMeta?.title
                 ? sanitizeBaseFilename(customVideoMeta.title)
-                : mode === 'audio'
-                  ? 'tanzeelati-audio'
-                  : 'tanzeelati-video';
+                : mode === 'image'
+                  ? 'tanzeelati-photo'
+                  : mode === 'audio'
+                    ? 'tanzeelati-audio'
+                    : 'tanzeelati-video';
               const activeStem = stripMediaExt(customFilenameStem) || defaultStem;
               const predictedName = `${sanitizeBaseFilename(activeStem)}.${predictedExt}`;
               const realSize =
@@ -4812,35 +5692,142 @@ export default function App() {
                   ? selectedTuple[3]
                   : '—';
 
+              const showCarousel =
+                carouselItems.length > 1 || (mode === 'image' && carouselItems.length > 0);
+              const targetUrlMain = customVideoMeta?.resolvedUrl || cleanUrlNow;
+
               return (
                 <>
                   <div className="dl-card-sep" />
 
-                  {hasVideoOpts && hasAudioOpts && (
-                    <div className="mt" id="mt" data-m={mode} role="tablist">
+                  {availableModes.length > 1 && (
+                    <div
+                      className="mt"
+                      id="mt"
+                      data-m={mode}
+                      data-cols={availableModes.length}
+                      data-idx={activeTabIdx}
+                      role="tablist"
+                    >
                       <span className="pill"></span>
-                      <button
-                        className={mode === 'video' ? 'on' : ''}
-                        data-m="video"
-                        role="tab"
-                        aria-label={t.videoTab}
-                        onClick={() => handleModeChange('video')}
-                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                      >
-                        <Film size={16} strokeWidth={2.2} />
-                        <span>{t.videoTab}</span>
-                      </button>
-                      <button
-                        className={mode === 'audio' ? 'on' : ''}
-                        data-m="audio"
-                        role="tab"
-                        aria-label={t.audioTab}
-                        onClick={() => handleModeChange('audio')}
-                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                      >
-                        <Music size={16} strokeWidth={2.2} />
-                        <span>{t.audioTab}</span>
-                      </button>
+                      {hasVideoOpts && (
+                        <button
+                          className={mode === 'video' ? 'on' : ''}
+                          data-m="video"
+                          role="tab"
+                          aria-label={t.videoTab}
+                          onClick={() => handleModeChange('video')}
+                        >
+                          <Film size={16} strokeWidth={2.2} />
+                          <span>{t.videoTab}</span>
+                        </button>
+                      )}
+                      {hasAudioOpts && (
+                        <button
+                          className={mode === 'audio' ? 'on' : ''}
+                          data-m="audio"
+                          role="tab"
+                          aria-label={t.audioTab}
+                          onClick={() => handleModeChange('audio')}
+                        >
+                          <Music size={16} strokeWidth={2.2} />
+                          <span>{t.audioTab}</span>
+                        </button>
+                      )}
+                      {hasImageOpts && (
+                        <button
+                          className={mode === 'image' ? 'on' : ''}
+                          data-m="image"
+                          role="tab"
+                          aria-label={t.photosTab}
+                          onClick={() => handleModeChange('image')}
+                        >
+                          <ImageIcon size={16} strokeWidth={2.2} />
+                          <span>{t.photosTab}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {showCarousel && (
+                    <div className="media-gallery-card" aria-label={t.mediaItemsCount(carouselItems.length)}>
+                      <div className="media-gallery-head">
+                        <span className="media-gallery-title">
+                          <LayoutGrid size={16} strokeWidth={2.2} />
+                          <span>{t.mediaItemsCount(carouselItems.length)}</span>
+                        </span>
+                        {carouselItems.length > 1 && (
+                          <button
+                            type="button"
+                            className="media-gallery-all-btn"
+                            onClick={() =>
+                              enqueueAllMediaCarousel(
+                                carouselItems,
+                                targetUrlMain,
+                                customVideoMeta,
+                                customFilenameStem
+                              )
+                            }
+                          >
+                            <Download size={14} strokeWidth={2.4} />
+                            <span>{t.saveAllMediaBtn(carouselItems.length)}</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="media-gallery-grid">
+                        {carouselItems.map((item) => {
+                          const thumbSrc = resolvePreviewSrc(item.thumbnail || item.url);
+                          return (
+                            <article key={`slide-${item.index}`} className="media-item-card">
+                              <div className="media-item-thumb">
+                                {thumbSrc ? (
+                                  <img
+                                    src={thumbSrc}
+                                    alt={`${customVideoMeta?.title || 'Media'} ${item.index + 1}`}
+                                    loading="lazy"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                ) : (
+                                  <EmojiIcon name={item.type === 'video' ? 'video' : 'sparkles'} size={24} />
+                                )}
+                                <span className="media-item-badge">
+                                  {item.type === 'image' ? (
+                                    <ImageIcon size={11} strokeWidth={2.3} />
+                                  ) : (
+                                    <Film size={11} strokeWidth={2.3} />
+                                  )}
+                                  <span>{item.index + 1}</span>
+                                </span>
+                              </div>
+                              <div className="media-item-foot">
+                                <span className="media-item-meta">
+                                  {item.sizeText && item.sizeText !== '—'
+                                    ? item.sizeText
+                                    : item.type === 'image'
+                                      ? t.photoTypeLabel
+                                      : t.videoTypeLabel}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="media-item-save"
+                                  aria-label={t.savePhotoBtn}
+                                  title={t.savePhotoBtn}
+                                  onClick={() =>
+                                    enqueueMediaCarouselSlide(
+                                      item,
+                                      targetUrlMain,
+                                      customVideoMeta,
+                                      customFilenameStem
+                                    )
+                                  }
+                                >
+                                  <Download size={15} strokeWidth={2.4} />
+                                </button>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
@@ -4984,7 +5971,9 @@ export default function App() {
                 customVideoMeta &&
                 matchesResolved &&
                 ((customVideoMeta.videoOptions?.length || 0) > 0 ||
-                  (customVideoMeta.audioOptions?.length || 0) > 0)
+                  (customVideoMeta.audioOptions?.length || 0) > 0 ||
+                  (customVideoMeta.imageOptions?.length || 0) > 0 ||
+                  (customVideoMeta.mediaItems?.length || 0) > 0)
             );
             if (!hasResolvedOpts) return null;
 
@@ -5020,7 +6009,8 @@ export default function App() {
                       mode === 'audio',
                       qv,
                       customVideoMeta,
-                      customFilenameStem
+                      customFilenameStem,
+                      mode === 'image'
                     );
                     enqueueDownloadJob(job, true);
                     window.setTimeout(() => {
@@ -5183,10 +6173,42 @@ export default function App() {
               </div>
             </section>
           )}
+          {!url.trim() && !isRevealed && !isDownloading && dlPhase === 'idle' && downloadQueue.length === 0 && (() => {
+            const quotes = t.dlMotivationQuotes;
+            const activeQuote = quotes[motQuoteIdx % quotes.length] || quotes[0];
+            return (
+              <section className="card dl-mot-card" aria-label={t.dlMotivationKicker}>
+                <div className="dl-mot-head">
+                  <div className="dl-mot-kicker-wrap">
+                    <span className="dl-mot-ico" aria-hidden="true">
+                      <Sparkles size={17} strokeWidth={2.1} />
+                    </span>
+                    <span className="dl-mot-kicker">{t.dlMotivationKicker}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost dl-mot-next"
+                    aria-label={t.dlMotivationNextBtn}
+                    title={t.dlMotivationNextBtn}
+                    onClick={() => setMotQuoteIdx((prev) => (prev + 1) % quotes.length)}
+                  >
+                    <RefreshCw size={17} strokeWidth={2.1} />
+                  </button>
+                </div>
+                <p className="dl-mot-quote">{activeQuote[0]}</p>
+                <p className="dl-mot-sub">{activeQuote[1]}</p>
+                <div className="dl-mot-foot" dir="ltr">
+                  {t.dlMotivationPlatforms}
+                </div>
+              </section>
+            );
+          })()}
         </div>
+        )}
 
         {/* Tab: WhatsApp Statuses (#pW) */}
-        <div id="pW" className={`${curTab === 'W' ? '' : 'hide'} ${tabDirection}`}>
+        {curTab === 'W' && (
+        <div id="pW" className={tabDirection}>
           <input
             ref={waWebInputRef}
             type="file"
@@ -5430,7 +6452,7 @@ export default function App() {
                             aria-label={item.name}
                           >
                             {thumbSrc ? (
-                              <img src={thumbSrc} alt={item.name} loading="lazy" />
+                              <img src={thumbSrc} alt={item.name} loading="lazy" decoding="async" />
                             ) : (
                               <EmojiIcon name={item.isVideo ? 'video' : 'sparkles'} size={34} />
                             )}
@@ -5546,9 +6568,11 @@ export default function App() {
             );
           })()}
         </div>
+        )}
 
         {/* Tab: History / Downloads (#pS) */}
-        <div id="pS" className={`${curTab === 'S' ? '' : 'hide'} ${tabDirection}`}>
+        {curTab === 'S' && (
+        <div id="pS" className={tabDirection}>
           {(isDownloading || dlPhase === 'paused' || (dlPhase !== 'idle' && dlPhase !== 'cancelled' && activeDlMeta)) && (
             <section className={`card dl-live-card ${dlPhase === 'paused' ? 'is-paused' : ''}`} aria-live="polite">
               <div className="top" style={{ marginBottom: '10px' }}>
@@ -5703,8 +6727,10 @@ export default function App() {
               </div>
               <div className="queue-list">
                 {bgJobs.map((job) => {
-                  const statusLabel =
-                    job.status === 'extracting'
+                  const isPausedJob = job.status === 'paused';
+                  const statusLabel = isPausedJob
+                    ? t.bgPausedLabel
+                    : job.status === 'extracting'
                       ? t.bgExtractingLabel
                       : job.status === 'queued'
                         ? t.bgQueuedLabel
@@ -5715,14 +6741,14 @@ export default function App() {
                     statusLabel,
                     job.platform,
                     job.sizeText,
-                    job.speedMBs ? `${job.speedMBs} MB/s` : null,
-                    job.etaSec && job.etaSec > 0 ? `${job.etaSec} ${t.secUnit}` : null,
+                    !isPausedJob && job.speedMBs ? `${job.speedMBs} MB/s` : null,
+                    !isPausedJob && job.etaSec && job.etaSec > 0 ? `${job.etaSec} ${t.secUnit}` : null,
                   ]
                     .filter(Boolean)
                     .join(' · ');
                   const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
                   return (
-                    <div key={job.jobId} className="bg-job-item">
+                    <div key={job.jobId} className={`bg-job-item ${isPausedJob ? 'is-paused' : ''}`}>
                       <div className="bg-job-top">
                         <div className="queue-item-thumb" aria-hidden="true">
                           {job.thumbnail ? (
@@ -5743,20 +6769,43 @@ export default function App() {
                           </div>
                         </div>
                         <span className="bg-job-pct">{pct}%</span>
-                        <button
-                          type="button"
-                          className="ghost queue-item-remove"
-                          aria-label={t.bgCancelBtn}
-                          title={t.bgCancelBtn}
-                          disabled={Boolean(job.cancelling)}
-                          onClick={() => handleCancelBgJob(job.jobId)}
-                        >
-                          <X size={15} strokeWidth={2.5} />
-                        </button>
+                        <div className="bg-job-actions">
+                          {isPausedJob ? (
+                            <button
+                              type="button"
+                              className="bg-job-action-btn resume"
+                              aria-label={t.bgResumeBtn}
+                              title={t.bgResumeBtn}
+                              onClick={() => handleResumeBgJob(job.jobId)}
+                            >
+                              <Play size={14} fill="currentColor" strokeWidth={2.2} />
+                            </button>
+                          ) : job.status === 'downloading' ? (
+                            <button
+                              type="button"
+                              className="ghost bg-job-action-btn"
+                              aria-label={t.bgPauseBtn}
+                              title={t.bgPauseBtn}
+                              onClick={() => handlePauseBgJob(job.jobId)}
+                            >
+                              <Pause size={14} strokeWidth={2.3} />
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="ghost queue-item-remove"
+                            aria-label={t.bgCancelBtn}
+                            title={t.bgCancelBtn}
+                            disabled={Boolean(job.cancelling)}
+                            onClick={() => handleCancelBgJob(job.jobId)}
+                          >
+                            <X size={15} strokeWidth={2.5} />
+                          </button>
+                        </div>
                       </div>
                       <div className="bar bg-job-bar">
                         <div
-                          className="fill run"
+                          className={`fill ${isPausedJob ? 'paused' : 'run'}`}
                           style={{ width: `${job.status === 'queued' ? 0 : Math.max(2, pct)}%` }}
                         ></div>
                       </div>
@@ -5839,42 +6888,175 @@ export default function App() {
                 </button>
               </div>
             )}
-            {history.length ? (
-              history.map((h, i) => (
-                <div key={h.id} className={`q ${h.fresh && i === 0 ? 'new' : ''}`}>
-                  <div className="n" style={{ flex: 1, minWidth: 0 }}>
-                    <div className="hist-thumb" aria-hidden="true">
-                      {h.thumb ? (
-                        <img src={h.thumb} alt={h.n} referrerPolicy="no-referrer" />
-                      ) : (
-                        <EmojiIcon name={h.a ? 'music' : 'video'} size={20} />
-                      )}
+            {(() => {
+              const visibleHistory = history.filter((h) => {
+                if ((h.status || 'completed') === 'paused') {
+                  if ((isDownloading || dlPhase === 'paused') && activeSessionRef.current?.jobId === h.id) {
+                    return false;
+                  }
+                  if (bgJobs.some((b) => b.jobId === h.id)) {
+                    return false;
+                  }
+                }
+                return true;
+              });
+              const issueCount = visibleHistory.filter((h) => h.status && h.status !== 'completed').length;
+              const filteredHistory = visibleHistory.filter((h) => {
+                const st = h.status || 'completed';
+                if (historyFilter === 'completed') return st === 'completed';
+                if (historyFilter === 'issues') return st !== 'completed';
+                return true;
+              });
+
+              if (!visibleHistory.length) {
+                return <div className="empty">{t.emptyHistory}</div>;
+              }
+
+              return (
+                <>
+                  {issueCount > 0 && (
+                    <div className="hist-filter-row" role="tablist" aria-label={t.historyTitle}>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={historyFilter === 'all'}
+                        className={`hist-filter-btn ${historyFilter === 'all' ? 'on' : ''}`}
+                        onClick={() => setHistoryFilter('all')}
+                      >
+                        {t.historyFilterAll}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={historyFilter === 'completed'}
+                        className={`hist-filter-btn ${historyFilter === 'completed' ? 'on' : ''}`}
+                        onClick={() => setHistoryFilter('completed')}
+                      >
+                        {t.historyFilterDone}
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={historyFilter === 'issues'}
+                        className={`hist-filter-btn ${historyFilter === 'issues' ? 'on' : ''}`}
+                        onClick={() => setHistoryFilter('issues')}
+                      >
+                        {t.historyFilterIssues} ({issueCount})
+                      </button>
                     </div>
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
-                        {renderFileName(lang === 'en' && h.enName ? h.enName : h.n)}
-                      </div>
-                      {(h.platform || h.sizeText) && (
-                        <div className="sub" style={{ fontSize: '12px', marginTop: '2px', fontVariantNumeric: 'tabular-nums' }}>
-                          {[h.platform, h.sizeText].filter(Boolean).join(' · ')}
+                  )}
+
+                  {filteredHistory.length ? (
+                    filteredHistory.map((h, i) => {
+                      const st: HistoryStatus = h.status || 'completed';
+                      const isIssue = st !== 'completed';
+                      return (
+                        <div key={h.id} className={`q ${h.fresh && i === 0 ? 'new' : ''}`}>
+                          <div className="n" style={{ flex: 1, minWidth: 0 }}>
+                            <div className="hist-thumb" aria-hidden="true">
+                              {h.thumb ? (
+                                <img
+                                  src={h.thumb}
+                                  alt={h.n}
+                                  referrerPolicy="no-referrer"
+                                  loading="lazy"
+                                  decoding="async"
+                                />
+                              ) : h.isImage ? (
+                                <ImageIcon size={20} strokeWidth={2} />
+                              ) : (
+                                <EmojiIcon name={h.a ? 'music' : 'video'} size={20} />
+                              )}
+                            </div>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {renderFileName(lang === 'en' && h.enName ? h.enName : h.n)}
+                              </div>
+                              {(h.platform || h.sizeText) && (
+                                <div
+                                  className="sub"
+                                  style={{
+                                    fontSize: '12px',
+                                    marginTop: '2px',
+                                    fontVariantNumeric: 'tabular-nums',
+                                  }}
+                                >
+                                  {[h.platform, h.sizeText].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                              {st === 'failed' && h.errorMsg && (
+                                <div className="q-item-err">{h.errorMsg}</div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="q-status-side">
+                            {st === 'completed' ? (
+                              <span className="s">
+                                <EmojiIcon name="check" size={15} />
+                                <span>{t.completedBadge}</span>
+                              </span>
+                            ) : st === 'paused' ? (
+                              <span className="s is-paused">
+                                <Pause size={14} strokeWidth={2.3} />
+                                <span>{t.historyPausedBadge}</span>
+                              </span>
+                            ) : st === 'cancelled' ? (
+                              <span className="s is-stopped">
+                                <Ban size={14} strokeWidth={2.2} />
+                                <span>{t.historyStoppedBadge}</span>
+                              </span>
+                            ) : (
+                              <span className="s is-failed">
+                                <AlertTriangle size={14} strokeWidth={2.2} />
+                                <span>{t.historyFailedBadge}</span>
+                              </span>
+                            )}
+                            {isIssue && h.sourceUrl && (
+                              <button
+                                type="button"
+                                className="ghost q-item-action retry"
+                                aria-label={t.historyRetryBtn}
+                                title={t.historyRetryBtn}
+                                onClick={() => handleRetryHistoryItem(h)}
+                              >
+                                <RotateCcw size={15} strokeWidth={2.2} />
+                              </button>
+                            )}
+                            {isIssue && (
+                              <button
+                                type="button"
+                                className="ghost q-item-action"
+                                aria-label={t.historyRemoveBtn}
+                                title={t.historyRemoveBtn}
+                                onClick={() => handleRemoveHistoryItem(h.id)}
+                              >
+                                <X size={15} strokeWidth={2.3} />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  </div>
-                  <span className="s" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                    <EmojiIcon name="check" size={15} />
-                    <span>{t.completedBadge}</span>
-                  </span>
-                </div>
-              ))
-            ) : (
-              <div className="empty">{t.emptyHistory}</div>
-            )}
+                      );
+                    })
+                  ) : (
+                    <div className="empty">{t.emptyFilteredHistory}</div>
+                  )}
+                </>
+              );
+            })()}
           </section>
         </div>
+        )}
 
         {/* Tab: Settings/More (#pH) */}
-        <div id="pH" className={`${curTab === 'H' ? '' : 'hide'} ${tabDirection}`}>
+        {curTab === 'H' && (
+        <div id="pH" className={tabDirection}>
           {hSub ? (
             /* Settings Sub-Pages */
             <div>
@@ -6797,6 +7979,13 @@ export default function App() {
                     <div className="reminder-sub">{t.reminderSubtitle}</div>
                   </div>
                 </div>
+                <div
+                  className="reminder-lead"
+                  lang={lang === 'ar' ? 'ar' : undefined}
+                  dir={lang === 'ar' ? 'rtl' : 'auto'}
+                >
+                  {t.reminderLead}
+                </div>
                 <p className="reminder-ayah" lang="ar" dir="rtl">
                   {t.reminderAyah}
                 </p>
@@ -6916,6 +8105,7 @@ export default function App() {
             </>
           )}
         </div>
+        )}
       </main>
 
       {/* Floating Bottom Dock (#dock) */}
@@ -7199,7 +8389,10 @@ export default function App() {
             {(() => {
               const hasCaughtVideo = (caughtVideo.videoOptions?.length || 0) > 0;
               const hasCaughtAudio = (caughtVideo.audioOptions?.length || 0) > 0;
-              const canShowCaughtOpts = hasCaughtVideo || hasCaughtAudio;
+              const hasCaughtImage = (caughtVideo.imageOptions?.length || 0) > 0;
+              const caughtCarousel = caughtVideo.mediaItems || [];
+              const canShowCaughtOpts =
+                hasCaughtVideo || hasCaughtAudio || hasCaughtImage || caughtCarousel.length > 0;
 
               if (!canShowCaughtOpts) {
                 return (
@@ -7228,16 +8421,23 @@ export default function App() {
                 );
               }
 
-              const effectiveMode: 'video' | 'audio' =
-                caughtMode === 'video' && !hasCaughtVideo && hasCaughtAudio
-                  ? 'audio'
-                  : caughtMode === 'audio' && !hasCaughtAudio && hasCaughtVideo
-                    ? 'video'
-                    : caughtMode;
+              const availableCaughtModes: Array<'video' | 'audio' | 'image'> = [];
+              if (hasCaughtVideo) availableCaughtModes.push('video');
+              if (hasCaughtAudio) availableCaughtModes.push('audio');
+              if (hasCaughtImage) availableCaughtModes.push('image');
+
+              let effectiveMode: 'video' | 'audio' | 'image' = caughtMode;
+              if (!availableCaughtModes.includes(effectiveMode)) {
+                effectiveMode = availableCaughtModes[0] || 'video';
+              }
+              const caughtTabIdx = Math.max(0, availableCaughtModes.indexOf(effectiveMode));
+
               const rawList =
-                effectiveMode === 'video'
-                  ? caughtVideo.videoOptions || []
-                  : caughtVideo.audioOptions || [];
+                effectiveMode === 'image'
+                  ? caughtVideo.imageOptions || []
+                  : effectiveMode === 'video'
+                    ? caughtVideo.videoOptions || []
+                    : caughtVideo.audioOptions || [];
               const chosenServer =
                 rawList.find((o) => o.key === caughtQuality) || rawList[0];
               const chosenLabel = chosenServer
@@ -7249,7 +8449,8 @@ export default function App() {
               const predictedExt = getPredictedExt(
                 effectiveMode === 'audio',
                 chosenServer?.key || caughtQuality,
-                chosenServer?.directUrl
+                chosenServer?.directUrl,
+                effectiveMode === 'image'
               );
               const defaultStem = sanitizeBaseFilename(caughtVideo.title);
               const activeStem = stripMediaExt(caughtFilenameStem) || defaultStem;
@@ -7260,49 +8461,183 @@ export default function App() {
                   : null;
               const isBusy =
                 isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
+              const caughtMetaForQueue = {
+                title: caughtVideo.title,
+                author: caughtVideo.author,
+                duration: caughtVideo.duration,
+                thumbnail: caughtVideo.thumbnail,
+                previewUrl: caughtVideo.previewUrl,
+                embedUrl: caughtVideo.embedUrl,
+                resolvedUrl: caughtVideo.url,
+                fallbackStreamUrl: caughtVideo.fallbackStreamUrl,
+                fallbackAudioUrl: caughtVideo.fallbackAudioUrl,
+                isPhotoPost: caughtVideo.isPhotoPost,
+                videoOptions: caughtVideo.videoOptions,
+                audioOptions: caughtVideo.audioOptions,
+                imageOptions: caughtVideo.imageOptions,
+                mediaItems: caughtVideo.mediaItems,
+              };
+              const showCaughtCarousel =
+                caughtCarousel.length > 1 || (effectiveMode === 'image' && caughtCarousel.length > 0);
 
               return (
                 <>
                   <div className="dl-card-sep" style={{ marginTop: '4px' }} />
 
-                  {/* Selection: Video or Audio */}
-                  {hasCaughtVideo && hasCaughtAudio && (
-                    <div className="mt" data-m={effectiveMode} role="tablist">
+                  {/* Selection: Video, Audio, or Photos */}
+                  {availableCaughtModes.length > 1 && (
+                    <div
+                      className="mt"
+                      data-m={effectiveMode}
+                      data-cols={availableCaughtModes.length}
+                      data-idx={caughtTabIdx}
+                      role="tablist"
+                    >
                       <span className="pill"></span>
-                      <button
-                        className={effectiveMode === 'video' ? 'on' : ''}
-                        type="button"
-                        role="tab"
-                        aria-selected={effectiveMode === 'video'}
-                        aria-label={t.videoTab}
-                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                        onClick={() => {
-                          setCaughtMode('video');
-                          setCaughtQuality(
-                            caughtVideo.videoOptions?.[0]?.key || OPTIONS.video[0][0]
+                      {hasCaughtVideo && (
+                        <button
+                          className={effectiveMode === 'video' ? 'on' : ''}
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveMode === 'video'}
+                          aria-label={t.videoTab}
+                          onClick={() => {
+                            setCaughtMode('video');
+                            setCaughtQuality(
+                              caughtVideo.videoOptions?.[0]?.key || OPTIONS.video[0][0]
+                            );
+                          }}
+                        >
+                          <Film size={16} strokeWidth={2.2} />
+                          <span>{t.videoTab}</span>
+                        </button>
+                      )}
+                      {hasCaughtAudio && (
+                        <button
+                          className={effectiveMode === 'audio' ? 'on' : ''}
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveMode === 'audio'}
+                          aria-label={t.audioTab}
+                          onClick={() => {
+                            setCaughtMode('audio');
+                            setCaughtQuality(
+                              caughtVideo.audioOptions?.[0]?.key || OPTIONS.audio[0][0]
+                            );
+                          }}
+                        >
+                          <Music size={16} strokeWidth={2.2} />
+                          <span>{t.audioTab}</span>
+                        </button>
+                      )}
+                      {hasCaughtImage && (
+                        <button
+                          className={effectiveMode === 'image' ? 'on' : ''}
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveMode === 'image'}
+                          aria-label={t.photosTab}
+                          onClick={() => {
+                            setCaughtMode('image');
+                            setCaughtQuality(
+                              caughtVideo.imageOptions?.[0]?.key || OPTIONS.image[0][0]
+                            );
+                          }}
+                        >
+                          <ImageIcon size={16} strokeWidth={2.2} />
+                          <span>{t.photosTab}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {showCaughtCarousel && (
+                    <div className="media-gallery-card" aria-label={t.mediaItemsCount(caughtCarousel.length)}>
+                      <div className="media-gallery-head">
+                        <span className="media-gallery-title">
+                          <LayoutGrid size={16} strokeWidth={2.2} />
+                          <span>{t.mediaItemsCount(caughtCarousel.length)}</span>
+                        </span>
+                        {caughtCarousel.length > 1 && (
+                          <button
+                            type="button"
+                            className="media-gallery-all-btn"
+                            onClick={() => {
+                              enqueueAllMediaCarousel(
+                                caughtCarousel,
+                                caughtVideo.url,
+                                caughtMetaForQueue,
+                                caughtFilenameStem
+                              );
+                              setCaughtPreviewActive(false);
+                              setIsEditingCaughtFilename(false);
+                              setCaughtVideo(null);
+                              switchTab('D');
+                            }}
+                          >
+                            <Download size={14} strokeWidth={2.4} />
+                            <span>{t.saveAllMediaBtn(caughtCarousel.length)}</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="media-gallery-grid">
+                        {caughtCarousel.map((item) => {
+                          const thumbSrc = resolvePreviewSrc(item.thumbnail || item.url);
+                          return (
+                            <article key={`caught-slide-${item.index}`} className="media-item-card">
+                              <div className="media-item-thumb">
+                                {thumbSrc ? (
+                                  <img
+                                    src={thumbSrc}
+                                    alt={`${caughtVideo.title} ${item.index + 1}`}
+                                    loading="lazy"
+                                    referrerPolicy="no-referrer"
+                                  />
+                                ) : (
+                                  <EmojiIcon name={item.type === 'video' ? 'video' : 'sparkles'} size={24} />
+                                )}
+                                <span className="media-item-badge">
+                                  {item.type === 'image' ? (
+                                    <ImageIcon size={11} strokeWidth={2.3} />
+                                  ) : (
+                                    <Film size={11} strokeWidth={2.3} />
+                                  )}
+                                  <span>{item.index + 1}</span>
+                                </span>
+                              </div>
+                              <div className="media-item-foot">
+                                <span className="media-item-meta">
+                                  {item.sizeText && item.sizeText !== '—'
+                                    ? item.sizeText
+                                    : item.type === 'image'
+                                      ? t.photoTypeLabel
+                                      : t.videoTypeLabel}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="media-item-save"
+                                  aria-label={t.savePhotoBtn}
+                                  title={t.savePhotoBtn}
+                                  onClick={() => {
+                                    enqueueMediaCarouselSlide(
+                                      item,
+                                      caughtVideo.url,
+                                      caughtMetaForQueue,
+                                      caughtFilenameStem
+                                    );
+                                    setCaughtPreviewActive(false);
+                                    setIsEditingCaughtFilename(false);
+                                    setCaughtVideo(null);
+                                    switchTab('D');
+                                  }}
+                                >
+                                  <Download size={15} strokeWidth={2.4} />
+                                </button>
+                              </div>
+                            </article>
                           );
-                        }}
-                      >
-                        <Film size={16} strokeWidth={2.2} />
-                        <span>{t.videoTab}</span>
-                      </button>
-                      <button
-                        className={effectiveMode === 'audio' ? 'on' : ''}
-                        type="button"
-                        role="tab"
-                        aria-selected={effectiveMode === 'audio'}
-                        aria-label={t.audioTab}
-                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                        onClick={() => {
-                          setCaughtMode('audio');
-                          setCaughtQuality(
-                            caughtVideo.audioOptions?.[0]?.key || OPTIONS.audio[0][0]
-                          );
-                        }}
-                      >
-                        <Music size={16} strokeWidth={2.2} />
-                        <span>{t.audioTab}</span>
-                      </button>
+                        })}
+                      </div>
                     </div>
                   )}
 

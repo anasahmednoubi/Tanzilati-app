@@ -327,29 +327,46 @@ final class OnDeviceMp3Encoder {
     }
 
     private static MediaCodec createDecoderWithFallback(MediaFormat inFormat, String inMime) {
+        MediaCodec dec = null;
         try {
-            MediaCodec dec = MediaCodec.createDecoderByType(inMime);
+            dec = MediaCodec.createDecoderByType(inMime);
             dec.configure(inFormat, null, null, 0);
             return dec;
         } catch (Throwable ignored) {
+            if (dec != null) {
+                try { dec.release(); } catch (Throwable ignored2) {}
+                dec = null;
+            }
         }
         try {
             MediaCodecList list = new MediaCodecList(MediaCodecList.ALL_CODECS);
             String matchedName = list.findDecoderForFormat(inFormat);
             if (matchedName != null && !matchedName.isEmpty()) {
-                MediaCodec dec = MediaCodec.createByCodecName(matchedName);
-                dec.configure(inFormat, null, null, 0);
-                return dec;
+                try {
+                    dec = MediaCodec.createByCodecName(matchedName);
+                    dec.configure(inFormat, null, null, 0);
+                    return dec;
+                } catch (Throwable ignored) {
+                    if (dec != null) {
+                        try { dec.release(); } catch (Throwable ignored2) {}
+                        dec = null;
+                    }
+                }
             }
             for (MediaCodecInfo info : list.getCodecInfos()) {
                 if (info.isEncoder()) continue;
                 for (String type : info.getSupportedTypes()) {
                     if (type.equalsIgnoreCase(inMime)) {
+                        MediaCodec cand = null;
                         try {
-                            MediaCodec dec = MediaCodec.createByCodecName(info.getName());
-                            dec.configure(inFormat, null, null, 0);
-                            return dec;
-                        } catch (Throwable ignored) {}
+                            cand = MediaCodec.createByCodecName(info.getName());
+                            cand.configure(inFormat, null, null, 0);
+                            return cand;
+                        } catch (Throwable ignored) {
+                            if (cand != null) {
+                                try { cand.release(); } catch (Throwable ignored2) {}
+                            }
+                        }
                     }
                 }
             }

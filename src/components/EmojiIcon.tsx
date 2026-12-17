@@ -22,7 +22,7 @@ interface EmojiIconProps {
  * Self-contained colorful vector emoji set (Twemoji / Fluent inspired).
  * Renders identically across all Android WebViews and desktop browsers with zero external CDN requests.
  */
-export const EmojiIcon: React.FC<EmojiIconProps> = ({ name, size = 18, className = '' }) => {
+export const EmojiIcon: React.FC<EmojiIconProps> = React.memo(({ name, size = 18, className = '' }) => {
   const uidPrefix = React.useId().replace(/[^a-zA-Z0-9]/g, '');
 
   const wrapStyle: React.CSSProperties = {
@@ -257,4 +257,5 @@ export const EmojiIcon: React.FC<EmojiIconProps> = ({ name, size = 18, className
       );
     }
   }
-};
+});
+EmojiIcon.displayName = 'EmojiIcon';

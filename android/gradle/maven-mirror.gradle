@@ -1,0 +1,16 @@
+gradle.beforeProject { proj ->
+    proj.buildscript.repositories {
+        google()
+        maven {
+            name = "GoogleMavenCentralMirror"
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+        }
+    }
+    proj.repositories {
+        google()
+        maven {
+            name = "GoogleMavenCentralMirror"
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+        }
+    }
+}

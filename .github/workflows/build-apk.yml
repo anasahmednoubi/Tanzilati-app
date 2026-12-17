@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -36,6 +36,16 @@ jobs:
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
             "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           fi
+
+      - name: Cache Gradle Packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -77,12 +87,26 @@ jobs:
         run: |
           set -o pipefail
           cd android
-          ./gradlew assembleRelease --no-daemon --console=plain --stacktrace 2>&1 | tee gradle-build.log || {
+          GRADLE_ARGS="--init-script gradle/maven-mirror.gradle --no-daemon --console=plain --stacktrace --max-workers=2 -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000"
+          SUCCESS=0
+          for ATTEMPT in 1 2 3; do
+            echo "=== Gradle build attempt $ATTEMPT/3 ==="
+            if ./gradlew assembleRelease $GRADLE_ARGS 2>&1 | tee gradle-build.log; then
+              SUCCESS=1
+              break
+            fi
+            if [ "$ATTEMPT" -lt 3 ]; then
+              SLEEP_SEC=$((ATTEMPT * 15))
+              echo "Attempt $ATTEMPT failed; retrying in ${SLEEP_SEC}s..."
+              sleep "$SLEEP_SEC"
+            fi
+          done
+          if [ "$SUCCESS" -ne 1 ]; then
             grep -E '(error:|FAILURE:|Execution failed|Caused by:)' gradle-build.log | head -n 30 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit 1
-          }
+          fi
 
       - name: Prepare Final APK (tanzelati.apk)
         id: find_apk

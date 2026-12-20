@@ -142,7 +142,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private static volatile String lastDownloadedApkPath = null;
 
     private interface ProgressSink {
-        void onProgress(String jobId, String phase, double progress, String speedMBs, Integer etaSec);
+        void onProgress(
+            String jobId,
+            String phase,
+            double progress,
+            String speedMBs,
+            Integer etaSec,
+            long downloadedBytes,
+            long totalBytes
+        );
     }
 
     private static final class DownloadJobSpec {
@@ -170,6 +178,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
         final AtomicBoolean paused = new AtomicBoolean(false);
         final AtomicBoolean running = new AtomicBoolean(false);
         volatile double lastPct = 0.0;
+        volatile long lastDownloadedBytes = 0L;
+        volatile long lastTotalBytes = 0L;
 
         DownloadJobSpec(
             String jobId,
@@ -1134,7 +1144,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
         TanzeelatiMediaPlugin inst = activeInstance;
         if (inst != null) {
-            inst.emitProgress(jobId, "paused", spec.lastPct > 0 ? spec.lastPct : -1, null, null);
+            inst.emitProgress(jobId, "paused", spec.lastPct > 0 ? spec.lastPct : -1, null, null, spec.lastDownloadedBytes, spec.lastTotalBytes);
         }
     }
 
@@ -1173,7 +1183,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
         } else {
             TanzeelatiMediaPlugin inst = activeInstance;
             if (inst != null) {
-                inst.emitProgress(jobId, "downloading", spec.lastPct, null, null);
+                inst.emitProgress(jobId, "downloading", spec.lastPct, null, null, spec.lastDownloadedBytes, spec.lastTotalBytes);
             }
             if (!spec.running.get()) {
                 RESUME_EXECUTOR.execute(() -> executeForegroundJobSpec(appCtx, spec, true, null));
@@ -1480,11 +1490,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
         TanzeelatiMediaPlugin worker = new TanzeelatiMediaPlugin(appCtx);
         final long[] lastNotifAt = new long[] { 0L };
-        JOB_SINKS.put(jobId, (jId, phase, pct, speedMBs, etaSec) -> {
+        JOB_SINKS.put(jobId, (jId, phase, pct, speedMBs, etaSec, dlBytes, totBytes) -> {
             if ("complete".equals(phase) || "cancelled".equals(phase) || "paused".equals(phase) || "error".equals(phase)) {
                 return;
             }
             if (pct >= 0) spec.lastPct = pct;
+            if (dlBytes >= 0) spec.lastDownloadedBytes = dlBytes;
+            if (totBytes >= 0) spec.lastTotalBytes = totBytes;
             boolean phaseChanged = false;
             synchronized (BG_JOBS_LOCK) {
                 JSONObject st = BG_JOB_STATES.get(jobId);
@@ -1498,6 +1510,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         else st.remove("speedMBs");
                         if (etaSec != null && etaSec >= 0) st.put("etaSec", etaSec);
                         else st.remove("etaSec");
+                        if (spec.lastDownloadedBytes > 0) st.put("downloadedBytes", spec.lastDownloadedBytes);
+                        if (spec.lastTotalBytes > 0) st.put("totalBytes", spec.lastTotalBytes);
                     } catch (Exception ignored) {}
                 }
             }
@@ -1510,6 +1524,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
             String statusStr = "extracting".equals(phase)
                 ? (isAr ? "جاري التجهيز والاستخراج… " : "Processing… ") + Math.round(pct) + "%"
                 : (isAr ? "جاري التحميل… " : "Downloading… ") + Math.round(pct) + "%";
+            if (spec.lastTotalBytes > 0 && spec.lastDownloadedBytes > 0) {
+                statusStr += " · " + formatBytes(spec.lastDownloadedBytes, true) + " / " + formatBytes(spec.lastTotalBytes, true);
+            } else if (spec.lastDownloadedBytes > 0) {
+                statusStr += " · " + formatBytes(spec.lastDownloadedBytes, true);
+            }
             if (speedMBs != null && !speedMBs.isEmpty()) statusStr += " · " + speedMBs + " MB/s";
             safeNotify(appCtx, notifId, buildDlNotification(appCtx, spec, statusStr, (int) Math.round(pct), false, false));
         });
@@ -1532,6 +1551,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 spec.isAudio,
                 spec.isImage,
                 resume,
+                spec.thumbnail,
+                spec.title,
+                spec.platform,
                 spec.cancelled,
                 spec.paused
             );
@@ -1998,11 +2020,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
         spec.running.set(true);
         TanzeelatiMediaPlugin runner = new TanzeelatiMediaPlugin(appCtx);
-        JOB_SINKS.put(jobId, (jId, phase, pct, speedMBs, etaSec) -> {
+        JOB_SINKS.put(jobId, (jId, phase, pct, speedMBs, etaSec, dlBytes, totBytes) -> {
             if ("complete".equals(phase) || "cancelled".equals(phase) || "paused".equals(phase) || "error".equals(phase)) {
                 return;
             }
             if (pct >= 0) spec.lastPct = pct;
+            if (dlBytes >= 0) spec.lastDownloadedBytes = dlBytes;
+            if (totBytes >= 0) spec.lastTotalBytes = totBytes;
             if (spec.paused.get() || spec.cancelled.get()) return;
             long now = System.currentTimeMillis();
             if ((now - lastNotifAt[0]) < 350L) return;
@@ -2010,6 +2034,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
             String statusStr = "extracting".equals(phase)
                 ? (isAr ? "جاري التجهيز والاستخراج… " : "Processing… ") + Math.round(pct) + "%"
                 : (isAr ? "جاري التحميل… " : "Downloading… ") + Math.round(pct) + "%";
+            if (spec.lastTotalBytes > 0 && spec.lastDownloadedBytes > 0) {
+                statusStr += " · " + formatBytes(spec.lastDownloadedBytes, true) + " / " + formatBytes(spec.lastTotalBytes, true);
+            } else if (spec.lastDownloadedBytes > 0) {
+                statusStr += " · " + formatBytes(spec.lastDownloadedBytes, true);
+            }
             if (speedMBs != null && !speedMBs.isEmpty()) statusStr += " · " + speedMBs + " MB/s";
             safeNotify(appCtx, notifId, buildDlNotification(appCtx, spec, statusStr, (int) Math.round(pct), false, false));
         });
@@ -2032,6 +2061,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 spec.isAudio,
                 spec.isImage,
                 resume,
+                spec.thumbnail,
+                spec.title,
+                spec.platform,
                 spec.cancelled,
                 spec.paused
             );
@@ -2156,6 +2188,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
         boolean isAudio,
         boolean isImage,
         boolean resume,
+        String thumbnailUrl,
+        String mediaTitle,
+        String mediaPlatform,
         AtomicBoolean cancelled,
         AtomicBoolean paused
     ) throws Exception {
@@ -2778,10 +2813,25 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 }
 
                 emitProgress(jobId, "extracting", 98, null, 1);
+                if (!isImage && thumbnailUrl != null && !thumbnailUrl.trim().isEmpty()) {
+                    try {
+                        embedThumbnailCoverIfPossible(
+                            workDir,
+                            finalTempFile,
+                            finalFilename,
+                            thumbnailUrl.trim(),
+                            resolvedUA,
+                            mediaTitle,
+                            mediaPlatform,
+                            isAudio,
+                            cancelled
+                        );
+                    } catch (Throwable ignored) {}
+                }
                 String savedPath = saveToDownloads(finalTempFile, finalFilename, finalMimeType);
                 long finalSize = finalTempFile.length();
 
-                emitProgress(jobId, "complete", 100, null, 0);
+                emitProgress(jobId, "complete", 100, null, 0, finalSize, finalSize);
 
                 JSObject result = new JSObject();
                 result.put("ok", true);
@@ -2798,11 +2848,23 @@ public class TanzeelatiMediaPlugin extends Plugin {
     }
 
     private void emitProgress(String jobId, String phase, double progress, String speedMBs, Integer etaSec) {
+        emitProgress(jobId, phase, progress, speedMBs, etaSec, -1L, -1L);
+    }
+
+    private void emitProgress(
+        String jobId,
+        String phase,
+        double progress,
+        String speedMBs,
+        Integer etaSec,
+        long downloadedBytes,
+        long totalBytes
+    ) {
         double rounded = Math.round(progress * 10.0) / 10.0;
         ProgressSink sink = JOB_SINKS.get(jobId);
         if (sink != null) {
             try {
-                sink.onProgress(jobId, phase, rounded, speedMBs, etaSec);
+                sink.onProgress(jobId, phase, rounded, speedMBs, etaSec, downloadedBytes, totalBytes);
             } catch (Exception ignored) {}
         }
         TanzeelatiMediaPlugin inst = activeInstance;
@@ -2813,7 +2875,514 @@ public class TanzeelatiMediaPlugin extends Plugin {
             data.put("progress", rounded);
             if (speedMBs != null) data.put("speedMBs", speedMBs);
             if (etaSec != null) data.put("etaSec", etaSec);
+            if (downloadedBytes >= 0) data.put("downloadedBytes", downloadedBytes);
+            if (totalBytes >= 0) data.put("totalBytes", totalBytes);
             inst.notifyListeners("downloadProgress", data);
+        }
+    }
+
+    private static boolean downloadAndNormalizeCoverJpeg(
+        String thumbUrl,
+        String userAgent,
+        File outJpg,
+        AtomicBoolean cancelled
+    ) {
+        if (thumbUrl == null || thumbUrl.trim().isEmpty()) return false;
+        String cleanUrl = thumbUrl.trim();
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) return false;
+        HttpURLConnection conn = null;
+        try {
+            String ua = (userAgent != null && !userAgent.trim().isEmpty()) ? userAgent : MOBILE_CHROME_UA;
+            conn = openConnectionFollowingRedirects(cleanUrl, ua, 10000, "GET", true);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                conn.disconnect();
+                conn = openConnectionFollowingRedirects(cleanUrl, DESKTOP_CHROME_UA, 10000, "GET", false);
+                code = conn.getResponseCode();
+            }
+            if (code < 200 || code >= 300) return false;
+
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384)) {
+                int r;
+                while ((r = in.read(buf)) != -1) {
+                    if (cancelled != null && cancelled.get()) return false;
+                    bos.write(buf, 0, r);
+                    if (bos.size() > 8 * 1024 * 1024) return false;
+                }
+            }
+            byte[] rawBytes = bos.toByteArray();
+            if (rawBytes.length < 128) return false;
+
+            Bitmap bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length);
+            if (bmp == null) return false;
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            if (w <= 0 || h <= 0) {
+                bmp.recycle();
+                return false;
+            }
+            int maxDim = 1080;
+            Bitmap target = bmp;
+            if (w > maxDim || h > maxDim) {
+                float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+                int nw = Math.max(1, Math.round(w * scale));
+                int nh = Math.max(1, Math.round(h * scale));
+                Bitmap scaled = Bitmap.createScaledBitmap(bmp, nw, nh, true);
+                if (scaled != bmp) {
+                    bmp.recycle();
+                    target = scaled;
+                }
+            }
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(outJpg))) {
+                boolean ok = target.compress(Bitmap.CompressFormat.JPEG, 88, out);
+                out.flush();
+                target.recycle();
+                return ok && outJpg.exists() && outJpg.length() > 128;
+            } catch (Throwable t) {
+                try { target.recycle(); } catch (Throwable ignored) {}
+                return false;
+            }
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static byte[] readFileBytes(File f) throws Exception {
+        byte[] out = new byte[(int) f.length()];
+        try (FileInputStream fis = new FileInputStream(f)) {
+            int off = 0;
+            while (off < out.length) {
+                int r = fis.read(out, off, out.length - off);
+                if (r < 0) break;
+                off += r;
+            }
+        }
+        return out;
+    }
+
+    private static void writeU32BE(OutputStream out, long v) throws Exception {
+        out.write((int) ((v >>> 24) & 0xFF));
+        out.write((int) ((v >>> 16) & 0xFF));
+        out.write((int) ((v >>> 8) & 0xFF));
+        out.write((int) (v & 0xFF));
+    }
+
+    private static void writeSynchsafe32(OutputStream out, int v) throws Exception {
+        out.write((v >>> 21) & 0x7F);
+        out.write((v >>> 14) & 0x7F);
+        out.write((v >>> 7) & 0x7F);
+        out.write(v & 0x7F);
+    }
+
+    private static void writeId3v23TextFrame(ByteArrayOutputStream frames, String frameId, String text) throws Exception {
+        if (text == null || text.trim().isEmpty()) return;
+        byte[] textBytes = text.trim().getBytes(StandardCharsets.UTF_16LE);
+        int payloadLen = 1 + 2 + textBytes.length; // encoding(0x01) + BOM(FF FE) + UTF-16LE bytes
+        frames.write(frameId.getBytes(StandardCharsets.US_ASCII));
+        writeU32BE(frames, payloadLen);
+        frames.write(0); // flags
+        frames.write(0);
+        frames.write(0x01); // UTF-16 with BOM
+        frames.write(0xFF);
+        frames.write(0xFE);
+        frames.write(textBytes);
+    }
+
+    private static boolean embedCoverArtInMp3(File mp3File, File coverJpg, String title, String artist, File outFile) {
+        try {
+            byte[] jpeg = readFileBytes(coverJpg);
+            if (jpeg.length < 128) return false;
+
+            long audioOffset = 0L;
+            try (FileInputStream fis = new FileInputStream(mp3File)) {
+                byte[] hdr = new byte[10];
+                if (fis.read(hdr) == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+                    int tagSize = ((hdr[6] & 0x7F) << 21)
+                        | ((hdr[7] & 0x7F) << 14)
+                        | ((hdr[8] & 0x7F) << 7)
+                        | (hdr[9] & 0x7F);
+                    int footer = ((hdr[5] & 0x10) != 0) ? 10 : 0;
+                    long candidate = 10L + tagSize + footer;
+                    if (candidate < mp3File.length()) {
+                        audioOffset = candidate;
+                    }
+                }
+            }
+
+            ByteArrayOutputStream frames = new ByteArrayOutputStream();
+            writeId3v23TextFrame(frames, "TIT2", title);
+            writeId3v23TextFrame(frames, "TPE1", artist);
+
+            // APIC frame: ISO-8859-1 mime "image/jpeg\0" + picType 0x03 (front cover) + desc "\0" + jpeg
+            byte[] mime = "image/jpeg".getBytes(StandardCharsets.US_ASCII);
+            int apicLen = 1 + mime.length + 1 + 1 + 1 + jpeg.length;
+            frames.write("APIC".getBytes(StandardCharsets.US_ASCII));
+            writeU32BE(frames, apicLen);
+            frames.write(0);
+            frames.write(0);
+            frames.write(0x00); // ISO-8859-1
+            frames.write(mime);
+            frames.write(0x00); // null terminator for MIME
+            frames.write(0x03); // Front cover
+            frames.write(0x00); // Empty description null-terminated
+            frames.write(jpeg);
+
+            byte[] frameBytes = frames.toByteArray();
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(outFile), 32768);
+                 FileInputStream in = new FileInputStream(mp3File)) {
+                out.write('I');
+                out.write('D');
+                out.write('3');
+                out.write(0x03); // ID3v2.3
+                out.write(0x00);
+                out.write(0x00); // flags
+                writeSynchsafe32(out, frameBytes.length);
+                out.write(frameBytes);
+
+                long skipped = 0L;
+                while (skipped < audioOffset) {
+                    long s = in.skip(audioOffset - skipped);
+                    if (s <= 0) break;
+                    skipped += s;
+                }
+                byte[] buf = new byte[32768];
+                int r;
+                while ((r = in.read(buf)) != -1) {
+                    out.write(buf, 0, r);
+                }
+                out.flush();
+            }
+            return outFile.exists() && outFile.length() > mp3File.length() - audioOffset;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static long readU32BE(byte[] b, int off) {
+        return ((b[off] & 0xFFL) << 24)
+            | ((b[off + 1] & 0xFFL) << 16)
+            | ((b[off + 2] & 0xFFL) << 8)
+            | (b[off + 3] & 0xFFL);
+    }
+
+    private static long readU64BE(byte[] b, int off) {
+        return (readU32BE(b, off) << 32) | readU32BE(b, off + 4);
+    }
+
+    private static void putU32BE(byte[] b, int off, long v) {
+        b[off] = (byte) ((v >>> 24) & 0xFF);
+        b[off + 1] = (byte) ((v >>> 16) & 0xFF);
+        b[off + 2] = (byte) ((v >>> 8) & 0xFF);
+        b[off + 3] = (byte) (v & 0xFF);
+    }
+
+    private static void putU64BE(byte[] b, int off, long v) {
+        putU32BE(b, off, v >>> 32);
+        putU32BE(b, off + 4, v & 0xFFFFFFFFL);
+    }
+
+    private static byte[] wrapMp4Box(String type4, byte[] payload) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(8 + payload.length);
+        writeU32BE(bos, 8L + payload.length);
+        bos.write(type4.getBytes(StandardCharsets.US_ASCII));
+        bos.write(payload);
+        return bos.toByteArray();
+    }
+
+    private static byte[] buildMp4CovrAtom(byte[] jpegBytes) throws Exception {
+        ByteArrayOutputStream dataPayload = new ByteArrayOutputStream(8 + jpegBytes.length);
+        writeU32BE(dataPayload, 13L); // Well-known type 13 = JPEG
+        writeU32BE(dataPayload, 0L);  // Locale = 0
+        dataPayload.write(jpegBytes);
+        byte[] dataBox = wrapMp4Box("data", dataPayload.toByteArray());
+        return wrapMp4Box("covr", dataBox);
+    }
+
+    private static byte[] buildMp4MdirHdlrBox() throws Exception {
+        ByteArrayOutputStream p = new ByteArrayOutputStream(25);
+        writeU32BE(p, 0L); // version + flags
+        writeU32BE(p, 0L); // pre_defined
+        p.write("mdir".getBytes(StandardCharsets.US_ASCII));
+        p.write("appl".getBytes(StandardCharsets.US_ASCII));
+        writeU32BE(p, 0L);
+        writeU32BE(p, 0L);
+        p.write(0); // empty name
+        return wrapMp4Box("hdlr", p.toByteArray());
+    }
+
+    private static byte[] buildUpdatedMetaBox(byte[] existingMetaPayload, byte[] covrAtom) throws Exception {
+        ByteArrayOutputStream outChildren = new ByteArrayOutputStream();
+        boolean hasHdlr = false;
+        boolean hasIlst = false;
+        int start = 4; // skip version+flags
+        if (existingMetaPayload != null && existingMetaPayload.length >= 4) {
+            int pos = start;
+            while (pos + 8 <= existingMetaPayload.length) {
+                long sz = readU32BE(existingMetaPayload, pos);
+                if (sz < 8 || pos + sz > existingMetaPayload.length) break;
+                String t = new String(existingMetaPayload, pos + 4, 4, StandardCharsets.US_ASCII);
+                if ("hdlr".equals(t)) {
+                    hasHdlr = true;
+                    outChildren.write(existingMetaPayload, pos, (int) sz);
+                } else if ("ilst".equals(t)) {
+                    hasIlst = true;
+                    ByteArrayOutputStream ilstPayload = new ByteArrayOutputStream();
+                    int ip = pos + 8;
+                    int iEnd = pos + (int) sz;
+                    while (ip + 8 <= iEnd) {
+                        long isz = readU32BE(existingMetaPayload, ip);
+                        if (isz < 8 || ip + isz > iEnd) break;
+                        String it = new String(existingMetaPayload, ip + 4, 4, StandardCharsets.US_ASCII);
+                        if (!"covr".equals(it)) {
+                            ilstPayload.write(existingMetaPayload, ip, (int) isz);
+                        }
+                        ip += (int) isz;
+                    }
+                    ilstPayload.write(covrAtom);
+                    outChildren.write(wrapMp4Box("ilst", ilstPayload.toByteArray()));
+                } else {
+                    outChildren.write(existingMetaPayload, pos, (int) sz);
+                }
+                pos += (int) sz;
+            }
+        }
+        ByteArrayOutputStream metaPayload = new ByteArrayOutputStream();
+        writeU32BE(metaPayload, 0L); // version + flags
+        if (!hasHdlr) {
+            metaPayload.write(buildMp4MdirHdlrBox());
+        }
+        metaPayload.write(outChildren.toByteArray());
+        if (!hasIlst) {
+            metaPayload.write(wrapMp4Box("ilst", covrAtom));
+        }
+        return wrapMp4Box("meta", metaPayload.toByteArray());
+    }
+
+    private static byte[] buildUpdatedUdtaBox(byte[] existingUdtaPayload, byte[] covrAtom) throws Exception {
+        ByteArrayOutputStream udtaPayload = new ByteArrayOutputStream();
+        boolean hasMeta = false;
+        if (existingUdtaPayload != null) {
+            int pos = 0;
+            while (pos + 8 <= existingUdtaPayload.length) {
+                long sz = readU32BE(existingUdtaPayload, pos);
+                if (sz < 8 || pos + sz > existingUdtaPayload.length) break;
+                String t = new String(existingUdtaPayload, pos + 4, 4, StandardCharsets.US_ASCII);
+                if ("meta".equals(t)) {
+                    hasMeta = true;
+                    byte[] metaPayload = new byte[(int) sz - 8];
+                    System.arraycopy(existingUdtaPayload, pos + 8, metaPayload, 0, metaPayload.length);
+                    udtaPayload.write(buildUpdatedMetaBox(metaPayload, covrAtom));
+                } else {
+                    udtaPayload.write(existingUdtaPayload, pos, (int) sz);
+                }
+                pos += (int) sz;
+            }
+        }
+        if (!hasMeta) {
+            udtaPayload.write(buildUpdatedMetaBox(null, covrAtom));
+        }
+        return wrapMp4Box("udta", udtaPayload.toByteArray());
+    }
+
+    private static void patchMp4ChunkOffsets(byte[] buf, int start, int end, long delta) {
+        int pos = start;
+        while (pos + 8 <= end) {
+            long sz = readU32BE(buf, pos);
+            int hdr = 8;
+            if (sz == 1 && pos + 16 <= end) {
+                sz = readU64BE(buf, pos + 8);
+                hdr = 16;
+            } else if (sz == 0) {
+                sz = end - pos;
+            }
+            if (sz < hdr || pos + sz > end) break;
+            String t = new String(buf, pos + 4, 4, StandardCharsets.US_ASCII);
+            int childStart = pos + hdr;
+            int childEnd = pos + (int) sz;
+            if ("moov".equals(t) || "trak".equals(t) || "mdia".equals(t) || "minf".equals(t) || "stbl".equals(t)) {
+                patchMp4ChunkOffsets(buf, childStart, childEnd, delta);
+            } else if ("stco".equals(t) && childStart + 8 <= childEnd) {
+                long count = readU32BE(buf, childStart + 4);
+                int off = childStart + 8;
+                for (long i = 0; i < count && off + 4 <= childEnd; i++) {
+                    long cur = readU32BE(buf, off);
+                    putU32BE(buf, off, cur + delta);
+                    off += 4;
+                }
+            } else if ("co64".equals(t) && childStart + 8 <= childEnd) {
+                long count = readU32BE(buf, childStart + 4);
+                int off = childStart + 8;
+                for (long i = 0; i < count && off + 8 <= childEnd; i++) {
+                    long cur = readU64BE(buf, off);
+                    putU64BE(buf, off, cur + delta);
+                    off += 8;
+                }
+            }
+            pos = childEnd;
+        }
+    }
+
+    private static boolean embedCoverArtInMp4(File mp4File, File coverJpg, File outFile) {
+        try {
+            long fileLen = mp4File.length();
+            if (fileLen < 32) return false;
+            byte[] jpeg = readFileBytes(coverJpg);
+            if (jpeg.length < 128) return false;
+
+            long moovPos = -1L;
+            long moovSize = -1L;
+            int moovHdr = 8;
+            long mdatPos = -1L;
+
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(mp4File, "r")) {
+                long pos = 0L;
+                byte[] hdrBuf = new byte[16];
+                while (pos + 8 <= fileLen) {
+                    raf.seek(pos);
+                    int got = raf.read(hdrBuf, 0, (int) Math.min(16L, fileLen - pos));
+                    if (got < 8) break;
+                    long sz = readU32BE(hdrBuf, 0);
+                    String t = new String(hdrBuf, 4, 4, StandardCharsets.US_ASCII);
+                    int hdr = 8;
+                    if (sz == 1) {
+                        if (got < 16) return false;
+                        sz = readU64BE(hdrBuf, 8);
+                        hdr = 16;
+                    } else if (sz == 0) {
+                        sz = fileLen - pos;
+                    }
+                    if (sz < hdr || pos + sz > fileLen) return false;
+                    if ("moov".equals(t)) {
+                        moovPos = pos;
+                        moovSize = sz;
+                        moovHdr = hdr;
+                    } else if ("mdat".equals(t) && mdatPos < 0) {
+                        mdatPos = pos;
+                    }
+                    pos += sz;
+                }
+            }
+
+            if (moovPos < 0 || mdatPos < 0 || moovSize <= moovHdr || moovSize > 24L * 1024L * 1024L) {
+                return false;
+            }
+
+            byte[] oldMoov = new byte[(int) moovSize];
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(mp4File, "r")) {
+                raf.seek(moovPos);
+                raf.readFully(oldMoov);
+            }
+
+            byte[] covrAtom = buildMp4CovrAtom(jpeg);
+            ByteArrayOutputStream moovPayload = new ByteArrayOutputStream();
+            boolean hasUdta = false;
+            int pos = moovHdr;
+            while (pos + 8 <= oldMoov.length) {
+                long sz = readU32BE(oldMoov, pos);
+                int hdr = 8;
+                if (sz == 1 && pos + 16 <= oldMoov.length) {
+                    sz = readU64BE(oldMoov, pos + 8);
+                    hdr = 16;
+                } else if (sz == 0) {
+                    sz = oldMoov.length - pos;
+                }
+                if (sz < hdr || pos + sz > oldMoov.length) return false;
+                String t = new String(oldMoov, pos + 4, 4, StandardCharsets.US_ASCII);
+                if ("udta".equals(t)) {
+                    hasUdta = true;
+                    byte[] udtaPayload = new byte[(int) sz - hdr];
+                    System.arraycopy(oldMoov, pos + hdr, udtaPayload, 0, udtaPayload.length);
+                    moovPayload.write(buildUpdatedUdtaBox(udtaPayload, covrAtom));
+                } else {
+                    moovPayload.write(oldMoov, pos, (int) sz);
+                }
+                pos += (int) sz;
+            }
+            if (!hasUdta) {
+                moovPayload.write(buildUpdatedUdtaBox(null, covrAtom));
+            }
+
+            byte[] newMoov = wrapMp4Box("moov", moovPayload.toByteArray());
+            long delta = newMoov.length - moovSize;
+            if (moovPos < mdatPos && delta != 0L) {
+                patchMp4ChunkOffsets(newMoov, 0, newMoov.length, delta);
+            }
+
+            try (FileInputStream in = new FileInputStream(mp4File);
+                 OutputStream out = new BufferedOutputStream(new FileOutputStream(outFile), 32768)) {
+                byte[] buf = new byte[32768];
+                long remaining = moovPos;
+                while (remaining > 0) {
+                    int r = in.read(buf, 0, (int) Math.min(buf.length, remaining));
+                    if (r < 0) return false;
+                    out.write(buf, 0, r);
+                    remaining -= r;
+                }
+                out.write(newMoov);
+                long skipLeft = moovSize;
+                while (skipLeft > 0) {
+                    long s = in.skip(skipLeft);
+                    if (s <= 0) return false;
+                    skipLeft -= s;
+                }
+                int r;
+                while ((r = in.read(buf)) != -1) {
+                    out.write(buf, 0, r);
+                }
+                out.flush();
+            }
+            return outFile.exists() && outFile.length() == fileLen + delta;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void embedThumbnailCoverIfPossible(
+        File workDir,
+        File mediaFile,
+        String filename,
+        String thumbnailUrl,
+        String userAgent,
+        String title,
+        String artist,
+        boolean isAudio,
+        AtomicBoolean cancelled
+    ) {
+        if (mediaFile == null || !mediaFile.exists() || mediaFile.length() < 1024) return;
+        String lower = filename != null ? filename.toLowerCase(Locale.US) : "";
+        boolean isMp3 = lower.endsWith(".mp3") || (isAudio && isMp3Header(mediaFile));
+        boolean isMp4Container = lower.endsWith(".mp4") || lower.endsWith(".m4a") || isMp4OrM4aHeader(mediaFile);
+        if (!isMp3 && !isMp4Container) return;
+
+        File coverJpg = new File(workDir, "cover_art_embed.jpg");
+        File taggedTmp = new File(workDir, "tagged_media.tmp");
+        try {
+            if (!downloadAndNormalizeCoverJpeg(thumbnailUrl, userAgent, coverJpg, cancelled)) {
+                return;
+            }
+            boolean ok = false;
+            if (isMp3) {
+                ok = embedCoverArtInMp3(mediaFile, coverJpg, title, artist, taggedTmp);
+            } else if (isMp4Container) {
+                ok = embedCoverArtInMp4(mediaFile, coverJpg, taggedTmp);
+            }
+            if (ok && taggedTmp.exists() && taggedTmp.length() > mediaFile.length()) {
+                if (mediaFile.delete()) {
+                    if (!taggedTmp.renameTo(mediaFile)) {
+                        copyFile(taggedTmp, mediaFile);
+                    }
+                } else {
+                    copyFile(taggedTmp, mediaFile);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (coverJpg.exists()) coverJpg.delete();
+            if (taggedTmp.exists()) taggedTmp.delete();
         }
     }
 
@@ -6858,7 +7427,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         Integer eta = (total > 0 && bps > 0)
                             ? Math.max(1, (int) Math.round((total - downloaded) / bps))
                             : null;
-                        emitProgress(jobId, phase, pct, mbps, eta);
+                        emitProgress(jobId, phase, pct, mbps, eta, downloaded, total > 0 ? total : -1L);
                         lastTick = now;
                         lastBytes = downloaded;
                     }
@@ -6889,6 +7458,22 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         }
                         out.write(buf, 0, read);
                         downloaded += read;
+                        long now = System.currentTimeMillis();
+                        if (now - lastTick >= 220) {
+                            double dt = (now - lastTick) / 1000.0;
+                            long delta = downloaded - lastBytes;
+                            double bps = dt > 0 ? delta / dt : 0;
+                            String mbps = String.format(Locale.US, "%.1f", Math.max(0.1, bps / (1024.0 * 1024.0)));
+                            double pct = total > 0
+                                ? Math.min(endPct, startPct + ((double) downloaded / (double) total) * (endPct - startPct))
+                                : endPct;
+                            Integer eta = (total > 0 && bps > 0)
+                                ? Math.max(1, (int) Math.round((total - downloaded) / bps))
+                                : null;
+                            emitProgress(jobId, phase, pct, mbps, eta, downloaded, total > 0 ? total : -1L);
+                            lastTick = now;
+                            lastBytes = downloaded;
+                        }
                     }
                     out.flush();
                 }
@@ -7065,7 +7650,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 double pct = startPct + ratio * (endPct - startPct);
                 double elapsedSec = Math.max(0.1, (System.currentTimeMillis() - startMs) / 1000.0);
                 String mbps = String.format(Locale.US, "%.1f", Math.max(0.1, (totalBytes / elapsedSec) / (1024.0 * 1024.0)));
-                emitProgress(jobId, phase, pct, mbps, null);
+                emitProgress(jobId, phase, pct, mbps, null, totalBytes, -1L);
             }
             out.flush();
         }
@@ -7148,7 +7733,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             Integer eta = (totalFull > 0 && bps > 0)
                                 ? Math.max(1, (int) Math.round((totalFull - downloadedFull) / bps))
                                 : null;
-                            emitProgress(jobId, phase, pct, mbps, eta);
+                            emitProgress(jobId, phase, pct, mbps, eta, downloadedFull, totalFull > 0 ? totalFull : -1L);
                             lastTickFull = now;
                             lastBytesFull = downloadedFull;
                         }
@@ -7251,7 +7836,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         Integer eta = (total > 0 && bps > 0)
                             ? Math.max(1, (int) Math.round((total - downloaded) / bps))
                             : null;
-                        emitProgress(jobId, phase, pct, mbps, eta);
+                        emitProgress(jobId, phase, pct, mbps, eta, downloaded, total > 0 ? total : -1L);
                         lastTick = now;
                         lastBytes = downloaded;
                     }

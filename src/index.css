@@ -2113,8 +2113,16 @@ button.ghost.danger:hover:not(:disabled) {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   color: var(--mute);
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-bytes {
+  color: var(--text);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 

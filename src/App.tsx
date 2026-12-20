@@ -392,6 +392,8 @@ interface BgQueueJob {
   progress: number;
   speedMBs?: string;
   etaSec?: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
   queuePos?: number;
   cancelling?: boolean;
   createdAtMs?: number;
@@ -497,6 +499,8 @@ interface TanzeelatiMediaPlugin {
       progress: number;
       speedMBs?: string;
       etaSec?: number;
+      downloadedBytes?: number;
+      totalBytes?: number;
     }) => void
   ): Promise<{ remove: () => Promise<void> }>;
   addListener(
@@ -1374,6 +1378,8 @@ export default function App() {
   const [progress, setProgress] = useState(0);
   const [speedVal, setSpeedVal] = useState<string | null>(null);
   const [etaSec, setEtaSec] = useState<number | null>(null);
+  const [dlBytes, setDlBytes] = useState(0);
+  const [dlTotalBytes, setDlTotalBytes] = useState(0);
   const [showRes, setShowRes] = useState(false);
   const [activeDlMeta, setActiveDlMeta] = useState<ActiveDownloadMeta | null>(null);
   const [downloadQueue, setDownloadQueue] = useState<QueuedDownloadJob[]>([]);
@@ -1449,6 +1455,20 @@ export default function App() {
             : dlPhase === 'extracting'
               ? t.extractingAudio
               : t.downloadComplete;
+  const formatProgressSize = (bytes: number): string => {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
+    const mb = bytes / (1024 * 1024);
+    if (mb >= 0.1) return `${mb.toFixed(1)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  };
+  const formatBytesPair = (loaded: number, total: number): string | null => {
+    if (total > 0 && loaded >= 0) {
+      return `${formatProgressSize(Math.min(loaded, total))} / ${formatProgressSize(total)}`;
+    }
+    if (loaded > 0) return formatProgressSize(loaded);
+    return null;
+  };
+  const dlBytesText = formatBytesPair(dlBytes, dlTotalBytes);
   const speedText = `${t.speedLabel} ${speedVal ? `${speedVal} MB/s` : '—'}`;
   const etaText = `${t.etaLabel} ${etaSec !== null ? `${etaSec} ${t.secUnit}` : '—'}`;
 
@@ -4020,6 +4040,12 @@ export default function App() {
         if (typeof ev.progress === 'number' && ev.progress >= 0) setProgress(ev.progress);
         if (ev.speedMBs) setSpeedVal(ev.speedMBs);
         if (typeof ev.etaSec === 'number') setEtaSec(ev.etaSec);
+        if (typeof ev.downloadedBytes === 'number' && ev.downloadedBytes >= 0) {
+          setDlBytes(ev.downloadedBytes);
+        }
+        if (typeof ev.totalBytes === 'number' && ev.totalBytes >= 0) {
+          setDlTotalBytes(ev.totalBytes);
+        }
         if (ev.phase === 'extracting') setDlPhase('extracting');
         else if (ev.phase === 'downloading') setDlPhase('downloading');
       });
@@ -4049,6 +4075,10 @@ export default function App() {
       activeSessionRef.current = null;
       setIsDownloading(false);
       setProgress(100);
+      if (typeof res.fileSize === 'number' && res.fileSize > 0) {
+        setDlBytes(res.fileSize);
+        setDlTotalBytes(res.fileSize);
+      }
       setDlPhase('complete');
       setEtaSec(0);
       setShowRes(true);
@@ -4205,6 +4235,12 @@ export default function App() {
         setProgress(typeof st.progress === 'number' ? Math.min(isNativeAndroid ? 92 : 100, st.progress) : 0);
         setSpeedVal(st.speedMBs || null);
         setEtaSec(typeof st.etaSec === 'number' ? st.etaSec : null);
+        if (typeof st.downloadedBytes === 'number' && st.downloadedBytes > 0) {
+          setDlBytes(st.downloadedBytes);
+        }
+        if (typeof st.totalBytes === 'number' && st.totalBytes > 0) {
+          setDlTotalBytes(st.totalBytes);
+        }
 
         if (st.phase === 'extracting') setDlPhase('extracting');
         else if (st.phase === 'downloading') setDlPhase('downloading');
@@ -4242,6 +4278,8 @@ export default function App() {
                 qualityKey: formatKey,
                 filename: entryName,
                 title,
+                thumbnail: (meta || customVideoMeta)?.thumbnail,
+                platform: inferPlatformLabel(cleanTarget),
                 mimeType,
                 alreadyTranscoded: true,
                 isAudio,
@@ -4258,6 +4296,10 @@ export default function App() {
           activeSessionRef.current = null;
           setIsDownloading(false);
           setProgress(100);
+          if (typeof st.fileSize === 'number' && st.fileSize > 0) {
+            setDlBytes(st.fileSize);
+            setDlTotalBytes(st.fileSize);
+          }
           setDlPhase('complete');
           setEtaSec(0);
           setShowRes(true);
@@ -4403,7 +4445,9 @@ export default function App() {
           : undefined,
     });
     setShowRes(false);
-    setProgress(2);
+    setProgress(0);
+    setDlBytes(0);
+    setDlTotalBytes(0);
     setSpeedVal(null);
     setEtaSec(null);
     setIsDownloading(true);
@@ -6216,6 +6260,11 @@ export default function App() {
               </div>
               <div className="meta">
                 <span id="speed">{speedText}</span>
+                {dlBytesText && (
+                  <span className="meta-bytes" dir="ltr">
+                    {dlBytesText}
+                  </span>
+                )}
                 <span id="eta">{etaText}</span>
               </div>
               {(isDownloading || dlPhase === 'paused') && (
@@ -6748,7 +6797,7 @@ export default function App() {
                   <div className="dl-submeta">
                     {[
                       activeDlMeta?.platform,
-                      activeDlMeta?.sizeText,
+                      dlBytesText || activeDlMeta?.sizeText,
                       dlPhase === 'paused' ? t.pausedStatus : null,
                       isDownloading && speedVal ? `${speedVal} MB/s` : null,
                       isDownloading && etaSec !== null && etaSec > 0 ? `${etaSec} ${t.secUnit}` : null,
@@ -6873,10 +6922,11 @@ export default function App() {
                         : job.progress > 0
                           ? t.bgDownloadingLabel
                           : t.bgStartingLabel;
+                  const jobBytesText = formatBytesPair(job.downloadedBytes || 0, job.totalBytes || 0);
                   const metaLine = [
                     statusLabel,
                     job.platform,
-                    job.sizeText,
+                    jobBytesText || job.sizeText,
                     !isPausedJob && job.speedMBs ? `${job.speedMBs} MB/s` : null,
                     !isPausedJob && job.etaSec && job.etaSec > 0 ? `${job.etaSec} ${t.secUnit}` : null,
                   ]

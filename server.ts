@@ -107,6 +107,8 @@ interface DownloadJob {
   progress: number;
   speedMBs: string | null;
   etaSec: number | null;
+  downloadedBytes?: number;
+  totalBytes?: number;
   filePath?: string;
   filename: string;
   mimeType: string;
@@ -3533,6 +3535,164 @@ function runFfmpeg(args: string[], signal?: AbortSignal): Promise<void> {
   });
 }
 
+async function embedCoverArtIntoMedia(
+  mediaPath: string,
+  info: MediaInfoResult,
+  mode: 'video' | 'audio' | 'image',
+  workDir: string,
+  signal?: AbortSignal
+): Promise<void> {
+  if (mode === 'image') return;
+  const thumbUrl = String(info.thumbnail || '').trim();
+  if (!/^https?:\/\//i.test(thumbUrl)) return;
+  const ext = path.extname(mediaPath).toLowerCase();
+  if (ext !== '.mp4' && ext !== '.mp3' && ext !== '.m4a') return;
+
+  const rawThumbPath = path.join(workDir, 'cover_raw.img');
+  const jpgThumbPath = path.join(workDir, 'cover_art.jpg');
+  const outTaggedPath = path.join(workDir, `tagged_output${ext}`);
+
+  try {
+    const referer = inferCdnReferer(thumbUrl);
+    const headers: Record<string, string> = {
+      'User-Agent': info.userAgent || DESKTOP_CHROME_UA,
+      Accept: 'image/*,*/*;q=0.8',
+    };
+    if (referer) headers.Referer = referer;
+    let res = await fetch(thumbUrl, { headers, redirect: 'follow', signal });
+    if (!res.ok) {
+      res = await fetch(thumbUrl, {
+        headers: { 'User-Agent': DESKTOP_CHROME_UA, Accept: 'image/*,*/*;q=0.8' },
+        redirect: 'follow',
+        signal,
+      });
+    }
+    if (!res.ok) return;
+    const rawBuf = Buffer.from(await res.arrayBuffer());
+    if (rawBuf.byteLength < 128 || rawBuf.byteLength > 8 * 1024 * 1024) return;
+    await fsp.writeFile(rawThumbPath, rawBuf);
+
+    // Normalize WebP/PNG/JPEG to baseline RGB JPEG capped at 1080px for max player compatibility
+    await runFfmpeg(
+      [
+        '-y',
+        '-i',
+        rawThumbPath,
+        '-frames:v',
+        '1',
+        '-vf',
+        "scale='min(1080,iw)':'-2'",
+        '-q:v',
+        '2',
+        '-pix_fmt',
+        'yuvj420p',
+        jpgThumbPath,
+      ],
+      signal
+    );
+    if (!fs.existsSync(jpgThumbPath) || (await fsp.stat(jpgThumbPath)).size < 128) return;
+
+    const titleMeta = String(info.title || '').trim().slice(0, 120);
+    const artistMeta = String(info.author || info.platformEn || '').trim().slice(0, 100);
+    const metaArgs: string[] = [];
+    if (titleMeta) metaArgs.push('-metadata', `title=${titleMeta}`);
+    if (artistMeta) metaArgs.push('-metadata', `artist=${artistMeta}`);
+
+    if (ext === '.mp3') {
+      await runFfmpeg(
+        [
+          '-y',
+          '-i',
+          mediaPath,
+          '-i',
+          jpgThumbPath,
+          '-map',
+          '0:a',
+          '-map',
+          '1:v',
+          '-c:a',
+          'copy',
+          '-c:v',
+          'mjpeg',
+          '-id3v2_version',
+          '3',
+          '-metadata:s:v',
+          'title=Album cover',
+          '-metadata:s:v',
+          'comment=Cover (front)',
+          ...metaArgs,
+          outTaggedPath,
+        ],
+        signal
+      );
+    } else if (ext === '.m4a') {
+      await runFfmpeg(
+        [
+          '-y',
+          '-i',
+          mediaPath,
+          '-i',
+          jpgThumbPath,
+          '-map',
+          '0:a',
+          '-map',
+          '1:v',
+          '-c:a',
+          'copy',
+          '-c:v',
+          'copy',
+          '-disposition:v:0',
+          'attached_pic',
+          ...metaArgs,
+          '-movflags',
+          '+faststart',
+          '-f',
+          'ipod',
+          outTaggedPath,
+        ],
+        signal
+      );
+    } else {
+      await runFfmpeg(
+        [
+          '-y',
+          '-i',
+          mediaPath,
+          '-i',
+          jpgThumbPath,
+          '-map',
+          '0',
+          '-map',
+          '1',
+          '-c',
+          'copy',
+          '-disposition:v:1',
+          'attached_pic',
+          ...metaArgs,
+          '-movflags',
+          '+faststart',
+          outTaggedPath,
+        ],
+        signal
+      );
+    }
+
+    if (fs.existsSync(outTaggedPath)) {
+      const origStat = await fsp.stat(mediaPath);
+      const taggedStat = await fsp.stat(outTaggedPath);
+      if (taggedStat.size > origStat.size) {
+        await fsp.rename(outTaggedPath, mediaPath);
+      }
+    }
+  } catch {
+    // Keep original media file intact if cover embedding fails
+  } finally {
+    await fsp.unlink(rawThumbPath).catch(() => {});
+    await fsp.unlink(jpgThumbPath).catch(() => {});
+    await fsp.unlink(outTaggedPath).catch(() => {});
+  }
+}
+
 async function downloadStreamToFile(
   streamUrl: string,
   destPath: string,
@@ -3618,6 +3778,8 @@ async function downloadStreamToFile(
         });
 
       const updateStats = () => {
+        job.downloadedBytes = downloaded;
+        if (totalBytes > 0) job.totalBytes = totalBytes;
         const now = Date.now();
         if (now - lastTick >= 150) {
           const dt = (now - lastTick) / 1000;
@@ -3704,6 +3866,8 @@ async function downloadStreamToFile(
               if (!ok) outStream.once('drain', resolve);
             });
             downloaded += value.byteLength;
+            job.downloadedBytes = downloaded;
+            if (totalBytes > 0) job.totalBytes = totalBytes;
             const now = Date.now();
             if (now - lastTick >= 200) {
               const dt = (now - lastTick) / 1000;
@@ -3783,6 +3947,8 @@ async function downloadStreamToFile(
           if (!ok) outStream.once('drain', resolve);
         });
         downloaded += value.byteLength;
+        job.downloadedBytes = downloaded;
+        if (totalBytes > 0) job.totalBytes = totalBytes;
 
         const now = Date.now();
         if (now - lastTick >= 200) {
@@ -3798,7 +3964,6 @@ async function downloadStreamToFile(
             const remainingBytes = Math.max(0, totalBytes - downloaded);
             job.etaSec = speedBps > 0 ? Math.max(1, Math.round(remainingBytes / speedBps)) : null;
           } else {
-            job.progress = Math.min(endPct - 5, job.progress + 2);
             job.etaSec = null;
           }
           lastTick = now;
@@ -3924,9 +4089,15 @@ async function processDownloadJob(
             await downloadStreamToFile(videoStreamUrl, finalPath, job, 2, 99, ua);
           }
 
+          job.status = 'extracting';
+          job.phase = 'extracting';
+          await embedCoverArtIntoMedia(finalPath, info, 'video', workDir, job.abortController?.signal);
+
           const stat = await fsp.stat(finalPath);
           job.filePath = finalPath;
           job.fileSize = stat.size;
+          job.downloadedBytes = stat.size;
+          job.totalBytes = stat.size;
           job.progress = 100;
           job.etaSec = 0;
           job.status = 'ready';
@@ -4045,9 +4216,15 @@ async function processDownloadJob(
             throw lastAudioErr || new Error('AUDIO_CANDIDATES_FAILED');
           }
 
+          job.status = 'extracting';
+          job.phase = 'extracting';
+          await embedCoverArtIntoMedia(finalPath, info, 'audio', workDir, job.abortController?.signal);
+
           const stat = await fsp.stat(finalPath);
           job.filePath = finalPath;
           job.fileSize = stat.size;
+          job.downloadedBytes = stat.size;
+          job.totalBytes = stat.size;
           job.progress = 100;
           job.etaSec = 0;
           job.status = 'ready';
@@ -4128,21 +4305,39 @@ async function processDownloadJob(
             return;
           }
           const dlMatch = line.match(
-            /\[download\]\s+(\d+(?:\.\d+)?)%.*?at\s+([\d.]+)(\w+\/s)(?:.*?ETA\s+(\d+:\d+))?/i
+            /\[download\]\s+(\d+(?:\.\d+)?)%(?:\s+of\s+~?\s*([\d.]+)\s*(KiB|MiB|GiB|KB|MB|GB|B))?(?:.*?at\s+([\d.]+)(\w+\/s))?(?:.*?ETA\s+(\d+:\d+))?/i
           );
           if (dlMatch) {
             const pct = parseFloat(dlMatch[1]);
-            const val = parseFloat(dlMatch[2]);
-            const unit = dlMatch[3].toLowerCase();
-            const mbps = unit.startsWith('k')
-              ? (val / 1024).toFixed(1)
-              : unit.startsWith('g')
-                ? (val * 1024).toFixed(1)
-                : val.toFixed(1);
             job.progress = mode === 'audio' ? Math.min(85, pct * 0.85) : Math.min(96, pct * 0.96);
-            job.speedMBs = mbps;
-            if (dlMatch[4]) {
-              const [mm, ss] = dlMatch[4].split(':').map(Number);
+            if (dlMatch[2] && dlMatch[3]) {
+              const sizeVal = parseFloat(dlMatch[2]);
+              const sUnit = dlMatch[3].toLowerCase();
+              const mult =
+                sUnit === 'gib' || sUnit === 'gb'
+                  ? 1024 * 1024 * 1024
+                  : sUnit === 'mib' || sUnit === 'mb'
+                    ? 1024 * 1024
+                    : sUnit === 'kib' || sUnit === 'kb'
+                      ? 1024
+                      : 1;
+              const totB = Math.round(sizeVal * mult);
+              if (totB > 0) {
+                job.totalBytes = totB;
+                job.downloadedBytes = Math.round((Math.min(100, pct) / 100) * totB);
+              }
+            }
+            if (dlMatch[4] && dlMatch[5]) {
+              const val = parseFloat(dlMatch[4]);
+              const unit = dlMatch[5].toLowerCase();
+              job.speedMBs = unit.startsWith('k')
+                ? (val / 1024).toFixed(1)
+                : unit.startsWith('g')
+                  ? (val * 1024).toFixed(1)
+                  : val.toFixed(1);
+            }
+            if (dlMatch[6]) {
+              const [mm, ss] = dlMatch[6].split(':').map(Number);
               job.etaSec = (mm || 0) * 60 + (ss || 0);
             }
           }
@@ -4206,8 +4401,14 @@ async function processDownloadJob(
     }
     if (!job.filePath) job.filePath = finalPath;
 
+    job.status = 'extracting';
+    job.phase = 'extracting';
+    await embedCoverArtIntoMedia(job.filePath, info, mode, workDir, job.abortController?.signal);
+
     const stat = await fsp.stat(job.filePath);
     job.fileSize = stat.size;
+    job.downloadedBytes = stat.size;
+    job.totalBytes = stat.size;
     job.progress = 100;
     job.etaSec = 0;
     job.status = 'ready';
@@ -4469,6 +4670,8 @@ async function startServer() {
       progress: Math.round(job.progress * 10) / 10,
       speedMBs: job.speedMBs,
       etaSec: job.etaSec,
+      downloadedBytes: job.downloadedBytes || 0,
+      totalBytes: job.totalBytes || 0,
       filename: job.filename,
       fileSize: job.fileSize,
       error: job.error,

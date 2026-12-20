@@ -232,7 +232,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private static volatile String cachedYtVisitorData = "";
     private static volatile long cachedYtVisitorAtMs = 0L;
     private static volatile String cachedYtPlayerUrl = "";
-    private static volatile String cachedYtCipherOps = "";
+    private static volatile List<String> cachedYtCipherOps = Collections.emptyList();
     private static volatile long cachedYtCipherAtMs = 0L;
     private static int nextBgNotifId = 4100;
 
@@ -434,13 +434,12 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 "https://raw.githubusercontent.com/anasahmednoubi/Tanzilati-app/main/public/version.json",
                 "https://api.github.com/repos/anasahmednoubi/Tanzilati-app/releases/latest"
             };
-            TanzeelatiMediaPlugin helper = new TanzeelatiMediaPlugin(appCtx);
             for (String ep : verEndpoints) {
                 HttpURLConnection conn = null;
                 try {
-                    conn = helper.openConnectionFollowingRedirects(ep, MOBILE_CHROME_UA, 6500, "GET", false);
+                    conn = openConnectionFollowingRedirects(ep, MOBILE_CHROME_UA, 6500, "GET", false);
                     if (conn.getResponseCode() != 200) continue;
-                    String body = helper.readStreamAsString(conn.getInputStream());
+                    String body = readStreamAsString(conn.getInputStream());
                     JSONObject j = new JSONObject(body);
                     if (ep.contains("api.github.com")) {
                         String tag = j.optString("tag_name", "").replaceFirst("^[vV]", "").trim();
@@ -3024,7 +3023,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     else if ("w".equals(kind)) ops.add("w" + arg);
                 }
                 if (!ops.isEmpty()) {
-                    cachedYtCipherOps = ops;
+                    cachedYtCipherOps = Collections.unmodifiableList(new ArrayList<>(ops));
                     cachedYtCipherAtMs = System.currentTimeMillis();
                 }
                 return cachedYtCipherOps;
@@ -3655,8 +3654,22 @@ public class TanzeelatiMediaPlugin extends Plugin {
             String thumb = !images.isEmpty() ? images.get(0) : "";
 
             if (vidRes != null) {
-                vOpts = vidRes.optJSONArray("videoOptions") != null ? vidRes.optJSONArray("videoOptions") : vOpts;
-                aOpts = vidRes.optJSONArray("audioOptions") != null ? vidRes.optJSONArray("audioOptions") : aOpts;
+                JSONArray rawVOpts = vidRes.optJSONArray("videoOptions");
+                if (rawVOpts != null) {
+                    vOpts = new JSArray();
+                    for (int i = 0; i < rawVOpts.length(); i++) {
+                        Object item = rawVOpts.opt(i);
+                        if (item != null) vOpts.put(item);
+                    }
+                }
+                JSONArray rawAOpts = vidRes.optJSONArray("audioOptions");
+                if (rawAOpts != null) {
+                    aOpts = new JSArray();
+                    for (int i = 0; i < rawAOpts.length(); i++) {
+                        Object item = rawAOpts.opt(i);
+                        if (item != null) aOpts.put(item);
+                    }
+                }
                 fbStream = vidRes.optString("fallbackStreamUrl", fbStream);
                 fbAudio = vidRes.optString("fallbackAudioUrl", "");
                 if (!vidRes.optString("previewUrl", "").isEmpty()) preview = vidRes.optString("previewUrl");
@@ -8011,15 +8024,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return null;
     }
 
-    private HttpURLConnection openConnectionFollowingRedirects(String urlStr, String ua, int timeoutMs, String method) throws Exception {
+    private static HttpURLConnection openConnectionFollowingRedirects(String urlStr, String ua, int timeoutMs, String method) throws Exception {
         return openConnectionFollowingRedirects(urlStr, ua, timeoutMs, method, true, null);
     }
 
-    private HttpURLConnection openConnectionFollowingRedirects(String urlStr, String ua, int timeoutMs, String method, boolean sendReferer) throws Exception {
+    private static HttpURLConnection openConnectionFollowingRedirects(String urlStr, String ua, int timeoutMs, String method, boolean sendReferer) throws Exception {
         return openConnectionFollowingRedirects(urlStr, ua, timeoutMs, method, sendReferer, null);
     }
 
-    private HttpURLConnection openConnectionFollowingRedirects(String urlStr, String ua, int timeoutMs, String method, boolean sendReferer, String rangeHeader) throws Exception {
+    private static HttpURLConnection openConnectionFollowingRedirects(String urlStr, String ua, int timeoutMs, String method, boolean sendReferer, String rangeHeader) throws Exception {
         String current = urlStr;
         String referer = sendReferer ? inferCdnReferer(urlStr) : null;
         for (int i = 0; i < 8; i++) {
@@ -8051,7 +8064,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
         throw new Exception("TOO_MANY_REDIRECTS");
     }
 
-    private String readStreamAsString(InputStream in) throws Exception {
+    private static String readStreamAsString(InputStream in) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[16384];
         int len;

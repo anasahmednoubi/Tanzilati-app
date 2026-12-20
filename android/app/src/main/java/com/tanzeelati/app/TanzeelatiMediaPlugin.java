@@ -33,10 +33,12 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.Settings;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -134,6 +136,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private static final String UPD_LAST_NOTIFIED_KEY = "last_notified_update_key";
     private static final String UPD_LAST_CHECK_AT_KEY = "last_auto_check_at_ms";
     private static final int UPD_NOTIF_ID = 7742;
+    private static final int UPD_APK_NOTIF_ID = 7743;
+    private static final AtomicBoolean updateDownloadCancelled = new AtomicBoolean(false);
+    private static final AtomicBoolean updateDownloadRunning = new AtomicBoolean(false);
+    private static volatile String lastDownloadedApkPath = null;
 
     private interface ProgressSink {
         void onProgress(String jobId, String phase, double progress, String speedMBs, Integer etaSec);
@@ -450,7 +456,21 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             remoteBuild = j.optInt("build", 0);
                             String[] uiPrefs = getUiPrefs(appCtx);
                             boolean isAr = !"en".equals(uiPrefs[0]);
-                            releaseNotes = isAr ? j.optString("notesAr", j.optString("notes", "")) : j.optString("notesEn", j.optString("notes", ""));
+                            releaseNotes = isAr
+                                ? j.optString("notesAr", j.optString("notes", ""))
+                                : j.optString("notesEn", j.optString("notes", ""));
+                            if (releaseNotes.trim().isEmpty()) {
+                                releaseNotes = isAr
+                                    ? j.optString("title_ar", j.optString("title", ""))
+                                    : j.optString("title_en", j.optString("title", ""));
+                            }
+                            if (releaseNotes.trim().isEmpty()) {
+                                JSONArray feats = j.optJSONArray(isAr ? "features_ar" : "features_en");
+                                if (feats == null) feats = j.optJSONArray("features");
+                                if (feats != null && feats.length() > 0) {
+                                    releaseNotes = feats.optString(0, "");
+                                }
+                            }
                             break;
                         }
                     }
@@ -532,6 +552,343 @@ public class TanzeelatiMediaPlugin extends Plugin {
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT);
         safeNotify(appCtx, UPD_NOTIF_ID, b);
+    }
+
+    private static boolean isZipApkHeader(File file) {
+        if (file == null || !file.exists() || file.length() < 4) return false;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            byte[] sig = new byte[4];
+            if (fis.read(sig) != 4) return false;
+            return sig[0] == 0x50 && sig[1] == 0x4B && sig[2] == 0x03 && sig[3] == 0x04;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static HttpURLConnection openApkConnectionFollowingRedirects(String urlStr) throws Exception {
+        String current = urlStr;
+        for (int i = 0; i < 10; i++) {
+            URL u = new URL(current);
+            String protocol = u.getProtocol() != null ? u.getProtocol().toLowerCase(Locale.US) : "";
+            if (!"http".equals(protocol) && !"https".equals(protocol)) {
+                throw new Exception("INVALID_PROTOCOL");
+            }
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(25000);
+            conn.setRequestProperty("User-Agent", MOBILE_CHROME_UA);
+            conn.setRequestProperty("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.trim().isEmpty()) {
+                    throw new Exception("EMPTY_REDIRECT");
+                }
+                current = new URL(u, loc.trim()).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new Exception("TOO_MANY_REDIRECTS");
+    }
+
+    private static File findLatestDownloadedApk(Context ctx) {
+        if (lastDownloadedApkPath != null) {
+            File f = new File(lastDownloadedApkPath);
+            if (f.exists() && f.length() > 100 * 1024L && isZipApkHeader(f)) {
+                return f;
+            }
+        }
+        File dir = new File(ctx.getCacheDir(), "updates");
+        if (!dir.exists() || !dir.isDirectory()) return null;
+        File[] files = dir.listFiles();
+        if (files == null) return null;
+        File newest = null;
+        for (File f : files) {
+            if (f != null && f.isFile() && f.getName().endsWith(".apk") && f.length() > 100 * 1024L && isZipApkHeader(f)) {
+                if (newest == null || f.lastModified() > newest.lastModified()) {
+                    newest = f;
+                }
+            }
+        }
+        if (newest != null) {
+            lastDownloadedApkPath = newest.getAbsolutePath();
+        }
+        return newest;
+    }
+
+    private static String launchApkInstaller(Context ctx, File apkFile) {
+        if (ctx == null || apkFile == null || !apkFile.exists() || apkFile.length() <= 100 * 1024L) {
+            return "error";
+        }
+        Context appCtx = ctx.getApplicationContext();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (!appCtx.getPackageManager().canRequestPackageInstalls()) {
+                    Intent permIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + appCtx.getPackageName())
+                    );
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    appCtx.startActivity(permIntent);
+                    return "permission_required";
+                }
+            }
+            Uri apkUri = FileProvider.getUriForFile(
+                appCtx,
+                appCtx.getPackageName() + ".fileprovider",
+                apkFile
+            );
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            appCtx.startActivity(installIntent);
+            return "installing";
+        } catch (Throwable t) {
+            return "error";
+        }
+    }
+
+    private static void emitUpdateDownloadProgress(
+        String phase,
+        double progress,
+        long downloadedBytes,
+        long totalBytes,
+        String speedMBs,
+        String error
+    ) {
+        TanzeelatiMediaPlugin inst = activeInstance;
+        if (inst == null) return;
+        JSObject data = new JSObject();
+        data.put("phase", phase);
+        data.put("progress", Math.max(0.0, Math.min(100.0, progress)));
+        data.put("downloadedBytes", downloadedBytes);
+        data.put("totalBytes", totalBytes);
+        if (speedMBs != null) data.put("speedMBs", speedMBs);
+        if (error != null) data.put("error", error);
+        inst.notifyListeners("updateDownloadProgress", data, true);
+    }
+
+    @PluginMethod
+    public void downloadAndInstallUpdate(PluginCall call) {
+        final String apkUrl = call.getString("apkUrl", "").trim();
+        final String version = call.getString("version", "").trim();
+
+        if (apkUrl.isEmpty() || (!apkUrl.startsWith("https://") && !apkUrl.startsWith("http://"))) {
+            call.reject("INVALID_APK_URL");
+            return;
+        }
+        if (!updateDownloadRunning.compareAndSet(false, true)) {
+            call.reject("ALREADY_RUNNING");
+            return;
+        }
+
+        updateDownloadCancelled.set(false);
+        final Context appCtx = safeContext().getApplicationContext();
+        final String[] uiPrefs = getUiPrefs(appCtx);
+        final boolean isAr = !"en".equals(uiPrefs[0]);
+        final String safeVer = version.replaceAll("[^0-9A-Za-z._-]", "");
+        final String fileStem = "tanzeelati-update" + (safeVer.isEmpty() ? "" : ("-" + safeVer));
+
+        ensureUpdateNotificationChannel(appCtx);
+        Intent openIntent = new Intent(appCtx, MainActivity.class);
+        openIntent.putExtra("tanzeelati_open_update", true);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        final PendingIntent openPi = PendingIntent.getActivity(
+            appCtx,
+            UPD_APK_NOTIF_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0)
+        );
+
+        UPDATE_EXECUTOR.execute(() -> {
+            HttpURLConnection conn = null;
+            File partFile = null;
+            try {
+                File updatesDir = new File(appCtx.getCacheDir(), "updates");
+                if (!updatesDir.exists()) {
+                    updatesDir.mkdirs();
+                } else {
+                    File[] oldFiles = updatesDir.listFiles();
+                    if (oldFiles != null) {
+                        for (File old : oldFiles) {
+                            if (old != null && old.isFile()) old.delete();
+                        }
+                    }
+                }
+                lastDownloadedApkPath = null;
+
+                partFile = new File(updatesDir, fileStem + ".apk.part");
+                File apkFile = new File(updatesDir, fileStem + ".apk");
+
+                String notifTitle = isAr
+                    ? ("جارٍ تحميل تحديث تنزيلاتي" + (safeVer.isEmpty() ? "" : (" v" + safeVer)))
+                    : ("Downloading Tanzeelati Update" + (safeVer.isEmpty() ? "" : (" v" + safeVer)));
+
+                safeNotify(appCtx, UPD_APK_NOTIF_ID, new NotificationCompat.Builder(appCtx, UPD_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle(notifTitle)
+                    .setContentText(isAr ? "جارٍ الاتصال بالخادم..." : "Connecting...")
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(openPi)
+                    .setProgress(100, 0, true));
+
+                emitUpdateDownloadProgress("downloading", 0, 0, 0, "0.0", null);
+
+                conn = openApkConnectionFollowingRedirects(apkUrl);
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    throw new Exception("HTTP_" + status);
+                }
+
+                long totalBytes = -1L;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    totalBytes = conn.getContentLengthLong();
+                } else {
+                    totalBytes = conn.getContentLength();
+                }
+                if (totalBytes <= 0) {
+                    String cl = conn.getHeaderField("Content-Length");
+                    if (cl != null && !cl.trim().isEmpty()) {
+                        try {
+                            totalBytes = Long.parseLong(cl.trim());
+                        } catch (NumberFormatException ignored) {}
+                    }
+                }
+
+                long downloaded = 0L;
+                long startMs = System.currentTimeMillis();
+                long lastEmitMs = 0L;
+                byte[] buffer = new byte[16384];
+
+                try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                     OutputStream out = new BufferedOutputStream(new FileOutputStream(partFile))) {
+                    int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        if (updateDownloadCancelled.get()) {
+                            throw new Exception("CANCELLED");
+                        }
+                        out.write(buffer, 0, n);
+                        downloaded += n;
+
+                        long now = System.currentTimeMillis();
+                        if (now - lastEmitMs >= 260L) {
+                            lastEmitMs = now;
+                            double elapsedSec = Math.max(0.15, (now - startMs) / 1000.0);
+                            double speed = (downloaded / (1024.0 * 1024.0)) / elapsedSec;
+                            String speedStr = String.format(Locale.US, "%.1f", speed);
+                            double pct = totalBytes > 0 ? Math.min(99.0, (downloaded * 100.0) / totalBytes) : 0.0;
+                            emitUpdateDownloadProgress("downloading", pct, downloaded, Math.max(0L, totalBytes), speedStr, null);
+
+                            String progText = totalBytes > 0
+                                ? (formatBytes(downloaded) + " / " + formatBytes(totalBytes) + " · " + speedStr + " MB/s")
+                                : (formatBytes(downloaded) + " · " + speedStr + " MB/s");
+                            safeNotify(appCtx, UPD_APK_NOTIF_ID, new NotificationCompat.Builder(appCtx, UPD_CHANNEL_ID)
+                                .setSmallIcon(android.R.drawable.stat_sys_download)
+                                .setContentTitle(notifTitle)
+                                .setContentText(progText)
+                                .setOngoing(true)
+                                .setOnlyAlertOnce(true)
+                                .setContentIntent(openPi)
+                                .setProgress(100, (int) Math.round(pct), totalBytes <= 0));
+                        }
+                    }
+                    out.flush();
+                }
+
+                if (updateDownloadCancelled.get()) {
+                    throw new Exception("CANCELLED");
+                }
+                if (partFile.length() <= 100 * 1024L || !isZipApkHeader(partFile)) {
+                    throw new Exception("INVALID_APK_FILE");
+                }
+
+                if (apkFile.exists()) apkFile.delete();
+                if (!partFile.renameTo(apkFile)) {
+                    copyFile(partFile, apkFile);
+                    partFile.delete();
+                }
+                lastDownloadedApkPath = apkFile.getAbsolutePath();
+
+                emitUpdateDownloadProgress("downloading", 100.0, apkFile.length(), apkFile.length(), null, null);
+                String installOutcome = launchApkInstaller(appCtx, apkFile);
+
+                NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if ("permission_required".equals(installOutcome)) {
+                    safeNotify(appCtx, UPD_APK_NOTIF_ID, new NotificationCompat.Builder(appCtx, UPD_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                        .setContentTitle(isAr ? "اكتمل تحميل التحديث" : "Update Downloaded")
+                        .setContentText(isAr ? "اسمح بالتثبيت من هذا المصدر ثم عد للتطبيق." : "Allow installs from this source, then return to install.")
+                        .setAutoCancel(true)
+                        .setOngoing(false)
+                        .setContentIntent(openPi));
+                } else if (nm != null) {
+                    nm.cancel(UPD_APK_NOTIF_ID);
+                }
+
+                emitUpdateDownloadProgress(installOutcome, 100.0, apkFile.length(), apkFile.length(), null, "error".equals(installOutcome) ? "INSTALL_LAUNCH_FAILED" : null);
+
+                JSObject res = new JSObject();
+                res.put("ok", !"error".equals(installOutcome));
+                res.put("status", installOutcome);
+                res.put("filePath", apkFile.getAbsolutePath());
+                res.put("sizeBytes", apkFile.length());
+                call.resolve(res);
+            } catch (Exception e) {
+                if (partFile != null && partFile.exists()) {
+                    partFile.delete();
+                }
+                NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) nm.cancel(UPD_APK_NOTIF_ID);
+
+                String msg = e.getMessage() != null ? e.getMessage() : "DOWNLOAD_FAILED";
+                if ("CANCELLED".equals(msg) || updateDownloadCancelled.get()) {
+                    emitUpdateDownloadProgress("cancelled", 0, 0, 0, null, null);
+                    JSObject res = new JSObject();
+                    res.put("ok", false);
+                    res.put("status", "cancelled");
+                    call.resolve(res);
+                } else {
+                    emitUpdateDownloadProgress("error", 0, 0, 0, null, msg);
+                    call.reject(msg);
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+                updateDownloadRunning.set(false);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancelUpdateDownload(PluginCall call) {
+        updateDownloadCancelled.set(true);
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void installDownloadedUpdate(PluginCall call) {
+        Context appCtx = safeContext().getApplicationContext();
+        File apkFile = findLatestDownloadedApk(appCtx);
+        if (apkFile == null) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("status", "missing");
+            call.resolve(res);
+            return;
+        }
+        String outcome = launchApkInstaller(appCtx, apkFile);
+        JSObject res = new JSObject();
+        res.put("ok", !"error".equals(outcome));
+        res.put("status", outcome);
+        res.put("filePath", apkFile.getAbsolutePath());
+        call.resolve(res);
     }
 
     @PluginMethod

@@ -724,6 +724,23 @@
   color: #ef4444;
 }
 
+.upd-sparkle.warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+}
+
+.upd-dl-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+  margin-bottom: 12px;
+}
+
 .upd-hdr-info {
   min-width: 0;
   flex: 1;

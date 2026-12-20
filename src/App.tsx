@@ -477,6 +477,18 @@ interface TanzeelatiMediaPlugin {
   pauseBackgroundDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   resumeBackgroundDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   cancelBackgroundDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
+  downloadAndInstallUpdate(options: { apkUrl: string; version?: string }): Promise<{
+    ok: boolean;
+    status?: 'installing' | 'permission_required' | 'cancelled' | 'error';
+    filePath?: string;
+    sizeBytes?: number;
+  }>;
+  cancelUpdateDownload(): Promise<{ ok: boolean }>;
+  installDownloadedUpdate(): Promise<{
+    ok: boolean;
+    status?: 'installing' | 'permission_required' | 'missing' | 'error';
+    filePath?: string;
+  }>;
   addListener(
     eventName: 'downloadProgress',
     listenerFunc: (data: {
@@ -519,6 +531,17 @@ interface TanzeelatiMediaPlugin {
   addListener(
     eventName: 'bgQueueUpdated',
     listenerFunc: (data: { jobs: BgQueueJob[] }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'updateDownloadProgress',
+    listenerFunc: (data: {
+      phase: 'downloading' | 'installing' | 'permission_required' | 'cancelled' | 'error';
+      progress: number;
+      downloadedBytes?: number;
+      totalBytes?: number;
+      speedMBs?: string;
+      error?: string;
+    }) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -1775,12 +1798,23 @@ export default function App() {
 
   // --- GitHub App Update State ---
   const [updateStatus, setUpdateStatus] = useState<
-    'idle' | 'checking' | 'available' | 'latest' | 'updating' | 'error'
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'latest'
+    | 'updating'
+    | 'ready_install'
+    | 'permission_needed'
+    | 'download_error'
+    | 'error'
   >('idle');
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateDlBytes, setUpdateDlBytes] = useState(0);
+  const [updateTotalBytes, setUpdateTotalBytes] = useState(0);
+  const [updateSpeedMBs, setUpdateSpeedMBs] = useState('');
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
-  const updateTimerRef = useRef<number | null>(null);
+  const updateListenerRef = useRef<{ remove: () => Promise<void> } | null>(null);
 
   const extractManifestBilingual = (manifest: RawManifest, versionFallback: string) => {
     let titleAr =
@@ -2060,61 +2094,163 @@ export default function App() {
     }
   };
 
-  const applyAppUpdate = () => {
+  const formatUpdateMB = (bytes: number) => {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const getDirectApkUrl = (info: UpdateInfo | null) => {
+    const raw = info?.apkUrl?.trim() || '';
+    if (/\.apk(\?|$)/i.test(raw)) return raw;
+    return DIRECT_APK_DOWNLOAD_URL;
+  };
+
+  const cleanupUpdateListener = () => {
+    const sub = updateListenerRef.current;
+    updateListenerRef.current = null;
+    if (sub) {
+      sub.remove().catch(() => {});
+    }
+  };
+
+  const handleOpenUpdateInBrowser = () => {
+    const targetUrl = getDirectApkUrl(updateInfo);
+    const a = document.createElement('a');
+    a.href = targetUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleCancelUpdateDownload = async () => {
+    try {
+      if (Capacitor.isNativePlatform()) {
+        await TanzeelatiMedia.cancelUpdateDownload();
+      }
+    } catch {}
+    cleanupUpdateListener();
+    setUpdateProgress(0);
+    setUpdateDlBytes(0);
+    setUpdateTotalBytes(0);
+    setUpdateSpeedMBs('');
+    setUpdateStatus(updateInfo ? 'available' : 'idle');
+    const curT = UI_TEXT[langRef.current];
+    triggerToast(curT.appName, curT.updateCancelledToast, 'bell');
+  };
+
+  const handleInstallDownloadedUpdate = async () => {
+    const curT = UI_TEXT[langRef.current];
+    if (!Capacitor.isNativePlatform()) {
+      handleOpenUpdateInBrowser();
+      return;
+    }
+    try {
+      const res = await TanzeelatiMedia.installDownloadedUpdate();
+      if (res?.status === 'installing') {
+        setUpdateStatus('ready_install');
+        triggerToast(curT.appName, curT.updateInstallingToast, 'check');
+      } else if (res?.status === 'permission_required') {
+        setUpdateStatus('permission_needed');
+      } else if (res?.status === 'missing') {
+        setUpdateStatus(updateInfo ? 'available' : 'download_error');
+        if (updateInfo) {
+          void applyAppUpdate();
+        }
+      } else {
+        setUpdateStatus('download_error');
+      }
+    } catch {
+      setUpdateStatus('download_error');
+    }
+  };
+
+  const applyAppUpdate = async () => {
     if (!updateInfo || updateStatus === 'updating') return;
+    const directApk = getDirectApkUrl(updateInfo);
+    const curT = UI_TEXT[langRef.current];
+
+    if (!Capacitor.isNativePlatform()) {
+      handleOpenUpdateInBrowser();
+      triggerToast(curT.updateDoneToastTitle, curT.updateDoneToastBody(updateInfo.version));
+      setUpdateDialogOpen(false);
+      return;
+    }
+
     setUpdateStatus('updating');
     setUpdateProgress(0);
+    setUpdateDlBytes(0);
+    setUpdateTotalBytes(0);
+    setUpdateSpeedMBs('');
+    cleanupUpdateListener();
 
-    if (updateTimerRef.current) clearInterval(updateTimerRef.current);
-    let p = 0;
-    updateTimerRef.current = window.setInterval(() => {
-      p = Math.min(100, p + 8 + Math.random() * 14);
-      setUpdateProgress(p);
-      if (p >= 100) {
-        if (updateTimerRef.current) clearInterval(updateTimerRef.current);
-        updateTimerRef.current = null;
-
-        if (updateInfo.commitSha) {
-          try {
-            localStorage.setItem('tanzeelati-commit-sha', updateInfo.commitSha);
-          } catch {}
+    try {
+      updateListenerRef.current = await TanzeelatiMedia.addListener(
+        'updateDownloadProgress',
+        (ev) => {
+          if (ev.phase === 'downloading') {
+            setUpdateProgress(Math.max(0, Math.min(100, Number(ev.progress) || 0)));
+            if (typeof ev.downloadedBytes === 'number') setUpdateDlBytes(ev.downloadedBytes);
+            if (typeof ev.totalBytes === 'number') setUpdateTotalBytes(ev.totalBytes);
+            if (typeof ev.speedMBs === 'string') setUpdateSpeedMBs(ev.speedMBs);
+          } else if (ev.phase === 'installing') {
+            setUpdateProgress(100);
+            setUpdateStatus('ready_install');
+          } else if (ev.phase === 'permission_required') {
+            setUpdateProgress(100);
+            setUpdateStatus('permission_needed');
+          } else if (ev.phase === 'cancelled') {
+            setUpdateProgress(0);
+            setUpdateDlBytes(0);
+            setUpdateTotalBytes(0);
+            setUpdateSpeedMBs('');
+            setUpdateStatus('available');
+          } else if (ev.phase === 'error') {
+            setUpdateStatus('download_error');
+          }
         }
+      );
 
-        const isNativeAndroid =
-          typeof (window as any).Capacitor !== 'undefined' &&
-          (window as any).Capacitor.isNativePlatform?.();
+      const res = await TanzeelatiMedia.downloadAndInstallUpdate({
+        apkUrl: directApk,
+        version: updateInfo.version,
+      });
 
-        if (isNativeAndroid && updateInfo.apkUrl) {
-          window.location.href = updateInfo.apkUrl;
-        } else if (updateInfo.apkUrl && updateInfo.apkUrl.endsWith('.apk')) {
-          const a = document.createElement('a');
-          a.href = updateInfo.apkUrl;
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-        }
+      cleanupUpdateListener();
 
-        const curT = UI_TEXT[langRef.current];
-        setUpdateStatus('latest');
-        setUpdateInfo(null);
-        setUpdateDialogOpen(false);
-        triggerToast(curT.updateDoneToastTitle, curT.updateDoneToastBody(updateInfo.version));
-
-        if (!isNativeAndroid) {
-          setTimeout(() => {
-            window.location.reload();
-          }, 1200);
-        }
+      if (updateInfo.commitSha) {
+        try {
+          localStorage.setItem('tanzeelati-commit-sha', updateInfo.commitSha);
+        } catch {}
       }
-    }, 110);
+
+      if (res?.status === 'installing') {
+        setUpdateProgress(100);
+        setUpdateStatus('ready_install');
+        triggerToast(curT.appName, curT.updateInstallingToast, 'check');
+      } else if (res?.status === 'permission_required') {
+        setUpdateProgress(100);
+        setUpdateStatus('permission_needed');
+      } else if (res?.status === 'cancelled') {
+        setUpdateProgress(0);
+        setUpdateDlBytes(0);
+        setUpdateTotalBytes(0);
+        setUpdateSpeedMBs('');
+        setUpdateStatus('available');
+      } else {
+        setUpdateStatus('download_error');
+      }
+    } catch {
+      cleanupUpdateListener();
+      setUpdateStatus('download_error');
+    }
   };
 
   useEffect(() => {
     checkForUpdates(false);
     return () => {
-      if (updateTimerRef.current) clearInterval(updateTimerRef.current);
+      cleanupUpdateListener();
     };
   }, []);
 
@@ -8034,7 +8170,10 @@ export default function App() {
                 <div className="about-foot">
                   <span className="about-ver-row">
                     <span>{t.versionLabel(APP_VERSION)}</span>
-                    {updateStatus === 'available' && (
+                    {(updateStatus === 'available' ||
+                      updateStatus === 'ready_install' ||
+                      updateStatus === 'permission_needed' ||
+                      updateStatus === 'download_error') && (
                       <span className="about-upd-tag">{t.updateAvailableParen}</span>
                     )}
                   </span>
@@ -8051,7 +8190,11 @@ export default function App() {
                     <span>{t.checkUpdatesLabel}</span>
                   </button>
                 </div>
-                {updateStatus === 'available' && updateInfo && (
+                {(updateStatus === 'available' ||
+                  updateStatus === 'ready_install' ||
+                  updateStatus === 'permission_needed' ||
+                  updateStatus === 'download_error') &&
+                  updateInfo && (
                   <div className="about-upd-banner">
                     <span className="about-upd-banner-txt">
                       <span aria-hidden="true">🎉</span>
@@ -8206,7 +8349,12 @@ export default function App() {
           aria-label={t.navMore}
           onClick={() => switchTab('H')}
         >
-          {updateStatus === 'available' && <span className="tH-dot" aria-label={t.updateAvailableAria}></span>}
+          {(updateStatus === 'available' ||
+            updateStatus === 'ready_install' ||
+            updateStatus === 'permission_needed' ||
+            updateStatus === 'download_error') && (
+            <span className="tH-dot" aria-label={t.updateAvailableAria}></span>
+          )}
           <svg
             width="24"
             height="24"
@@ -8917,10 +9065,139 @@ export default function App() {
                     <div className="upd-hdr-meta">{t.updateUpdatingPill(Math.floor(updateProgress))}</div>
                   </div>
                 </div>
-                <div className="bar" style={{ margin: '6px 0 14px' }}>
-                  <div className="fill run" style={{ width: `${updateProgress}%` }}></div>
+                <div className="bar" style={{ margin: '6px 0 8px' }}>
+                  <div
+                    className="fill run"
+                    style={{ width: `${updateTotalBytes > 0 ? Math.max(2, updateProgress) : 38}%` }}
+                  ></div>
                 </div>
-                <p className="upd-body-desc" style={{ marginBottom: 0 }}>{t.updateUpdatingDesc}</p>
+                <div className="upd-dl-meta" dir="ltr">
+                  <span>
+                    {updateTotalBytes > 0
+                      ? `${formatUpdateMB(updateDlBytes)} / ${formatUpdateMB(updateTotalBytes)}`
+                      : updateDlBytes > 0
+                        ? formatUpdateMB(updateDlBytes)
+                        : '—'}
+                  </span>
+                  <span>{updateSpeedMBs ? `${updateSpeedMBs} MB/s` : ''}</span>
+                </div>
+                <p className="upd-body-desc" style={{ marginBottom: 18 }}>{t.updateUpdatingDesc}</p>
+                <div className="upd-sheet-actions">
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    style={{ flex: 1 }}
+                    onClick={handleCancelUpdateDownload}
+                  >
+                    {t.updateCancelDownloadBtn}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {updateStatus === 'ready_install' && (
+              <>
+                <div className="upd-hdr">
+                  <div className="upd-sparkle ok" aria-hidden="true">
+                    <Check size={22} strokeWidth={2.6} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updateReadyToInstallTitle}</h3>
+                    <div className="upd-hdr-meta">{t.updateReadyToInstallPill}</div>
+                  </div>
+                </div>
+                <p className="upd-body-desc">{t.updateReadyToInstallDesc}</p>
+                <div className="upd-sheet-actions">
+                  <button
+                    type="button"
+                    className="upd-pill-primary"
+                    onClick={handleInstallDownloadedUpdate}
+                  >
+                    <Download size={17} strokeWidth={2.4} />
+                    <span>{t.updateInstallNowBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    onClick={() => setUpdateDialogOpen(false)}
+                  >
+                    {t.laterBtn}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {updateStatus === 'permission_needed' && (
+              <>
+                <div className="upd-hdr">
+                  <div className="upd-sparkle warn" aria-hidden="true">
+                    <AlertTriangle size={22} strokeWidth={2.2} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updatePermissionTitle}</h3>
+                    <div className="upd-hdr-meta">{t.updatePermissionPill}</div>
+                  </div>
+                </div>
+                <p className="upd-body-desc">{t.updatePermissionDesc}</p>
+                <div className="upd-sheet-actions">
+                  <button
+                    type="button"
+                    className="upd-pill-primary"
+                    onClick={handleInstallDownloadedUpdate}
+                  >
+                    <Download size={17} strokeWidth={2.4} />
+                    <span>{t.updateInstallNowBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    onClick={() => setUpdateDialogOpen(false)}
+                  >
+                    {t.laterBtn}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {updateStatus === 'download_error' && (
+              <>
+                <div className="upd-hdr">
+                  <div className="upd-sparkle err" aria-hidden="true">
+                    <X size={22} strokeWidth={2.4} />
+                  </div>
+                  <div className="upd-hdr-info">
+                    <h3>{t.updateDownloadErrTitle}</h3>
+                    <div className="upd-hdr-meta">{t.updateDownloadErrPill}</div>
+                  </div>
+                </div>
+                <p className="upd-body-desc">{t.updateDownloadErrDesc}</p>
+                <div className="upd-sheet-actions" style={{ flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="upd-pill-primary"
+                    onClick={applyAppUpdate}
+                  >
+                    <RotateCcw size={16} strokeWidth={2.3} />
+                    <span>{t.retryBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    onClick={handleOpenUpdateInBrowser}
+                  >
+                    {t.updateOpenInBrowserBtn}
+                  </button>
+                </div>
+                <div className="upd-sheet-actions" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="upd-pill-later"
+                    style={{ flex: 1 }}
+                    onClick={() => setUpdateDialogOpen(false)}
+                  >
+                    {t.laterBtn}
+                  </button>
+                </div>
               </>
             )}
 

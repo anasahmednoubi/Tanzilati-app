@@ -19,6 +19,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   LayoutGrid,
+  Link2,
   ListPlus,
   Loader2,
   Music,
@@ -58,6 +59,7 @@ import {
   type CloudPreferences,
 } from './firebase';
 import { EmojiIcon } from './components/EmojiIcon';
+import { OnboardingScreen } from './OnboardingScreen';
 import {
   AppLang,
   OPTIONS_I18N,
@@ -282,8 +284,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.6';
-const APP_BUILD = 23;
+const APP_VERSION = '1.7.7';
+const APP_BUILD = 24;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -1542,7 +1544,19 @@ export default function App() {
     }
   });
   const [devNotifMsg, setDevNotifMsg] = useState('');
-  const [tourStep, setTourStep] = useState<number>(-1);
+  const [tourStep, setTourStep] = useState<number>(() => {
+    try {
+      return localStorage.getItem('tanzeelati-onboarding-done') === '1' ? -1 : 0;
+    } catch {
+      return -1;
+    }
+  });
+  const closeTour = () => {
+    setTourStep(-1);
+    try {
+      localStorage.setItem('tanzeelati-onboarding-done', '1');
+    } catch {}
+  };
 
   // Firebase Account & Cloud History Sync
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -3310,7 +3324,7 @@ export default function App() {
       startTarget = targetEl;
       ok = !(
         targetEl?.closest &&
-        targetEl.closest('input,textarea,select,.sheet-container,.sheet-backdrop,.dlg-backdrop,.upd-sheet')
+        targetEl.closest('input,textarea,select,.sheet-container,.sheet-backdrop,.dlg-backdrop,.upd-sheet,.onb-overlay,.tour-overlay')
       );
       sx = e.touches[0].clientX;
       sy = e.touches[0].clientY;
@@ -5251,6 +5265,56 @@ export default function App() {
       Boolean(item.isImage)
     );
     enqueueDownloadJob(job, false);
+  };
+
+  const safeHttpUrl = (raw?: string): string | null => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    return null;
+  };
+
+  const formatShortLinkUrl = (rawUrl: string): string => {
+    try {
+      const u = new URL(rawUrl);
+      const host = u.hostname.replace(/^www\./i, '');
+      const rest = `${u.pathname === '/' ? '' : u.pathname}${u.search}`;
+      const combined = `${host}${rest}`;
+      return combined.length > 42 ? `${combined.slice(0, 42)}…` : combined;
+    } catch {
+      const stripped = rawUrl.replace(/^https?:\/\/(?:www\.)?/i, '');
+      return stripped.length > 42 ? `${stripped.slice(0, 42)}…` : stripped;
+    }
+  };
+
+  const handleCopyHistoryUrl = async (rawUrl?: string) => {
+    const safe = safeHttpUrl(rawUrl);
+    if (!safe) return;
+    const curT = UI_TEXT[langRef.current];
+    const copied = await writeClipboardSafely(safe);
+    triggerToast(curT.historyCopiedLinkToast, copied ? formatShortLinkUrl(safe) : safe);
+  };
+
+  const handleLoadHistoryUrl = (item: HistoryEntry) => {
+    const safe = safeHttpUrl(item.sourceUrl);
+    if (!safe) return;
+    const curT = UI_TEXT[langRef.current];
+    setHistoryPreviewItem(null);
+    lastAutoResolvedUrlRef.current = '';
+    const prevUrl = url.trim();
+    setUrl(safe);
+    setMode(item.isImage ? 'image' : item.a ? 'audio' : 'video');
+    setMainPreviewActive(false);
+    setMainPreviewMode('video');
+    if (prevUrl === safe) {
+      if (customVideoMeta?.resolvedUrl === safe) {
+        setIsRevealed(true);
+      } else {
+        setTimeout(() => void handleFetch(), 0);
+      }
+    }
+    switchTab('D');
+    triggerToast(curT.historyLoadedLinkTitle, curT.historyLoadedLinkBody);
   };
 
   const handleDownloadToggle = () => {
@@ -7284,10 +7348,11 @@ export default function App() {
                       const st: HistoryStatus = h.status || 'completed';
                       const isIssue = st !== 'completed';
                       const isOpenable = st === 'completed';
+                      const safeLink = safeHttpUrl(h.sourceUrl);
                       return (
                         <div
                           key={h.id}
-                          className={`q ${h.fresh && i === 0 ? 'new' : ''} ${isOpenable ? 'q-openable' : ''}`}
+                          className={`q ${h.fresh && i === 0 ? 'new' : ''} ${isOpenable ? 'q-openable' : ''} ${safeLink ? 'q-has-link' : ''}`}
                           role={isOpenable ? 'button' : undefined}
                           tabIndex={isOpenable ? 0 : undefined}
                           aria-label={isOpenable ? `${t.historyOpenAria}: ${lang === 'en' && h.enName ? h.enName : h.n}` : undefined}
@@ -7295,6 +7360,7 @@ export default function App() {
                           onKeyDown={
                             isOpenable
                               ? (e) => {
+                                  if (e.target !== e.currentTarget) return;
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault();
                                     void handleOpenHistoryItem(h);
@@ -7303,100 +7369,147 @@ export default function App() {
                               : undefined
                           }
                         >
-                          <div className="n" style={{ flex: 1, minWidth: 0 }}>
-                            <div className="hist-thumb" aria-hidden="true">
-                              {h.thumb ? (
-                                <img
-                                  src={h.thumb}
-                                  alt={h.n}
-                                  referrerPolicy="no-referrer"
-                                  loading="lazy"
-                                  decoding="async"
-                                />
-                              ) : h.isImage ? (
-                                <ImageIcon size={20} strokeWidth={2} />
-                              ) : (
-                                <EmojiIcon name={h.a ? 'music' : 'video'} size={20} />
-                              )}
-                              {isOpenable && !h.isImage && (
-                                <span className="hist-play-badge">
-                                  <Play size={11} fill="currentColor" strokeWidth={2.2} />
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div
-                                style={{
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                  fontWeight: 600,
-                                }}
-                              >
-                                {renderFileName(lang === 'en' && h.enName ? h.enName : h.n)}
+                          <div className="q-main-row">
+                            <div className="n" style={{ flex: 1, minWidth: 0 }}>
+                              <div className="hist-thumb" aria-hidden="true">
+                                {h.thumb ? (
+                                  <img
+                                    src={h.thumb}
+                                    alt={h.n}
+                                    referrerPolicy="no-referrer"
+                                    loading="lazy"
+                                    decoding="async"
+                                  />
+                                ) : h.isImage ? (
+                                  <ImageIcon size={20} strokeWidth={2} />
+                                ) : (
+                                  <EmojiIcon name={h.a ? 'music' : 'video'} size={20} />
+                                )}
+                                {isOpenable && !h.isImage && (
+                                  <span className="hist-play-badge">
+                                    <Play size={11} fill="currentColor" strokeWidth={2.2} />
+                                  </span>
+                                )}
                               </div>
-                              {(h.platform || h.sizeText) && (
+                              <div style={{ minWidth: 0, flex: 1 }}>
                                 <div
-                                  className="sub"
                                   style={{
-                                    fontSize: '12px',
-                                    marginTop: '2px',
-                                    fontVariantNumeric: 'tabular-nums',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    fontWeight: 600,
                                   }}
                                 >
-                                  {[h.platform, h.sizeText].filter(Boolean).join(' · ')}
+                                  {renderFileName(lang === 'en' && h.enName ? h.enName : h.n)}
                                 </div>
-                              )}
-                              {st === 'failed' && h.errorMsg && (
-                                <div className="q-item-err">{h.errorMsg}</div>
-                              )}
+                                {(h.platform || h.sizeText) && (
+                                  <div
+                                    className="sub"
+                                    style={{
+                                      fontSize: '12px',
+                                      marginTop: '2px',
+                                      fontVariantNumeric: 'tabular-nums',
+                                    }}
+                                  >
+                                    {[h.platform, h.sizeText].filter(Boolean).join(' · ')}
+                                  </div>
+                                )}
+                                {st === 'failed' && h.errorMsg && (
+                                  <div className="q-item-err">{h.errorMsg}</div>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                          <div className="q-status-side">
-                            {st === 'completed' ? (
-                              <span className="s">
-                                <EmojiIcon name="check" size={15} />
-                                <span>{t.completedBadge}</span>
-                              </span>
-                            ) : st === 'paused' ? (
-                              <span className="s is-paused">
-                                <Pause size={14} strokeWidth={2.3} />
-                                <span>{t.historyPausedBadge}</span>
-                              </span>
-                            ) : st === 'cancelled' ? (
-                              <span className="s is-stopped">
-                                <Ban size={14} strokeWidth={2.2} />
-                                <span>{t.historyStoppedBadge}</span>
-                              </span>
-                            ) : (
-                              <span className="s is-failed">
-                                <AlertTriangle size={14} strokeWidth={2.2} />
-                                <span>{t.historyFailedBadge}</span>
-                              </span>
-                            )}
-                            {isIssue && h.sourceUrl && (
+                            <div className="q-status-side">
+                              {st === 'completed' ? (
+                                <span className="s">
+                                  <EmojiIcon name="check" size={15} />
+                                  <span>{t.completedBadge}</span>
+                                </span>
+                              ) : st === 'paused' ? (
+                                <span className="s is-paused">
+                                  <Pause size={14} strokeWidth={2.3} />
+                                  <span>{t.historyPausedBadge}</span>
+                                </span>
+                              ) : st === 'cancelled' ? (
+                                <span className="s is-stopped">
+                                  <Ban size={14} strokeWidth={2.2} />
+                                  <span>{t.historyStoppedBadge}</span>
+                                </span>
+                              ) : (
+                                <span className="s is-failed">
+                                  <AlertTriangle size={14} strokeWidth={2.2} />
+                                  <span>{t.historyFailedBadge}</span>
+                                </span>
+                              )}
+                              {isIssue && safeLink && (
+                                <button
+                                  type="button"
+                                  className="ghost q-item-action retry"
+                                  aria-label={t.historyRetryBtn}
+                                  title={t.historyRetryBtn}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleRetryHistoryItem(h);
+                                  }}
+                                >
+                                  <RotateCcw size={15} strokeWidth={2.2} />
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                className="ghost q-item-action retry"
-                                aria-label={t.historyRetryBtn}
-                                title={t.historyRetryBtn}
-                                onClick={() => handleRetryHistoryItem(h)}
-                              >
-                                <RotateCcw size={15} strokeWidth={2.2} />
-                              </button>
-                            )}
-                            {isIssue && (
-                              <button
-                                type="button"
-                                className="ghost q-item-action"
+                                className="ghost q-item-action danger"
                                 aria-label={t.historyRemoveBtn}
                                 title={t.historyRemoveBtn}
-                                onClick={() => handleRemoveHistoryItem(h.id)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveHistoryItem(h.id);
+                                }}
                               >
-                                <X size={15} strokeWidth={2.3} />
+                                <Trash2 size={15} strokeWidth={2.1} />
                               </button>
-                            )}
+                            </div>
                           </div>
+                          {safeLink && (
+                            <div
+                              className="q-link-row"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
+                              <a
+                                className="q-link-url"
+                                href={safeLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                dir="ltr"
+                                aria-label={t.historyOpenLinkAria}
+                                title={safeLink}
+                              >
+                                <Link2 size={13} strokeWidth={2.2} />
+                                <span>{formatShortLinkUrl(safeLink)}</span>
+                              </a>
+                              <div className="q-link-actions">
+                                <button
+                                  type="button"
+                                  className="q-link-btn icon-only"
+                                  aria-label={t.historyCopyLinkBtn}
+                                  title={t.historyCopyLinkBtn}
+                                  onClick={() => void handleCopyHistoryUrl(safeLink)}
+                                >
+                                  <Copy size={13} strokeWidth={2.2} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="q-link-btn primary"
+                                  aria-label={t.historyRedownloadBtn}
+                                  title={t.historyRedownloadBtn}
+                                  onClick={() => handleLoadHistoryUrl(h)}
+                                >
+                                  <Download size={12.5} strokeWidth={2.4} />
+                                  <span>{t.historyRedownloadBtn}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })
@@ -8275,6 +8388,7 @@ export default function App() {
                             'dl-history-v1',
                             'tanzeelati-last-video-q',
                             'tanzeelati-last-audio-q',
+                            'tanzeelati-onboarding-done',
                           ].forEach((k) => localStorage.removeItem(k));
                         } catch {}
                         setHistory([]);
@@ -9419,55 +9533,19 @@ export default function App() {
         </div>
       )}
 
-      {/* --- Replayable Intro Tour Dialog --- */}
+      {/* --- First-Launch Interactive Per-Tab Spotlight Tour --- */}
       {tourStep >= 0 && (
-        <div className="dlg-backdrop" onClick={() => setTourStep(-1)} role="dialog" aria-modal="true">
-          <div className="dlg-card" onClick={(e) => e.stopPropagation()} dir={lang === 'ar' ? 'rtl' : 'ltr'}>
-            <button
-              type="button"
-              className="ghost sheet-close dlg-close-corner"
-              aria-label={t.tourSkip}
-              title={t.tourSkip}
-              onClick={() => setTourStep(-1)}
-            >
-              <X size={18} strokeWidth={2.4} />
-            </button>
-            <div className="upd-glow" style={{ marginBottom: '12px' }} aria-hidden="true">
-              {tourStep === 0 ? (
-                <ClipboardPaste size={24} strokeWidth={2.2} />
-              ) : tourStep === 1 ? (
-                <Film size={24} strokeWidth={2.2} />
-              ) : tourStep === 2 ? (
-                <Download size={24} strokeWidth={2.3} />
-              ) : (
-                <Share2 size={24} strokeWidth={2.2} />
-              )}
-            </div>
-            <div className="dlg-kicker">
-              {tourStep + 1} / {t.tourSteps.length}
-            </div>
-            <h3 className="dlg-title">{t.tourSteps[tourStep][0]}</h3>
-            <p className="dlg-desc">{t.tourSteps[tourStep][1]}</p>
-            <div className="dlg-actions">
-              <button
-                type="button"
-                className="go"
-                style={{ marginBottom: 0 }}
-                aria-label={tourStep >= t.tourSteps.length - 1 ? t.tourStart : t.tourNext}
-                title={tourStep >= t.tourSteps.length - 1 ? t.tourStart : t.tourNext}
-                onClick={() => (tourStep >= t.tourSteps.length - 1 ? setTourStep(-1) : setTourStep(tourStep + 1))}
-              >
-                {tourStep >= t.tourSteps.length - 1 ? (
-                  <Check size={22} strokeWidth={2.6} />
-                ) : lang === 'ar' ? (
-                  <ArrowLeft size={22} strokeWidth={2.4} />
-                ) : (
-                  <ArrowRight size={22} strokeWidth={2.4} />
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
+        <OnboardingScreen
+          step={tourStep}
+          lang={lang}
+          theme={theme}
+          onStepChange={setTourStep}
+          onSwitchTab={switchTab}
+          onResetSettingsSub={() => setHSub(null)}
+          onClose={closeTour}
+          onLangChange={handleLanguageSwitch}
+          onThemeChange={handleThemeChipSelect}
+        />
       )}
 
       {/* --- WhatsApp Status Preview Sheet --- */}
@@ -9630,6 +9708,41 @@ export default function App() {
               ) : (
                 <EmojiIcon name={historyPreviewItem.entry.a ? 'music' : 'video'} size={42} />
               )}
+            </div>
+            <div className="hist-preview-actions">
+              {safeHttpUrl(historyPreviewItem.entry.sourceUrl) && (
+                <>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => void handleCopyHistoryUrl(historyPreviewItem.entry.sourceUrl)}
+                  >
+                    <Copy size={16} strokeWidth={2.2} />
+                    <span>{t.historyCopyLinkBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dl-live-btn resume"
+                    onClick={() => handleLoadHistoryUrl(historyPreviewItem.entry)}
+                  >
+                    <Download size={16} strokeWidth={2.3} />
+                    <span>{t.historyRedownloadBtn}</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="ghost q-item-action danger hist-preview-del"
+                aria-label={t.historyRemoveBtn}
+                title={t.historyRemoveBtn}
+                onClick={() => {
+                  const id = historyPreviewItem.entry.id;
+                  setHistoryPreviewItem(null);
+                  handleRemoveHistoryItem(id);
+                }}
+              >
+                <Trash2 size={16} strokeWidth={2.1} />
+              </button>
             </div>
           </div>
         </div>

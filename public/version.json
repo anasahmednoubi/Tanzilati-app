@@ -1,33 +1,33 @@
 {
-  "version": "1.7.6",
-  "build": 23,
+  "version": "1.7.7",
+  "build": 24,
   "date": "2026-12-25",
-  "title": "تحديث 1.7.6: صور مصغرة مدمجة، تشغيل سلس، وتذكّر آخر جودة",
-  "title_ar": "تحديث 1.7.6: صور مصغرة مدمجة، تشغيل سلس، وتذكّر آخر جودة",
-  "title_en": "Update 1.7.6: Embedded Thumbnails, Smooth Playback & Remembered Quality",
+  "title": "تحديث 1.7.7: جولة تفاعلية جديدة، صوت أصلي، وروابط وحذف في السجل",
+  "title_ar": "تحديث 1.7.7: جولة تفاعلية جديدة، صوت أصلي، وروابط وحذف في السجل",
+  "title_en": "Update 1.7.7: Interactive Spotlight Tour, Original Audio & History Controls",
   "features": [
-    "دمج الصورة المصغرة داخل ملفات الفيديو والصوت (MP3 / M4A / MP4) لتظهر تلقائياً في مشغلات الوسائط",
-    "شريط تقدم فعلي يعرض الميجابايت المحمّلة من الحجم الإجمالي للملف أثناء التحميل",
-    "إصلاح تقطيع وبطء الفيديوهات المحمّلة عبر دمج MP4 و fMP4 بدون فقدان جودة مع أولوية H.264 وأعلى معدل إطارات",
-    "تذكّر آخر جودة تم التحميل بها منفصلة لكل من الفيديو والصوت داخل التطبيق والنافذة المنبثقة",
-    "فتح الفيديوهات والصوتيات والصور المكتملة مباشرة عند الضغط عليها من تبويب السجل",
-    "دعم تنزيل وتثبيت التحديثات مباشرة من داخل التطبيق وإزالة الإشعارات التحفيزية من الإعدادات"
+    "جولة تعريفية تفاعلية جديدة لكل تبويب تظهر تلقائياً عند أول تشغيل مع شريط تبويبات منزلق وأزرار سلسة وإطار إضاءة",
+    "إصلاح مشكلة تحميل الفيديوهات العربية بصوت إنجليزي مدبلج مع إعطاء الأولوية دائماً لمسار الصوت الأصلي",
+    "إضافة رابط المصدر الأصلي لكل فيديو وصوت في السجل مع خيارات الفتح والنسخ وإعادة التحميل بصيغة أو جودة أخرى",
+    "إضافة زر حذف مباشر لجميع عناصر السجل ومن داخل نافذة المعاينة",
+    "إمكانية إعادة تشغيل الجولة التعريفية في أي وقت من الإعدادات وتبديل اللغة والمظهر مباشرة في ختام الجولة",
+    "تحسين دمج الصور المصغرة داخل الملفات وتذكّر آخر جودة تم التحميل بها منفصلة لكل من الفيديو والصوت"
   ],
   "features_ar": [
-    "دمج الصورة المصغرة داخل ملفات الفيديو والصوت (MP3 / M4A / MP4) لتظهر تلقائياً في مشغلات الوسائط",
-    "شريط تقدم فعلي يعرض الميجابايت المحمّلة من الحجم الإجمالي للملف أثناء التحميل",
-    "إصلاح تقطيع وبطء الفيديوهات المحمّلة عبر دمج MP4 و fMP4 بدون فقدان جودة مع أولوية H.264 وأعلى معدل إطارات",
-    "تذكّر آخر جودة تم التحميل بها منفصلة لكل من الفيديو والصوت داخل التطبيق والنافذة المنبثقة",
-    "فتح الفيديوهات والصوتيات والصور المكتملة مباشرة عند الضغط عليها من تبويب السجل",
-    "دعم تنزيل وتثبيت التحديثات مباشرة من داخل التطبيق وإزالة الإشعارات التحفيزية من الإعدادات"
+    "جولة تعريفية تفاعلية جديدة لكل تبويب تظهر تلقائياً عند أول تشغيل مع شريط تبويبات منزلق وأزرار سلسة وإطار إضاءة",
+    "إصلاح مشكلة تحميل الفيديوهات العربية بصوت إنجليزي مدبلج مع إعطاء الأولوية دائماً لمسار الصوت الأصلي",
+    "إضافة رابط المصدر الأصلي لكل فيديو وصوت في السجل مع خيارات الفتح والنسخ وإعادة التحميل بصيغة أو جودة أخرى",
+    "إضافة زر حذف مباشر لجميع عناصر السجل ومن داخل نافذة المعاينة",
+    "إمكانية إعادة تشغيل الجولة التعريفية في أي وقت من الإعدادات وتبديل اللغة والمظهر مباشرة في ختام الجولة",
+    "تحسين دمج الصور المصغرة داخل الملفات وتذكّر آخر جودة تم التحميل بها منفصلة لكل من الفيديو والصوت"
   ],
   "features_en": [
-    "Embeds cover art thumbnails directly into MP3, M4A, and MP4 files so media players display them automatically",
-    "Real byte-level download progress bar showing downloaded megabytes out of total file size",
-    "Fixed dropped frames and slow playback using lossless MP4/fMP4 remuxing with H.264 and highest FPS priority",
-    "Remembers the last selected video and audio quality separately in both the app and the share popup",
-    "Tap completed videos, audio, or photos directly in the History tab to open or preview them",
-    "In-app APK update downloader and installer, plus removed motivational notifications from Settings"
+    "New interactive per-tab spotlight tour shown on first launch with a fluid sliding tab bar, sculpted buttons, and glowing highlight frame",
+    "Fixed Arabic videos downloading with English auto-dubbed audio by prioritizing the original audio track across Android and Web",
+    "Added source links under every History item with one-tap open, copy, and re-download in a different format or quality",
+    "Added a direct delete button to all History items and inside the media preview sheet",
+    "Replay the guided tour anytime from Settings and switch language or theme live with sliding toggles at the end",
+    "Improved embedded cover art thumbnails and remembered last selected quality separately for video and audio"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

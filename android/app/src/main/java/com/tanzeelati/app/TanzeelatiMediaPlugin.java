@@ -3792,6 +3792,146 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return softFallback;
     }
 
+    private static boolean hasArabicText(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= '\u0600' && c <= '\u06FF') || (c >= '\u0750' && c <= '\u077F') || (c >= '\u08A0' && c <= '\u08FF')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String normalizeXtagsLower(String s) {
+        if (s == null || s.isEmpty()) return "";
+        String out = s.toLowerCase(Locale.US);
+        out = out.replace("%25", "%")
+            .replace("%3d", "=")
+            .replace("%3a", ":")
+            .replace("%26", "&")
+            .replace("%2b", "+")
+            .replace("%2d", "-");
+        return out;
+    }
+
+    private static long scoreYouTubeAudioTrack(JSONObject f, String streamUrl, boolean preferArabic) {
+        if (f == null) return 0L;
+        int br = f.optInt("bitrate", 0);
+        long safeBr = Math.max(0L, Math.min((long) br, 999_999L));
+
+        boolean hasTrackMeta = false;
+        boolean isOriginal = false;
+        boolean isDefault = false;
+        boolean isAutoDubbed = false;
+        boolean isDubbed = false;
+        boolean isDescriptive = false;
+        String lang = "";
+        String disp = "";
+
+        JSONObject track = f.optJSONObject("audioTrack");
+        if (track != null) {
+            hasTrackMeta = true;
+            disp = track.optString("displayName", "").toLowerCase(Locale.US);
+            String tid = track.optString("id", "").toLowerCase(Locale.US);
+            if (track.optBoolean("audioIsDefault", false)) isDefault = true;
+            if (track.optBoolean("isAutoDubbed", false)) isAutoDubbed = true;
+            if (!tid.isEmpty()) {
+                int dot = tid.indexOf('.');
+                lang = dot > 0 ? tid.substring(0, dot) : tid;
+            }
+        }
+
+        String pType = f.optString("audioTrackType", "").toUpperCase(Locale.US);
+        if (!pType.isEmpty()) {
+            hasTrackMeta = true;
+            if (pType.contains("ORIGINAL")) isOriginal = true;
+            else if (pType.contains("AUTO_DUB")) isAutoDubbed = true;
+            else if (pType.contains("DUB")) isDubbed = true;
+            else if (pType.contains("DESCRIPT")) isDescriptive = true;
+        }
+
+        String pName = f.optString("audioTrackName", "").toLowerCase(Locale.US);
+        if (!pName.isEmpty()) {
+            hasTrackMeta = true;
+            if (disp.isEmpty()) disp = pName;
+            else disp = disp + " " + pName;
+        }
+
+        String pLocale = f.optString("audioTrackLocale", "").toLowerCase(Locale.US);
+        if (!pLocale.isEmpty()) {
+            hasTrackMeta = true;
+            if (lang.isEmpty()) lang = pLocale;
+        }
+
+        String pId = f.optString("audioTrackId", "").toLowerCase(Locale.US);
+        if (!pId.isEmpty()) {
+            hasTrackMeta = true;
+            if (lang.isEmpty()) {
+                int dot = pId.indexOf('.');
+                lang = dot > 0 ? pId.substring(0, dot) : pId;
+            }
+        }
+
+        String xtagsRaw = f.optString("xtags", "");
+        String tags = normalizeXtagsLower(xtagsRaw + " " + (streamUrl != null ? streamUrl : ""));
+        if (tags.contains("acont=original")) {
+            hasTrackMeta = true;
+            isOriginal = true;
+        } else if (tags.contains("acont=dubbed-auto") || tags.contains("acont=auto-dubbed")) {
+            hasTrackMeta = true;
+            isAutoDubbed = true;
+        } else if (tags.contains("acont=dubbed")) {
+            hasTrackMeta = true;
+            isDubbed = true;
+        } else if (tags.contains("acont=descriptive")) {
+            hasTrackMeta = true;
+            isDescriptive = true;
+        }
+        if (lang.isEmpty()) {
+            Matcher lm = Pattern.compile("(?:^|[:&?;\\s])lang=([a-z]{2,3}(?:-[a-z0-9]{2,4})?)").matcher(tags);
+            if (lm.find()) lang = lm.group(1);
+        }
+
+        if (!disp.isEmpty()) {
+            if (disp.contains("original") || disp.contains("الأصل") || disp.contains("أصلي") || disp.contains("اصلي")) {
+                isOriginal = true;
+            }
+            if (disp.contains("auto-dubbed") || disp.contains("auto dubbed") || disp.contains("autodubbed") || disp.contains("مدبلج تلقائ")) {
+                isAutoDubbed = true;
+            } else if (disp.contains("dubbed") || disp.contains("مدبلج")) {
+                isDubbed = true;
+            }
+            if (disp.contains("descriptive") || disp.contains("audio description") || disp.contains("وصف")) {
+                isDescriptive = true;
+            }
+        }
+
+        long tierScore;
+        if (isOriginal && !isAutoDubbed && !isDubbed && !isDescriptive) {
+            tierScore = 50_000_000L;
+        } else if (!hasTrackMeta) {
+            tierScore = 40_000_000L;
+        } else if (isDefault && !isAutoDubbed && !isDubbed && !isDescriptive) {
+            tierScore = 30_000_000L;
+        } else if (!isAutoDubbed && !isDubbed && !isDescriptive) {
+            tierScore = 20_000_000L;
+        } else if (isDescriptive) {
+            tierScore = 10_000_000L;
+        } else if (isDubbed && !isAutoDubbed) {
+            tierScore = 5_000_000L;
+        } else {
+            tierScore = 0L;
+        }
+
+        long langBonus = 0L;
+        if (preferArabic && (lang.startsWith("ar") || disp.contains("arabic") || disp.contains("عربي") || disp.contains("العربية"))) {
+            langBonus = 1_000_000L;
+        }
+
+        return tierScore + langBonus + safeBr;
+    }
+
     private InnerTubeAttempt querySingleInnerTubeClient(
         int clientIdx,
         String[] clientCfg,
@@ -3875,9 +4015,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
             String usedUA = clientCfg[2];
             String hlsManifestUrl = streaming.optString("hlsManifestUrl", "");
 
+            boolean preferArabic = hasArabicText(title);
             String progUrl = "";
             long progSize = 0;
             int progHeight = 360;
+            long bestProgScore = Long.MIN_VALUE;
             JSONArray progArr = streaming.optJSONArray("formats");
             if (progArr != null) {
                 for (int i = progArr.length() - 1; i >= 0; i--) {
@@ -3885,22 +4027,25 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     String uStr = extractFormatStreamUrl(f, videoId);
                     String mime = f.optString("mimeType", "");
                     if (!uStr.isEmpty() && mime.contains("video/mp4")) {
-                        progUrl = uStr;
-                        int pw = f.optInt("width", 0);
-                        int ph = f.optInt("height", 360);
-                        progHeight = (pw > 0 && ph > 0) ? Math.min(pw, ph) : ph;
-                        progSize = parseLongSafe(f.optString("contentLength", "0"));
-                        break;
+                        long pScore = scoreYouTubeAudioTrack(f, uStr, preferArabic);
+                        if (pScore > bestProgScore) {
+                            bestProgScore = pScore;
+                            progUrl = uStr;
+                            int pw = f.optInt("width", 0);
+                            int ph = f.optInt("height", 360);
+                            progHeight = (pw > 0 && ph > 0) ? Math.min(pw, ph) : ph;
+                            progSize = parseLongSafe(f.optString("contentLength", "0"));
+                        }
                     }
                 }
             }
 
             String bestMp4AudioUrl = "";
             long bestMp4AudioSize = 0;
-            int bestMp4AudioBitrate = -1;
+            long bestMp4AudioScore = Long.MIN_VALUE;
             String fallbackWebmAudioUrl = "";
             long fallbackWebmAudioSize = 0;
-            int fallbackWebmBitrate = -1;
+            long fallbackWebmScore = Long.MIN_VALUE;
             JSONArray adapArr = streaming.optJSONArray("adaptiveFormats");
             if (adapArr != null) {
                 for (int i = 0; i < adapArr.length(); i++) {
@@ -3908,16 +4053,17 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     String uStr = extractFormatStreamUrl(f, videoId);
                     String mime = f.optString("mimeType", "");
                     if (uStr.isEmpty()) continue;
-                    int br = f.optInt("bitrate", 0);
                     if (mime.startsWith("audio/mp4")) {
-                        if (br > bestMp4AudioBitrate) {
-                            bestMp4AudioBitrate = br;
+                        long aScore = scoreYouTubeAudioTrack(f, uStr, preferArabic);
+                        if (aScore > bestMp4AudioScore) {
+                            bestMp4AudioScore = aScore;
                             bestMp4AudioUrl = uStr;
                             bestMp4AudioSize = parseLongSafe(f.optString("contentLength", "0"));
                         }
                     } else if (mime.startsWith("audio/")) {
-                        if (br > fallbackWebmBitrate) {
-                            fallbackWebmBitrate = br;
+                        long aScore = scoreYouTubeAudioTrack(f, uStr, preferArabic);
+                        if (aScore > fallbackWebmScore) {
+                            fallbackWebmScore = aScore;
                             fallbackWebmAudioUrl = uStr;
                             fallbackWebmAudioSize = parseLongSafe(f.optString("contentLength", "0"));
                         }
@@ -4379,12 +4525,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 int dur = data.optInt("duration", 0);
                 String thumb = data.optString("thumbnailUrl", "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg");
 
+                boolean preferArabic = hasArabicText(title);
                 JSONArray vStreams = data.optJSONArray("videoStreams");
                 JSONArray aStreams = data.optJSONArray("audioStreams");
                 String bestWebmAudio = "";
                 String bestM4aAudio = "";
-                int bestWebmBr = -1;
-                int bestM4aBr = -1;
+                long bestWebmScore = Long.MIN_VALUE;
+                long bestM4aScore = Long.MIN_VALUE;
                 if (aStreams != null) {
                     for (int i = 0; i < aStreams.length(); i++) {
                         JSONObject a = aStreams.getJSONObject(i);
@@ -4392,15 +4539,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         if (aUrl.isEmpty()) continue;
                         String aMime = a.optString("mimeType", "").toLowerCase(Locale.US);
                         String aFmt = a.optString("format", "").toUpperCase(Locale.US);
-                        int br = a.optInt("bitrate", 0);
+                        long aScore = scoreYouTubeAudioTrack(a, aUrl, preferArabic);
                         if (aMime.contains("mp4") || "M4A".equals(aFmt)) {
-                            if (br >= bestM4aBr) {
-                                bestM4aBr = br;
+                            if (aScore > bestM4aScore) {
+                                bestM4aScore = aScore;
                                 bestM4aAudio = aUrl;
                             }
                         } else {
-                            if (br >= bestWebmBr) {
-                                bestWebmBr = br;
+                            if (aScore > bestWebmScore) {
+                                bestWebmScore = aScore;
                                 bestWebmAudio = aUrl;
                             }
                         }
@@ -4552,11 +4699,12 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         }
                     }
                 }
+                boolean preferArabicInv = hasArabicText(title);
                 JSONArray adapFmts = data.optJSONArray("adaptiveFormats");
                 String bestM4aAudio = "";
                 String bestWebmAudio = "";
-                int bestM4aBr = -1;
-                int bestWebmBr = -1;
+                long bestM4aScore = Long.MIN_VALUE;
+                long bestWebmScore = Long.MIN_VALUE;
                 if (adapFmts != null) {
                     for (int i = 0; i < adapFmts.length(); i++) {
                         JSONObject af = adapFmts.getJSONObject(i);
@@ -4564,15 +4712,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         String u = af.optString("url", "");
                         if (u.isEmpty() || !tp.startsWith("audio/")) continue;
                         String fullU = u.startsWith("/") ? (inv + u) : u;
-                        int br = af.optInt("bitrate", 0);
+                        long aScore = scoreYouTubeAudioTrack(af, fullU, preferArabicInv);
                         if (tp.contains("audio/mp4")) {
-                            if (br > bestM4aBr) {
-                                bestM4aBr = br;
+                            if (aScore > bestM4aScore) {
+                                bestM4aScore = aScore;
                                 bestM4aAudio = fullU;
                             }
                         } else {
-                            if (br > bestWebmBr) {
-                                bestWebmBr = br;
+                            if (aScore > bestWebmScore) {
+                                bestWebmScore = aScore;
                                 bestWebmAudio = fullU;
                             }
                         }
@@ -4838,8 +4986,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     }
                     JSONObject streaming = data.optJSONObject("streamingData");
                     if (streaming == null) continue;
-                    int durSec = data.optJSONObject("videoDetails") != null
-                        ? data.optJSONObject("videoDetails").optInt("lengthSeconds", 120) : 120;
+                    JSONObject vd = data.optJSONObject("videoDetails");
+                    int durSec = vd != null ? vd.optInt("lengthSeconds", 120) : 120;
+                    boolean preferArabic = vd != null && hasArabicText(vd.optString("title", ""));
 
                     String hlsUrl = streaming.optString("hlsManifestUrl", "");
                     if (!hlsUrl.isEmpty()) {
@@ -4848,10 +4997,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
                     String m4aU = "";
                     long m4aLen = 0L;
-                    int m4aBr = -1;
+                    long m4aScore = Long.MIN_VALUE;
                     String webmU = "";
                     long webmLen = 0L;
-                    int webmBr = -1;
+                    long webmScore = Long.MIN_VALUE;
                     JSONArray adapArr = streaming.optJSONArray("adaptiveFormats");
                     if (adapArr != null) {
                         for (int i = 0; i < adapArr.length(); i++) {
@@ -4859,15 +5008,20 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             String fUrl = f.optString("url", "");
                             String fMime = f.optString("mimeType", "").toLowerCase(Locale.US);
                             if (fUrl.isEmpty()) continue;
-                            int br = f.optInt("bitrate", 0);
-                            if (fMime.startsWith("audio/mp4") && br > m4aBr) {
-                                m4aBr = br;
-                                m4aU = fUrl;
-                                m4aLen = parseLongSafe(f.optString("contentLength", "0"));
-                            } else if (fMime.startsWith("audio/") && br > webmBr) {
-                                webmBr = br;
-                                webmU = fUrl;
-                                webmLen = parseLongSafe(f.optString("contentLength", "0"));
+                            if (fMime.startsWith("audio/mp4")) {
+                                long aScore = scoreYouTubeAudioTrack(f, fUrl, preferArabic);
+                                if (aScore > m4aScore) {
+                                    m4aScore = aScore;
+                                    m4aU = fUrl;
+                                    m4aLen = parseLongSafe(f.optString("contentLength", "0"));
+                                }
+                            } else if (fMime.startsWith("audio/")) {
+                                long aScore = scoreYouTubeAudioTrack(f, fUrl, preferArabic);
+                                if (aScore > webmScore) {
+                                    webmScore = aScore;
+                                    webmU = fUrl;
+                                    webmLen = parseLongSafe(f.optString("contentLength", "0"));
+                                }
                             }
                         }
                     }
@@ -5021,12 +5175,14 @@ public class TanzeelatiMediaPlugin extends Plugin {
             if (!hlsUrl.isEmpty()) {
                 outList.add(new AudioCandidate(hlsUrl, DESKTOP_CHROME_UA, "aac", 0L));
             }
+            JSONObject prVd = pr.optJSONObject("videoDetails");
+            boolean preferArabicWp = prVd != null && hasArabicText(prVd.optString("title", ""));
             String m4aU = "";
             long m4aLen = 0L;
-            int m4aBr = -1;
+            long m4aScore = Long.MIN_VALUE;
             String webmU = "";
             long webmLen = 0L;
-            int webmBr = -1;
+            long webmScore = Long.MIN_VALUE;
             JSONArray adapArr = streaming.optJSONArray("adaptiveFormats");
             if (adapArr != null) {
                 for (int i = 0; i < adapArr.length(); i++) {
@@ -5034,15 +5190,20 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     String uStr = f.optString("url", "");
                     String mime = f.optString("mimeType", "").toLowerCase(Locale.US);
                     if (uStr.isEmpty()) continue;
-                    int br = f.optInt("bitrate", 0);
-                    if (mime.startsWith("audio/mp4") && br > m4aBr) {
-                        m4aBr = br;
-                        m4aU = uStr;
-                        m4aLen = parseLongSafe(f.optString("contentLength", "0"));
-                    } else if (mime.startsWith("audio/") && br > webmBr) {
-                        webmBr = br;
-                        webmU = uStr;
-                        webmLen = parseLongSafe(f.optString("contentLength", "0"));
+                    if (mime.startsWith("audio/mp4")) {
+                        long aScore = scoreYouTubeAudioTrack(f, uStr, preferArabicWp);
+                        if (aScore > m4aScore) {
+                            m4aScore = aScore;
+                            m4aU = uStr;
+                            m4aLen = parseLongSafe(f.optString("contentLength", "0"));
+                        }
+                    } else if (mime.startsWith("audio/")) {
+                        long aScore = scoreYouTubeAudioTrack(f, uStr, preferArabicWp);
+                        if (aScore > webmScore) {
+                            webmScore = aScore;
+                            webmU = uStr;
+                            webmLen = parseLongSafe(f.optString("contentLength", "0"));
+                        }
                     }
                 }
             }
@@ -5800,7 +5961,16 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 boolean repVideo = isVideoSet || ml.contains("video/") || cl.contains("avc1") || cl.contains("av01") || cl.contains("vp9") || cl.contains("vp09") || cl.contains("hev1");
 
                 if (repAudio && !repVideo) {
-                    long aScore = (cl.contains("mp4a") ? 10_000_000L : 0L) + bw;
+                    String asetLower = (asetAttrs + " " + asetBody).toLowerCase(Locale.US);
+                    long roleBonus = 0L;
+                    if (asetLower.contains("value=\"main\"") || asetLower.contains("original")) {
+                        roleBonus = 100_000_000L;
+                    } else if (asetLower.contains("value=\"dub\"") || asetLower.contains("dubbed") || asetLower.contains("auto-dub")) {
+                        roleBonus = -100_000_000L;
+                    } else if (asetLower.contains("value=\"description\"") || asetLower.contains("value=\"commentary\"")) {
+                        roleBonus = -50_000_000L;
+                    }
+                    long aScore = roleBonus + (cl.contains("mp4a") ? 10_000_000L : 0L) + Math.min(bw, 9_999_999L);
                     if (aScore > bestAudioScore) {
                         bestAudioScore = aScore;
                         bestAudio = baseUrl;
@@ -7549,7 +7719,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
         // If this is a master playlist, pick the highest-quality TYPE=AUDIO stream URI (YouTube IOS HLS gives pure ADTS AAC)
         if (playlistText.contains("#EXT-X-MEDIA") || playlistText.contains("#EXT-X-STREAM-INF")) {
             String bestAudioUri = "";
-            int bestRank = -1;
+            int bestRank = Integer.MIN_VALUE;
             String[] lines = playlistText.split("\\r?\\n");
             for (String line : lines) {
                 String t = line.trim();
@@ -7557,7 +7727,23 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     Matcher um = Pattern.compile("URI=\"([^\"]+)\"").matcher(t);
                     if (!um.find()) continue;
                     String uri = um.group(1);
-                    int rank = t.contains("GROUP-ID=\"234\"") ? 3 : (t.contains("DEFAULT=YES") ? 2 : 1);
+                    String tl = t.toLowerCase(Locale.US);
+                    String ul = normalizeXtagsLower(uri);
+                    int rank = 0;
+                    if (tl.contains("original") || tl.contains("الأصل") || tl.contains("أصلي") || ul.contains("acont=original")) {
+                        rank += 50_000;
+                    }
+                    if (tl.contains("auto-dubbed") || tl.contains("auto dubbed") || tl.contains("مدبلج تلقائ") || ul.contains("acont=dubbed-auto") || ul.contains("acont=auto-dubbed")) {
+                        rank -= 50_000;
+                    } else if (tl.contains("dubbed") || tl.contains("مدبلج") || ul.contains("acont=dubbed")) {
+                        rank -= 30_000;
+                    } else if (tl.contains("descriptive") || tl.contains("وصف") || ul.contains("acont=descriptive")) {
+                        rank -= 20_000;
+                    }
+                    if (t.contains("DEFAULT=YES")) rank += 2_000;
+                    if (t.contains("AUTOSELECT=YES")) rank += 500;
+                    if (t.contains("GROUP-ID=\"234\"")) rank += 300;
+                    else if (t.contains("GROUP-ID=\"233\"")) rank += 100;
                     if (rank > bestRank) {
                         bestRank = rank;
                         bestAudioUri = uri;

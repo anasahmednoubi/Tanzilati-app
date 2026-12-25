@@ -463,7 +463,160 @@ function defaultAudioOptions(durationSec = 0, exactM4aBytes?: number): FormatOpt
   ];
 }
 
+function hasArabicText(s?: string | null): boolean {
+  return Boolean(s && /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(s));
+}
+
+function normalizeXtagsLower(s?: string | null): string {
+  if (!s) return '';
+  return String(s)
+    .toLowerCase()
+    .replace(/%25/g, '%')
+    .replace(/%3d/g, '=')
+    .replace(/%3a/g, ':')
+    .replace(/%26/g, '&')
+    .replace(/%2b/g, '+')
+    .replace(/%2d/g, '-');
+}
+
+function scoreYouTubeAudioTrack(f: any, streamUrl: string, preferArabic: boolean): number {
+  if (!f) return 0;
+  const br = Number(f.bitrate || f.abr || 0) || 0;
+  const safeBr = Math.max(0, Math.min(br, 999_999));
+
+  let hasTrackMeta = false;
+  let isOriginal = false;
+  let isDefault = false;
+  let isAutoDubbed = false;
+  let isDubbed = false;
+  let isDescriptive = false;
+  let lang = '';
+  let disp = '';
+
+  const track = f.audioTrack;
+  if (track && typeof track === 'object') {
+    hasTrackMeta = true;
+    disp = String(track.displayName || '').toLowerCase();
+    const tid = String(track.id || '').toLowerCase();
+    if (track.audioIsDefault) isDefault = true;
+    if (track.isAutoDubbed) isAutoDubbed = true;
+    if (tid) lang = tid.split('.')[0] || '';
+  }
+
+  const pType = String(f.audioTrackType || '').toUpperCase();
+  if (pType) {
+    hasTrackMeta = true;
+    if (pType.includes('ORIGINAL')) isOriginal = true;
+    else if (pType.includes('AUTO_DUB')) isAutoDubbed = true;
+    else if (pType.includes('DUB')) isDubbed = true;
+    else if (pType.includes('DESCRIPT')) isDescriptive = true;
+  }
+
+  const pName = String(f.audioTrackName || '').toLowerCase();
+  if (pName) {
+    hasTrackMeta = true;
+    disp = disp ? `${disp} ${pName}` : pName;
+  }
+
+  const pLocale = String(f.audioTrackLocale || '').toLowerCase();
+  if (pLocale) {
+    hasTrackMeta = true;
+    if (!lang) lang = pLocale;
+  }
+
+  const pId = String(f.audioTrackId || '').toLowerCase();
+  if (pId) {
+    hasTrackMeta = true;
+    if (!lang) lang = pId.split('.')[0] || '';
+  }
+
+  const tags = normalizeXtagsLower(`${f.xtags || ''} ${streamUrl || ''}`);
+  if (tags.includes('acont=original')) {
+    hasTrackMeta = true;
+    isOriginal = true;
+  } else if (tags.includes('acont=dubbed-auto') || tags.includes('acont=auto-dubbed')) {
+    hasTrackMeta = true;
+    isAutoDubbed = true;
+  } else if (tags.includes('acont=dubbed')) {
+    hasTrackMeta = true;
+    isDubbed = true;
+  } else if (tags.includes('acont=descriptive')) {
+    hasTrackMeta = true;
+    isDescriptive = true;
+  }
+  if (!lang) {
+    const lm = tags.match(/(?:^|[:&?;\s])lang=([a-z]{2,3}(?:-[a-z0-9]{2,4})?)/);
+    if (lm?.[1]) lang = lm[1];
+  }
+
+  if (disp) {
+    if (disp.includes('original') || disp.includes('الأصل') || disp.includes('أصلي') || disp.includes('اصلي')) {
+      isOriginal = true;
+    }
+    if (disp.includes('auto-dubbed') || disp.includes('auto dubbed') || disp.includes('autodubbed') || disp.includes('مدبلج تلقائ')) {
+      isAutoDubbed = true;
+    } else if (disp.includes('dubbed') || disp.includes('مدبلج')) {
+      isDubbed = true;
+    }
+    if (disp.includes('descriptive') || disp.includes('audio description') || disp.includes('وصف')) {
+      isDescriptive = true;
+    }
+  }
+
+  let tierScore = 0;
+  if (isOriginal && !isAutoDubbed && !isDubbed && !isDescriptive) {
+    tierScore = 50_000_000;
+  } else if (!hasTrackMeta) {
+    tierScore = 40_000_000;
+  } else if (isDefault && !isAutoDubbed && !isDubbed && !isDescriptive) {
+    tierScore = 30_000_000;
+  } else if (!isAutoDubbed && !isDubbed && !isDescriptive) {
+    tierScore = 20_000_000;
+  } else if (isDescriptive) {
+    tierScore = 10_000_000;
+  } else if (isDubbed && !isAutoDubbed) {
+    tierScore = 5_000_000;
+  } else {
+    tierScore = 0;
+  }
+
+  const langBonus =
+    preferArabic && (lang.startsWith('ar') || disp.includes('arabic') || disp.includes('عربي') || disp.includes('العربية'))
+      ? 1_000_000
+      : 0;
+
+  return tierScore + langBonus + safeBr;
+}
+
+function scoreYtDlpAudioFormat(f: any, preferArabic: boolean): number {
+  if (!f) return 0;
+  const note = String(f.format_note || '').toLowerCase();
+  const lang = String(f.language || '').toLowerCase();
+  const langPref = typeof f.language_preference === 'number' ? f.language_preference : null;
+  const br = Number(f.abr || f.tbr || 0) || 0;
+  const safeBr = Math.max(0, Math.min(Math.round(br * 1000), 999_999));
+
+  const isOriginal = note.includes('original') || note.includes('الأصل') || (langPref !== null && langPref >= 10);
+  const isAutoDubbed = note.includes('auto-dubbed') || note.includes('dubbed-auto') || note.includes('auto dubbed');
+  const isDubbed = !isAutoDubbed && (note.includes('dubbed') || (langPref !== null && langPref < 0));
+  const isDefault = note.includes('default') || (langPref !== null && langPref >= 5);
+
+  let tierScore = 40_000_000;
+  if (isOriginal && !isAutoDubbed && !isDubbed) {
+    tierScore = 50_000_000;
+  } else if (isAutoDubbed) {
+    tierScore = 0;
+  } else if (isDubbed) {
+    tierScore = 5_000_000;
+  } else if (isDefault) {
+    tierScore = 45_000_000;
+  }
+  const langBonus = preferArabic && lang.startsWith('ar') ? 1_000_000 : 0;
+  return tierScore + langBonus + safeBr;
+}
+
 function runYtDlpJson(bin: string, targetUrl: string): Promise<any | null> {
+  const isYt = /(?:youtube\.com|youtu\.be)/i.test(targetUrl);
   const execAttempt = (extraArgs: string[]) =>
     new Promise<any | null>((resolve) => {
       const args = [
@@ -475,8 +628,7 @@ function runYtDlpJson(bin: string, targetUrl: string): Promise<any | null> {
         `node:${process.execPath}`,
         '--user-agent',
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-        '--add-header',
-        'Accept-Language:en-US,en;q=0.9',
+        ...(isYt ? [] : ['--add-header', 'Accept-Language:en-US,en;q=0.9']),
         ...extraArgs,
         targetUrl,
       ];
@@ -661,8 +813,13 @@ async function resolveYouTubeViaPiped(videoId: string, originalUrl: string): Pro
         ? data.audioStreams.filter((a: any) => a?.url)
         : [];
 
+      const preferArabicPiped = hasArabicText(data.title);
       const bestAudio =
-        audioStreams.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0] || null;
+        audioStreams.sort(
+          (a, b) =>
+            scoreYouTubeAudioTrack(b, String(b.url || ''), preferArabicPiped) -
+            scoreYouTubeAudioTrack(a, String(a.url || ''), preferArabicPiped)
+        )[0] || null;
 
       // Prefer progressive first and verify reachability on candidate streams
       const progressive = rawVideos.filter((v) => !v.videoOnly);
@@ -793,9 +950,14 @@ async function resolveYouTubeViaPiped(videoId: string, originalUrl: string): Pro
       const formatStreams: any[] = Array.isArray(data.formatStreams) ? data.formatStreams.filter((f: any) => f?.url) : [];
       const adaptiveFormats: any[] = Array.isArray(data.adaptiveFormats) ? data.adaptiveFormats.filter((f: any) => f?.url) : [];
       const bestProg = formatStreams.sort((a, b) => (parseInt(b.resolution, 10) || 0) - (parseInt(a.resolution, 10) || 0))[0] || null;
+      const preferArabicInv = hasArabicText(data.title);
       const bestAud = adaptiveFormats
         .filter((f) => String(f.type || '').startsWith('audio/mp4') || String(f.type || '').startsWith('audio/'))
-        .sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0))[0] || null;
+        .sort(
+          (a, b) =>
+            scoreYouTubeAudioTrack(b, String(b.url || ''), preferArabicInv) -
+            scoreYouTubeAudioTrack(a, String(a.url || ''), preferArabicInv)
+        )[0] || null;
 
       let progOk = false;
       if (bestProg?.url) {
@@ -1207,9 +1369,10 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
   const dur = Number(raw.duration) || 0;
   const formats: any[] = Array.isArray(raw.formats) ? raw.formats : [];
 
+  const preferArabicYtDlp = hasArabicText(raw.title);
   const bestAudioFmt = formats
     .filter((f) => (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none')
-    .sort((a, b) => (b.abr || b.tbr || 0) - (a.abr || a.tbr || 0))[0];
+    .sort((a, b) => scoreYtDlpAudioFormat(b, preferArabicYtDlp) - scoreYtDlpAudioFormat(a, preferArabicYtDlp))[0];
 
   const exactAudioBytes = Number(bestAudioFmt?.filesize || bestAudioFmt?.filesize_approx || 0);
   const approxAudioBytes =
@@ -1696,15 +1859,29 @@ async function resolveYouTubeViaInnerTube(
         .map((f: any) => ({ ...f, resolvedUrl: extractFormatStreamUrl(f, activeCipherOps) }))
         .filter((f: any) => Boolean(f.resolvedUrl));
 
+      const preferArabic = hasArabicText(details.title);
       let bestMp4Audio =
         adapFormats
           .filter((f: any) => String(f.mimeType || '').startsWith('audio/mp4'))
-          .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] || null;
+          .sort(
+            (a: any, b: any) =>
+              scoreYouTubeAudioTrack(b, b.resolvedUrl, preferArabic) -
+              scoreYouTubeAudioTrack(a, a.resolvedUrl, preferArabic)
+          )[0] || null;
       let bestOtherAudio =
         adapFormats
           .filter((f: any) => String(f.mimeType || '').startsWith('audio/') && !String(f.mimeType || '').startsWith('audio/mp4'))
-          .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0] || null;
-      let bestProg = progFormats[progFormats.length - 1] || null;
+          .sort(
+            (a: any, b: any) =>
+              scoreYouTubeAudioTrack(b, b.resolvedUrl, preferArabic) -
+              scoreYouTubeAudioTrack(a, a.resolvedUrl, preferArabic)
+          )[0] || null;
+      let bestProg =
+        [...progFormats].sort(
+          (a: any, b: any) =>
+            scoreYouTubeAudioTrack(b, b.resolvedUrl, preferArabic) -
+            scoreYouTubeAudioTrack(a, a.resolvedUrl, preferArabic)
+        )[0] || null;
       const usedUa = cfg.ua;
 
       // Verify candidate streams in parallel & skip unnecessary HEAD when declared bytes are already provided on non-googlevideo or verify fast
@@ -2210,7 +2387,16 @@ function parseFacebookDashManifest(html: string): {
         const repIsVideo = isVideoSet || /video\//i.test(mime) || /avc1|av01|vp0?9|hev1|hvc1/i.test(codecs);
 
         if (repIsAudio && !repIsVideo) {
-          const audioScore = (/mp4a/i.test(codecs) ? 10_000_000 : 0) + bw;
+          const asetLower = `${asetAttrs} ${asetBody}`.toLowerCase();
+          let roleBonus = 0;
+          if (asetLower.includes('value="main"') || asetLower.includes('original')) {
+            roleBonus = 100_000_000;
+          } else if (asetLower.includes('value="dub"') || asetLower.includes('dubbed') || asetLower.includes('auto-dub')) {
+            roleBonus = -100_000_000;
+          } else if (asetLower.includes('value="description"') || asetLower.includes('value="commentary"')) {
+            roleBonus = -50_000_000;
+          }
+          const audioScore = roleBonus + (/mp4a/i.test(codecs) ? 10_000_000 : 0) + Math.min(bw, 9_999_999);
           if (!bestAudio || audioScore > bestAudio.score) {
             bestAudio = { url: baseUrl, score: audioScore };
           }
@@ -4271,6 +4457,7 @@ async function processDownloadJob(
     if (!ytDlpBin) throw new Error('YTDLP_UNAVAILABLE');
 
     const outTemplate = path.join(workDir, 'output.%(ext)s');
+    const isYtUrl = /(?:youtube\.com|youtu\.be)/i.test(info.url);
     const buildYtDlpArgs = (extraArgs: string[]): string[] => {
       const a: string[] = [
         '-4',
@@ -4283,8 +4470,7 @@ async function processDownloadJob(
         `node:${process.execPath}`,
         '--user-agent',
         DESKTOP_CHROME_UA,
-        '--add-header',
-        'Accept-Language:en-US,en;q=0.9',
+        ...(isYtUrl ? [] : ['--add-header', 'Accept-Language:en-US,en;q=0.9']),
         ...extraArgs,
         '-o',
         outTemplate,
@@ -4299,16 +4485,16 @@ async function processDownloadJob(
         if (Number.isFinite(h) && h > 0) {
           a.push(
             '-S',
-            `vcodec:h264,res:${h},fps,acodec:aac,ext:mp4:m4a`,
+            `lang,vcodec:h264,res:${h},fps,acodec:aac,ext:mp4:m4a`,
             '-f',
-            `bv*[height<=${h}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b`
+            `bv*[height<=${h}][vcodec^=avc1]+ba[format_note*=original][ext=m4a]/bv*[height<=${h}][vcodec^=avc1]+ba[ext=m4a][format_note!*=dubbed]/bv*[height<=${h}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${h}][ext=mp4]+ba[format_note*=original][ext=m4a]/bv*[height<=${h}][ext=mp4]+ba[ext=m4a][format_note!*=dubbed]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba[format_note*=original]/bv*[height<=${h}]+ba[format_note!*=dubbed]/bv*[height<=${h}]+ba/b`
           );
         } else {
           a.push(
             '-S',
-            'vcodec:h264,fps,acodec:aac,ext:mp4:m4a',
+            'lang,vcodec:h264,fps,acodec:aac,ext:mp4:m4a',
             '-f',
-            'bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b'
+            'bv*[vcodec^=avc1]+ba[format_note*=original][ext=m4a]/bv*[vcodec^=avc1]+ba[ext=m4a][format_note!*=dubbed]/bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[ext=mp4]+ba[format_note*=original][ext=m4a]/bv*[ext=mp4]+ba[ext=m4a][format_note!*=dubbed]/b[ext=mp4]/bv*+ba[format_note*=original]/bv*+ba[format_note!*=dubbed]/bv*+ba/b'
           );
         }
         a.push('--merge-output-format', 'mp4');
@@ -4316,7 +4502,18 @@ async function processDownloadJob(
         const audioFmt =
           qualityKey === 'm4a' ? 'm4a' : qualityKey === 'opus' ? 'opus' : 'mp3';
         const audioQ = qualityKey === 'mp3-320' ? '320K' : qualityKey === 'mp3-192' ? '192K' : '0';
-        a.push('-f', 'ba/b', '-x', '--audio-format', audioFmt, '--audio-quality', audioQ, '--no-keep-video');
+        a.push(
+          '-S',
+          'lang,abr,acodec:aac',
+          '-f',
+          'ba[format_note*=original]/ba[format_note!*=dubbed]/ba/b',
+          '-x',
+          '--audio-format',
+          audioFmt,
+          '--audio-quality',
+          audioQ,
+          '--no-keep-video'
+        );
       }
       a.push(info.url);
       return a;

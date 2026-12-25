@@ -282,8 +282,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.5';
-const APP_BUILD = 22;
+const APP_VERSION = '1.7.6';
+const APP_BUILD = 23;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 

@@ -3,6 +3,7 @@ package com.tanzeelati.app;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -58,6 +59,9 @@ import java.util.concurrent.Executors;
 public class SharePopupActivity extends AppCompatActivity {
 
     private static final int REQ_NOTIF_PERM = 7412;
+    private static final String PREF_NAME = "tanzeelati_prefs";
+    private static final String PREF_LAST_VIDEO_Q = "last_video_q";
+    private static final String PREF_LAST_AUDIO_Q = "last_audio_q";
 
     private static final class OptionItem {
         String key;
@@ -719,7 +723,7 @@ public class SharePopupActivity extends AppCompatActivity {
         tabVideoBtn.setOnClickListener(v -> {
             if (!videoOptions.isEmpty()) {
                 currentMode = "video";
-                selectedIndex = 0;
+                selectedIndex = findPreferredOptionIndex(videoOptions, "video");
                 renderOptions();
             }
         });
@@ -741,7 +745,7 @@ public class SharePopupActivity extends AppCompatActivity {
         tabAudioBtn.setOnClickListener(v -> {
             if (!audioOptions.isEmpty()) {
                 currentMode = "audio";
-                selectedIndex = 0;
+                selectedIndex = findPreferredOptionIndex(audioOptions, "audio");
                 renderOptions();
             }
         });
@@ -1140,7 +1144,7 @@ public class SharePopupActivity extends AppCompatActivity {
         } else {
             currentMode = "audio";
         }
-        selectedIndex = 0;
+        selectedIndex = findPreferredOptionIndex(currentList(), currentMode);
 
         tabVideoBtn.setVisibility(videoOptions.isEmpty() ? View.GONE : View.VISIBLE);
         tabAudioBtn.setVisibility(audioOptions.isEmpty() ? View.GONE : View.VISIBLE);
@@ -1150,6 +1154,49 @@ public class SharePopupActivity extends AppCompatActivity {
 
         resolvedContainer.setVisibility(View.VISIBLE);
         renderOptions();
+    }
+
+    private int findPreferredOptionIndex(List<OptionItem> list, String mode) {
+        if (list == null || list.isEmpty()) return 0;
+        if ("image".equals(mode)) return 0;
+        SharedPreferences prefs = getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        String saved = prefs.getString("audio".equals(mode) ? PREF_LAST_AUDIO_Q : PREF_LAST_VIDEO_Q, "");
+        if (saved == null || saved.trim().isEmpty()) return 0;
+        saved = saved.trim();
+        for (int i = 0; i < list.size(); i++) {
+            OptionItem item = list.get(i);
+            if (!item.isSaveAll && saved.equals(item.key)) return i;
+        }
+        if ("video".equals(mode) && saved.matches("\\d+")) {
+            int targetH = Integer.parseInt(saved);
+            int bestLeIdx = -1;
+            int bestLeH = -1;
+            int minIdx = -1;
+            int minH = Integer.MAX_VALUE;
+            int bestKeywordIdx = -1;
+            for (int i = 0; i < list.size(); i++) {
+                OptionItem item = list.get(i);
+                if (item.isSaveAll || item.key == null) continue;
+                if ("best".equals(item.key)) bestKeywordIdx = i;
+                if (item.key.matches("\\d+")) {
+                    int h = Integer.parseInt(item.key);
+                    if (h <= targetH && h > bestLeH) {
+                        bestLeH = h;
+                        bestLeIdx = i;
+                    }
+                    if (h < minH) {
+                        minH = h;
+                        minIdx = i;
+                    }
+                }
+            }
+            if (bestLeIdx >= 0) {
+                if (targetH >= 720 && bestLeH < 720 && bestKeywordIdx >= 0) return bestKeywordIdx;
+                return bestLeIdx;
+            }
+            if (minIdx >= 0) return minIdx;
+        }
+        return 0;
     }
 
     private Bitmap fetchThumbBitmap(String thumbUrl) {
@@ -1384,6 +1431,13 @@ public class SharePopupActivity extends AppCompatActivity {
             }
         }
         String filename = safeTitle + ext;
+
+        if (!sel.isImage && sel.key != null && !sel.key.trim().isEmpty() && !sel.isSaveAll) {
+            SharedPreferences prefs = getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putString(sel.isAudio ? PREF_LAST_AUDIO_Q : PREF_LAST_VIDEO_Q, sel.key.trim())
+                .apply();
+        }
 
         String videoUrl = sel.isAudio ? "" : (sel.directUrl != null && !sel.directUrl.isEmpty() ? sel.directUrl : fallbackVideoUrl);
         String audioUrl = sel.isAudio

@@ -5,7 +5,9 @@ import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -75,6 +77,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -1558,6 +1561,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 spec.paused
             );
             String finalName = result.optString("filename", spec.filename);
+            String finalSavedPath = result.optString("savedPath", "");
+            String finalSavedUri = result.optString("savedUri", "");
             long finalSize = result.optLong("fileSize", 0L);
             String formattedSize = finalSize > 0 ? formatBytes(finalSize, true) : (!spec.sizeText.isEmpty() ? spec.sizeText : "—");
 
@@ -1569,6 +1574,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
             histItem.put("sourceUrl", extractCleanUrl(spec.sourcePageUrl));
             histItem.put("platform", spec.platform);
             histItem.put("sizeText", formattedSize);
+            histItem.put("mimeType", spec.mimeType);
+            if (!finalSavedPath.isEmpty()) histItem.put("savedPath", finalSavedPath);
+            if (!finalSavedUri.isEmpty()) histItem.put("savedUri", finalSavedUri);
             if (!spec.thumbnail.isEmpty()) histItem.put("thumb", spec.thumbnail);
             histItem.put("createdAtMs", System.currentTimeMillis());
             appendPendingNativeHistory(appCtx, histItem);
@@ -2828,7 +2836,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         );
                     } catch (Throwable ignored) {}
                 }
-                String savedPath = saveToDownloads(finalTempFile, finalFilename, finalMimeType);
+                SavedMediaRef savedRef = saveToDownloadsRef(finalTempFile, finalFilename, finalMimeType);
                 long finalSize = finalTempFile.length();
 
                 emitProgress(jobId, "complete", 100, null, 0, finalSize, finalSize);
@@ -2837,7 +2845,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 result.put("ok", true);
                 result.put("jobId", jobId);
                 result.put("filename", finalFilename);
-                result.put("savedPath", savedPath);
+                result.put("savedPath", savedRef.savedPath);
+                if (savedRef.contentUri != null && !savedRef.contentUri.isEmpty()) {
+                    result.put("savedUri", savedRef.contentUri);
+                }
                 result.put("fileSize", finalSize);
                 return result;
         } finally {
@@ -3237,6 +3248,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
             long moovSize = -1L;
             int moovHdr = 8;
             long mdatPos = -1L;
+            boolean hasMoof = false;
 
             try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(mp4File, "r")) {
                 long pos = 0L;
@@ -3260,6 +3272,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         moovPos = pos;
                         moovSize = sz;
                         moovHdr = hdr;
+                    } else if ("moof".equals(t)) {
+                        hasMoof = true;
                     } else if ("mdat".equals(t) && mdatPos < 0) {
                         mdatPos = pos;
                     }
@@ -3267,7 +3281,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 }
             }
 
-            if (moovPos < 0 || mdatPos < 0 || moovSize <= moovHdr || moovSize > 24L * 1024L * 1024L) {
+            if (hasMoof || moovPos < 0 || mdatPos < 0 || moovSize <= moovHdr || moovSize > 24L * 1024L * 1024L) {
                 return false;
             }
 
@@ -4007,7 +4021,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 int bh = b.optInt("height", 0);
                 int ta = (aw > 0 && ah > 0) ? Math.min(aw, ah) : ah;
                 int tb = (bw > 0 && bh > 0) ? Math.min(bw, bh) : bh;
-                return Integer.compare(tb, ta);
+                int cmpH = Integer.compare(tb, ta);
+                if (cmpH != 0) return cmpH;
+                int afps = a.optInt("fps", 0);
+                int bfps = b.optInt("fps", 0);
+                int cmpFps = Integer.compare(bfps, afps);
+                if (cmpFps != 0) return cmpFps;
+                return Long.compare(b.optLong("bitrate", 0L), a.optLong("bitrate", 0L));
             });
 
             JSArray videoOptions = new JSArray();
@@ -5786,7 +5806,21 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         bestAudio = baseUrl;
                     }
                 } else if (repVideo) {
-                    long vScore = height * 100_000L + bw;
+                    long fps = 0L;
+                    String frStr = firstMatch(repAttrs, "frameRate=[\"']([\\d./]+)[\"']");
+                    if (frStr != null && !frStr.isEmpty()) {
+                        try {
+                            if (frStr.contains("/")) {
+                                String[] p = frStr.split("/");
+                                double num = Double.parseDouble(p[0]);
+                                double den = Double.parseDouble(p[1]);
+                                if (den > 0) fps = Math.round(num / den);
+                            } else {
+                                fps = Math.round(Double.parseDouble(frStr));
+                            }
+                        } catch (Exception ignored) {}
+                    }
+                    long vScore = height * 100_000_000L + fps * 1_000_000L + bw;
                     if (cl.contains("avc1") && vScore > bestAvcScore) {
                         bestAvcScore = vScore;
                         bestAvcVideo = baseUrl;
@@ -7855,7 +7889,1072 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
     }
 
+    private static int readI32BE(byte[] b, int off) {
+        return ((b[off] & 0xFF) << 24)
+            | ((b[off + 1] & 0xFF) << 16)
+            | ((b[off + 2] & 0xFF) << 8)
+            | (b[off + 3] & 0xFF);
+    }
+
+    private static final class Mp4Range {
+        final long pos;
+        final long size;
+        final int hdr;
+        Mp4Range(long pos, long size, int hdr) {
+            this.pos = pos;
+            this.size = size;
+            this.hdr = hdr;
+        }
+    }
+
+    private static final class Mp4TrackData {
+        final File srcFile;
+        final boolean isVideo;
+        long trackId = -1L;
+        long timescale = 0L;
+        long mediaDuration = 0L;
+        long origElstMediaTime = -1L;
+        byte[] tkhdBox;
+        byte[] mdhdBox;
+        byte[] hdlrBox;
+        byte[] minfHeaderBox;
+        byte[] dinfBox;
+        byte[] stsdBox;
+
+        long defaultDuration = 0L;
+        int defaultSize = 0;
+        int defaultFlags = 0;
+
+        long[] offsets = new long[1024];
+        int[] sizes = new int[1024];
+        long[] durations = new long[1024];
+        long[] ctsOffsets = new long[1024];
+        boolean[] isSync = new boolean[1024];
+        int sampleCount = 0;
+        boolean hasCts = false;
+        boolean allSync = true;
+        long minCts = 0L;
+        long maxCts = 0L;
+
+        Mp4TrackData(File srcFile, boolean isVideo) {
+            this.srcFile = srcFile;
+            this.isVideo = isVideo;
+        }
+
+        void addSample(long offset, int size, long duration, long cts, boolean sync) {
+            if (sampleCount == offsets.length) {
+                int next = offsets.length * 2;
+                offsets = Arrays.copyOf(offsets, next);
+                sizes = Arrays.copyOf(sizes, next);
+                durations = Arrays.copyOf(durations, next);
+                ctsOffsets = Arrays.copyOf(ctsOffsets, next);
+                isSync = Arrays.copyOf(isSync, next);
+            }
+            offsets[sampleCount] = offset;
+            sizes[sampleCount] = size;
+            durations[sampleCount] = duration;
+            ctsOffsets[sampleCount] = cts;
+            isSync[sampleCount] = sync;
+            if (sampleCount == 0) {
+                minCts = cts;
+                maxCts = cts;
+            } else {
+                if (cts < minCts) minCts = cts;
+                if (cts > maxCts) maxCts = cts;
+            }
+            if (cts != 0L) hasCts = true;
+            if (!sync) allSync = false;
+            if (duration > 0L) mediaDuration += duration;
+            sampleCount++;
+        }
+    }
+
+    private static final class Mp4ChunkPlan {
+        final boolean isVideo;
+        final int firstSample;
+        final int count;
+        final long totalBytes;
+        final long startTimeUs;
+        long dstOffset = 0L;
+
+        Mp4ChunkPlan(boolean isVideo, int firstSample, int count, long totalBytes, long startTimeUs) {
+            this.isVideo = isVideo;
+            this.firstSample = firstSample;
+            this.count = count;
+            this.totalBytes = totalBytes;
+            this.startTimeUs = startTimeUs;
+        }
+    }
+
+    private static List<Mp4Range> scanMp4ChildBoxes(byte[] buf, int start, int end) {
+        List<Mp4Range> out = new ArrayList<>();
+        int pos = start;
+        while (pos + 8 <= end) {
+            long sz = readU32BE(buf, pos);
+            int hdr = 8;
+            if (sz == 1L) {
+                if (pos + 16 > end) break;
+                sz = readU64BE(buf, pos + 8);
+                hdr = 16;
+            } else if (sz == 0L) {
+                sz = end - pos;
+            }
+            if (sz < hdr || pos + sz > end) break;
+            out.add(new Mp4Range(pos, sz, hdr));
+            pos += (int) sz;
+        }
+        return out;
+    }
+
+    private static String mp4BoxType(byte[] buf, Mp4Range r) {
+        return new String(buf, (int) r.pos + 4, 4, StandardCharsets.US_ASCII);
+    }
+
+    private static byte[] mp4BoxBytes(byte[] buf, Mp4Range r) {
+        byte[] copy = new byte[(int) r.size];
+        System.arraycopy(buf, (int) r.pos, copy, 0, (int) r.size);
+        return copy;
+    }
+
+    private static byte[] buildDefaultDinfBox() throws Exception {
+        byte[] urlBox = new byte[] {
+            0, 0, 0, 12, 'u', 'r', 'l', ' ', 0, 0, 0, 1
+        };
+        ByteArrayOutputStream dref = new ByteArrayOutputStream();
+        dref.write(new byte[] { 0, 0, 0, 0 });
+        writeU32BE(dref, 1L);
+        dref.write(urlBox);
+        return wrapMp4Box("dinf", wrapMp4Box("dref", dref.toByteArray()));
+    }
+
+    private static byte[] buildDefaultMinfHeader(boolean isVideo) throws Exception {
+        if (isVideo) {
+            return wrapMp4Box("vmhd", new byte[] {
+                0, 0, 0, 1,
+                0, 0,
+                0, 0, 0, 0, 0, 0
+            });
+        }
+        return wrapMp4Box("smhd", new byte[] {
+            0, 0, 0, 0,
+            0, 0, 0, 0
+        });
+    }
+
+    private static Mp4TrackData parseMp4PrimaryTrack(File file, boolean wantVideo) {
+        if (file == null || !file.exists() || file.length() < 32L) return null;
+        try {
+            long fileLen = file.length();
+            Mp4Range moovRange = null;
+            List<Mp4Range> moofRanges = new ArrayList<>();
+            List<Mp4Range> mdatRanges = new ArrayList<>();
+
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
+                long pos = 0L;
+                byte[] hdrBuf = new byte[16];
+                while (pos + 8L <= fileLen) {
+                    raf.seek(pos);
+                    int got = raf.read(hdrBuf, 0, (int) Math.min(16L, fileLen - pos));
+                    if (got < 8) break;
+                    long sz = readU32BE(hdrBuf, 0);
+                    String type = new String(hdrBuf, 4, 4, StandardCharsets.US_ASCII);
+                    int hdr = 8;
+                    if (sz == 1L) {
+                        if (got < 16) return null;
+                        sz = readU64BE(hdrBuf, 8);
+                        hdr = 16;
+                    } else if (sz == 0L) {
+                        sz = fileLen - pos;
+                    }
+                    if (sz < hdr || pos + sz > fileLen) return null;
+                    if ("moov".equals(type) && moovRange == null) {
+                        moovRange = new Mp4Range(pos, sz, hdr);
+                    } else if ("moof".equals(type)) {
+                        moofRanges.add(new Mp4Range(pos, sz, hdr));
+                    } else if ("mdat".equals(type)) {
+                        mdatRanges.add(new Mp4Range(pos, sz, hdr));
+                    }
+                    pos += sz;
+                }
+            }
+
+            if (moovRange == null || moovRange.size <= moovRange.hdr || moovRange.size > 32L * 1024L * 1024L) {
+                return null;
+            }
+
+            byte[] moov = new byte[(int) moovRange.size];
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
+                raf.seek(moovRange.pos);
+                raf.readFully(moov);
+            }
+
+            Map<Long, long[]> trexDefaults = new HashMap<>();
+            List<Mp4Range> moovChildren = scanMp4ChildBoxes(moov, moovRange.hdr, moov.length);
+            for (Mp4Range mc : moovChildren) {
+                if ("mvex".equals(mp4BoxType(moov, mc))) {
+                    for (Mp4Range mvc : scanMp4ChildBoxes(moov, (int) mc.pos + mc.hdr, (int) (mc.pos + mc.size))) {
+                        if ("trex".equals(mp4BoxType(moov, mvc))) {
+                            int p = (int) mvc.pos + mvc.hdr + 4;
+                            if (p + 20 <= (int) (mvc.pos + mvc.size)) {
+                                long tid = readU32BE(moov, p);
+                                long defDur = readU32BE(moov, p + 8);
+                                long defSz = readU32BE(moov, p + 12);
+                                long defFl = readU32BE(moov, p + 16);
+                                trexDefaults.put(tid, new long[] { defDur, defSz, defFl });
+                            }
+                        }
+                    }
+                }
+            }
+
+            Mp4TrackData chosen = null;
+            byte[] sttsBox = null;
+            byte[] cttsBox = null;
+            byte[] stssBox = null;
+            byte[] stszBox = null;
+            byte[] stscBox = null;
+            byte[] stcoBox = null;
+            byte[] co64Box = null;
+
+            String wantHandler = wantVideo ? "vide" : "soun";
+            for (Mp4Range mc : moovChildren) {
+                if (!"trak".equals(mp4BoxType(moov, mc))) continue;
+                int tStart = (int) mc.pos + mc.hdr;
+                int tEnd = (int) (mc.pos + mc.size);
+
+                byte[] cTkhd = null;
+                byte[] cMdhd = null;
+                byte[] cHdlr = null;
+                byte[] cMinfHdr = null;
+                byte[] cDinf = null;
+                byte[] cStsd = null;
+                byte[] cStts = null;
+                byte[] cCtts = null;
+                byte[] cStss = null;
+                byte[] cStsz = null;
+                byte[] cStsc = null;
+                byte[] cStco = null;
+                byte[] cCo64 = null;
+                long cTrackId = -1L;
+                long cTimescale = 0L;
+                long cOrigElstMediaTime = -1L;
+                String cHandler = "";
+
+                for (Mp4Range tc : scanMp4ChildBoxes(moov, tStart, tEnd)) {
+                    String tt = mp4BoxType(moov, tc);
+                    if ("tkhd".equals(tt)) {
+                        cTkhd = mp4BoxBytes(moov, tc);
+                        int p = (int) tc.pos + tc.hdr;
+                        int ver = moov[p] & 0xFF;
+                        if (ver == 0 && p + 20 <= moov.length) {
+                            cTrackId = readU32BE(moov, p + 12);
+                        } else if (ver == 1 && p + 28 <= moov.length) {
+                            cTrackId = readU32BE(moov, p + 20);
+                        }
+                    } else if ("edts".equals(tt)) {
+                        for (Mp4Range ec : scanMp4ChildBoxes(moov, (int) tc.pos + tc.hdr, (int) (tc.pos + tc.size))) {
+                            if ("elst".equals(mp4BoxType(moov, ec))) {
+                                int p = (int) ec.pos + ec.hdr;
+                                int eEnd = (int) (ec.pos + ec.size);
+                                if (p + 8 <= eEnd) {
+                                    int ver = moov[p] & 0xFF;
+                                    long entryCount = readU32BE(moov, p + 4);
+                                    int ep = p + 8;
+                                    for (long ei = 0; ei < entryCount; ei++) {
+                                        if (ver == 0 && ep + 12 <= eEnd) {
+                                            int mTime = readI32BE(moov, ep + 4);
+                                            if (mTime >= 0) {
+                                                cOrigElstMediaTime = mTime;
+                                                break;
+                                            }
+                                            ep += 12;
+                                        } else if (ver == 1 && ep + 20 <= eEnd) {
+                                            long mTime = readU64BE(moov, ep + 8);
+                                            if (mTime >= 0L) {
+                                                cOrigElstMediaTime = mTime;
+                                                break;
+                                            }
+                                            ep += 20;
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if ("mdia".equals(tt)) {
+                        for (Mp4Range mdc : scanMp4ChildBoxes(moov, (int) tc.pos + tc.hdr, (int) (tc.pos + tc.size))) {
+                            String mdt = mp4BoxType(moov, mdc);
+                            if ("mdhd".equals(mdt)) {
+                                cMdhd = mp4BoxBytes(moov, mdc);
+                                int p = (int) mdc.pos + mdc.hdr;
+                                int ver = moov[p] & 0xFF;
+                                if (ver == 0 && p + 20 <= moov.length) {
+                                    cTimescale = readU32BE(moov, p + 12);
+                                } else if (ver == 1 && p + 28 <= moov.length) {
+                                    cTimescale = readU32BE(moov, p + 20);
+                                }
+                            } else if ("hdlr".equals(mdt)) {
+                                cHdlr = mp4BoxBytes(moov, mdc);
+                                int p = (int) mdc.pos + mdc.hdr;
+                                if (p + 12 <= (int) (mdc.pos + mdc.size)) {
+                                    cHandler = new String(moov, p + 8, 4, StandardCharsets.US_ASCII);
+                                }
+                            } else if ("minf".equals(mdt)) {
+                                for (Mp4Range mnc : scanMp4ChildBoxes(moov, (int) mdc.pos + mdc.hdr, (int) (mdc.pos + mdc.size))) {
+                                    String mnt = mp4BoxType(moov, mnc);
+                                    if ("vmhd".equals(mnt) || "smhd".equals(mnt)) {
+                                        cMinfHdr = mp4BoxBytes(moov, mnc);
+                                    } else if ("dinf".equals(mnt)) {
+                                        cDinf = mp4BoxBytes(moov, mnc);
+                                    } else if ("stbl".equals(mnt)) {
+                                        for (Mp4Range sc : scanMp4ChildBoxes(moov, (int) mnc.pos + mnc.hdr, (int) (mnc.pos + mnc.size))) {
+                                            String st = mp4BoxType(moov, sc);
+                                            if ("stsd".equals(st)) cStsd = mp4BoxBytes(moov, sc);
+                                            else if ("stts".equals(st)) cStts = mp4BoxBytes(moov, sc);
+                                            else if ("ctts".equals(st)) cCtts = mp4BoxBytes(moov, sc);
+                                            else if ("stss".equals(st)) cStss = mp4BoxBytes(moov, sc);
+                                            else if ("stsz".equals(st)) cStsz = mp4BoxBytes(moov, sc);
+                                            else if ("stsc".equals(st)) cStsc = mp4BoxBytes(moov, sc);
+                                            else if ("stco".equals(st)) cStco = mp4BoxBytes(moov, sc);
+                                            else if ("co64".equals(st)) cCo64 = mp4BoxBytes(moov, sc);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (wantHandler.equals(cHandler) && cTkhd != null && cMdhd != null && cHdlr != null && cStsd != null && cTimescale > 0L) {
+                    chosen = new Mp4TrackData(file, wantVideo);
+                    chosen.trackId = cTrackId;
+                    chosen.timescale = cTimescale;
+                    chosen.origElstMediaTime = cOrigElstMediaTime;
+                    chosen.tkhdBox = cTkhd;
+                    chosen.mdhdBox = cMdhd;
+                    chosen.hdlrBox = cHdlr;
+                    chosen.minfHeaderBox = cMinfHdr != null ? cMinfHdr : buildDefaultMinfHeader(wantVideo);
+                    chosen.dinfBox = cDinf != null ? cDinf : buildDefaultDinfBox();
+                    chosen.stsdBox = cStsd;
+                    long[] td = trexDefaults.get(cTrackId);
+                    if (td != null) {
+                        chosen.defaultDuration = td[0];
+                        chosen.defaultSize = (int) td[1];
+                        chosen.defaultFlags = (int) td[2];
+                    }
+                    sttsBox = cStts;
+                    cttsBox = cCtts;
+                    stssBox = cStss;
+                    stszBox = cStsz;
+                    stscBox = cStsc;
+                    stcoBox = cStco;
+                    co64Box = cCo64;
+                    break;
+                }
+            }
+
+            if (chosen == null) return null;
+
+            // Case A: Standard (non-fragmented) MP4 sample table
+            int stdSampleCount = 0;
+            int constSampleSize = 0;
+            if (stszBox != null && stszBox.length >= 20) {
+                constSampleSize = (int) readU32BE(stszBox, 12);
+                stdSampleCount = (int) readU32BE(stszBox, 16);
+            }
+
+            if (stdSampleCount > 0 && sttsBox != null && stscBox != null && (stcoBox != null || co64Box != null)) {
+                int[] sampleSizes = new int[stdSampleCount];
+                if (constSampleSize > 0) {
+                    Arrays.fill(sampleSizes, constSampleSize);
+                } else {
+                    if (20 + stdSampleCount * 4 > stszBox.length) return null;
+                    for (int i = 0; i < stdSampleCount; i++) {
+                        sampleSizes[i] = (int) readU32BE(stszBox, 20 + i * 4);
+                    }
+                }
+
+                long[] sampleDurs = new long[stdSampleCount];
+                int sttsEntries = (int) readU32BE(sttsBox, 12);
+                int di = 0;
+                int p = 16;
+                for (int i = 0; i < sttsEntries && p + 8 <= sttsBox.length; i++) {
+                    long cnt = readU32BE(sttsBox, p);
+                    long dur = readU32BE(sttsBox, p + 4);
+                    p += 8;
+                    for (long k = 0; k < cnt && di < stdSampleCount; k++) {
+                        sampleDurs[di++] = dur;
+                    }
+                }
+
+                long[] sampleCts = new long[stdSampleCount];
+                if (cttsBox != null && cttsBox.length >= 16) {
+                    int cttsVer = cttsBox[8] & 0xFF;
+                    int cttsEntries = (int) readU32BE(cttsBox, 12);
+                    int ci = 0;
+                    p = 16;
+                    for (int i = 0; i < cttsEntries && p + 8 <= cttsBox.length; i++) {
+                        long cnt = readU32BE(cttsBox, p);
+                        long offVal = cttsVer == 1 ? (long) readI32BE(cttsBox, p + 4) : readU32BE(cttsBox, p + 4);
+                        p += 8;
+                        for (long k = 0; k < cnt && ci < stdSampleCount; k++) {
+                            sampleCts[ci++] = offVal;
+                        }
+                    }
+                }
+
+                boolean[] syncArr;
+                if (wantVideo && stssBox != null && stssBox.length >= 16) {
+                    syncArr = new boolean[stdSampleCount];
+                    int stssEntries = (int) readU32BE(stssBox, 12);
+                    p = 16;
+                    for (int i = 0; i < stssEntries && p + 4 <= stssBox.length; i++) {
+                        int idx1 = (int) readU32BE(stssBox, p);
+                        p += 4;
+                        if (idx1 >= 1 && idx1 <= stdSampleCount) {
+                            syncArr[idx1 - 1] = true;
+                        }
+                    }
+                } else {
+                    syncArr = null;
+                }
+
+                long[] chunkOffsets;
+                if (stcoBox != null && stcoBox.length >= 16) {
+                    int cnt = (int) readU32BE(stcoBox, 12);
+                    if (16 + cnt * 4 > stcoBox.length) return null;
+                    chunkOffsets = new long[cnt];
+                    for (int i = 0; i < cnt; i++) chunkOffsets[i] = readU32BE(stcoBox, 16 + i * 4);
+                } else if (co64Box != null && co64Box.length >= 16) {
+                    int cnt = (int) readU32BE(co64Box, 12);
+                    if (16 + cnt * 8 > co64Box.length) return null;
+                    chunkOffsets = new long[cnt];
+                    for (int i = 0; i < cnt; i++) chunkOffsets[i] = readU64BE(co64Box, 16 + i * 8);
+                } else {
+                    return null;
+                }
+
+                int stscEntries = (int) readU32BE(stscBox, 12);
+                int[] firstChunks = new int[stscEntries];
+                int[] spcArr = new int[stscEntries];
+                p = 16;
+                for (int i = 0; i < stscEntries && p + 12 <= stscBox.length; i++) {
+                    firstChunks[i] = (int) readU32BE(stscBox, p);
+                    spcArr[i] = (int) readU32BE(stscBox, p + 4);
+                    p += 12;
+                }
+
+                int sampleIdx = 0;
+                int stscIdx = 0;
+                for (int c = 0; c < chunkOffsets.length && sampleIdx < stdSampleCount; c++) {
+                    int chunkNum1 = c + 1;
+                    while (stscIdx + 1 < stscEntries && chunkNum1 >= firstChunks[stscIdx + 1]) {
+                        stscIdx++;
+                    }
+                    int spc = stscEntries > 0 ? spcArr[stscIdx] : 0;
+                    if (spc <= 0) return null;
+                    long off = chunkOffsets[c];
+                    for (int k = 0; k < spc && sampleIdx < stdSampleCount; k++) {
+                        int sz = sampleSizes[sampleIdx];
+                        if (off < 0L || sz <= 0 || off + sz > fileLen) return null;
+                        boolean sync = syncArr == null || syncArr[sampleIdx];
+                        chosen.addSample(off, sz, sampleDurs[sampleIdx], sampleCts[sampleIdx], sync);
+                        off += sz;
+                        sampleIdx++;
+                    }
+                }
+            } else if (!moofRanges.isEmpty()) {
+                // Case B: Fragmented MP4 (fMP4 - YouTube, Facebook, Instagram, Threads)
+                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
+                    for (int mi = 0; mi < moofRanges.size(); mi++) {
+                        Mp4Range mr = moofRanges.get(mi);
+                        if (mr.size <= mr.hdr || mr.size > 16L * 1024L * 1024L) return null;
+                        byte[] moof = new byte[(int) mr.size];
+                        raf.seek(mr.pos);
+                        raf.readFully(moof);
+
+                        long prevTrafEnd = mr.pos;
+                        long fallbackMdatStart = -1L;
+                        for (Mp4Range md : mdatRanges) {
+                            if (md.pos >= mr.pos + mr.size) {
+                                fallbackMdatStart = md.pos + md.hdr;
+                                break;
+                            }
+                        }
+
+                        for (Mp4Range mc : scanMp4ChildBoxes(moof, mr.hdr, moof.length)) {
+                            if (!"traf".equals(mp4BoxType(moof, mc))) continue;
+                            List<Mp4Range> trafChildren = scanMp4ChildBoxes(moof, (int) mc.pos + mc.hdr, (int) (mc.pos + mc.size));
+
+                            long tfhdTrackId = -1L;
+                            int tfhdFlags = 0;
+                            long baseDataOffset = -1L;
+                            long defDur = chosen.defaultDuration;
+                            int defSz = chosen.defaultSize;
+                            int defFl = chosen.defaultFlags;
+
+                            for (Mp4Range trc : trafChildren) {
+                                if ("tfhd".equals(mp4BoxType(moof, trc))) {
+                                    int p = (int) trc.pos + trc.hdr;
+                                    int end = (int) (trc.pos + trc.size);
+                                    if (p + 8 > end) break;
+                                    tfhdFlags = (int) (readU32BE(moof, p) & 0xFFFFFFL);
+                                    tfhdTrackId = readU32BE(moof, p + 4);
+                                    p += 8;
+                                    if ((tfhdFlags & 0x000001) != 0 && p + 8 <= end) {
+                                        baseDataOffset = readU64BE(moof, p);
+                                        p += 8;
+                                    }
+                                    if ((tfhdFlags & 0x000002) != 0 && p + 4 <= end) {
+                                        p += 4;
+                                    }
+                                    if ((tfhdFlags & 0x000008) != 0 && p + 4 <= end) {
+                                        defDur = readU32BE(moof, p);
+                                        p += 4;
+                                    }
+                                    if ((tfhdFlags & 0x000010) != 0 && p + 4 <= end) {
+                                        defSz = (int) readU32BE(moof, p);
+                                        p += 4;
+                                    }
+                                    if ((tfhdFlags & 0x000020) != 0 && p + 4 <= end) {
+                                        defFl = readI32BE(moof, p);
+                                    }
+                                    break;
+                                }
+                            }
+
+                            if (tfhdTrackId != chosen.trackId) continue;
+
+                            long effBase;
+                            if ((tfhdFlags & 0x000001) != 0 && baseDataOffset >= 0L) {
+                                effBase = baseDataOffset;
+                            } else if ((tfhdFlags & 0x020000) != 0) {
+                                effBase = mr.pos;
+                            } else {
+                                effBase = prevTrafEnd;
+                            }
+
+                            long runCursor = effBase;
+                            boolean firstRunInTraf = true;
+                            for (Mp4Range trc : trafChildren) {
+                                if (!"trun".equals(mp4BoxType(moof, trc))) continue;
+                                int p = (int) trc.pos + trc.hdr;
+                                int end = (int) (trc.pos + trc.size);
+                                if (p + 8 > end) return null;
+                                int ver = moof[p] & 0xFF;
+                                int trFlags = (int) (readU32BE(moof, p) & 0xFFFFFFL);
+                                int sCount = (int) readU32BE(moof, p + 4);
+                                p += 8;
+
+                                if ((trFlags & 0x000001) != 0) {
+                                    if (p + 4 > end) return null;
+                                    long dataOffset = (long) readI32BE(moof, p);
+                                    p += 4;
+                                    runCursor = effBase + dataOffset;
+                                } else if (firstRunInTraf && fallbackMdatStart >= 0L) {
+                                    runCursor = fallbackMdatStart;
+                                }
+                                firstRunInTraf = false;
+
+                                boolean hasFirstFlags = false;
+                                int firstFlags = defFl;
+                                if ((trFlags & 0x000004) != 0) {
+                                    if (p + 4 > end) return null;
+                                    firstFlags = readI32BE(moof, p);
+                                    p += 4;
+                                    hasFirstFlags = true;
+                                }
+
+                                for (int s = 0; s < sCount; s++) {
+                                    long dur = defDur;
+                                    int sz = defSz;
+                                    int fl = (s == 0 && hasFirstFlags) ? firstFlags : defFl;
+                                    long cts = 0L;
+
+                                    if ((trFlags & 0x000100) != 0) {
+                                        if (p + 4 > end) return null;
+                                        dur = readU32BE(moof, p);
+                                        p += 4;
+                                    }
+                                    if ((trFlags & 0x000200) != 0) {
+                                        if (p + 4 > end) return null;
+                                        sz = (int) readU32BE(moof, p);
+                                        p += 4;
+                                    }
+                                    if ((trFlags & 0x000400) != 0) {
+                                        if (p + 4 > end) return null;
+                                        fl = readI32BE(moof, p);
+                                        p += 4;
+                                    }
+                                    if ((trFlags & 0x000800) != 0) {
+                                        if (p + 4 > end) return null;
+                                        cts = (ver == 1) ? (long) readI32BE(moof, p) : readU32BE(moof, p);
+                                        p += 4;
+                                    }
+                                    if (runCursor < 0L || sz <= 0 || runCursor + sz > fileLen) return null;
+                                    boolean sync = !wantVideo || (((fl >>> 16) & 0x1) == 0);
+                                    chosen.addSample(runCursor, sz, dur, cts, sync);
+                                    runCursor += sz;
+                                }
+                            }
+                            prevTrafEnd = runCursor;
+                        }
+                    }
+                }
+            } else {
+                return null;
+            }
+
+            if (chosen.sampleCount == 0) return null;
+
+            // Normalize any rare zero-duration sample so stts stays strictly positive
+            long fallbackDur = chosen.defaultDuration > 0L ? chosen.defaultDuration : 0L;
+            if (fallbackDur <= 0L) {
+                for (int i = 0; i < chosen.sampleCount; i++) {
+                    if (chosen.durations[i] > 0L) {
+                        fallbackDur = chosen.durations[i];
+                        break;
+                    }
+                }
+            }
+            if (fallbackDur <= 0L) fallbackDur = wantVideo ? Math.max(1L, chosen.timescale / 30L) : 1024L;
+            long totalDur = 0L;
+            for (int i = 0; i < chosen.sampleCount; i++) {
+                if (chosen.durations[i] <= 0L) chosen.durations[i] = fallbackDur;
+                totalDur += chosen.durations[i];
+            }
+            chosen.mediaDuration = totalDur;
+            return chosen;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static List<Mp4ChunkPlan> buildChunkPlans(Mp4TrackData track, long targetChunkUs, long maxChunkBytes) {
+        List<Mp4ChunkPlan> plans = new ArrayList<>();
+        long dts = 0L;
+        int i = 0;
+        while (i < track.sampleCount) {
+            int first = i;
+            long startUs = (long) ((dts * 1_000_000.0) / Math.max(1L, track.timescale));
+            long chunkDur = 0L;
+            long chunkBytes = 0L;
+            while (i < track.sampleCount) {
+                long nextBytes = chunkBytes + track.sizes[i];
+                long nextDurUs = (long) (((chunkDur + track.durations[i]) * 1_000_000.0) / Math.max(1L, track.timescale));
+                if (i > first && (nextDurUs > targetChunkUs || nextBytes > maxChunkBytes)) {
+                    break;
+                }
+                chunkDur += track.durations[i];
+                chunkBytes = nextBytes;
+                i++;
+            }
+            dts += chunkDur;
+            plans.add(new Mp4ChunkPlan(track.isVideo, first, i - first, chunkBytes, startUs));
+        }
+        return plans;
+    }
+
+    private static byte[] patchTkhdBox(byte[] src, long newTrackId, long newDurMvhd) {
+        byte[] out = Arrays.copyOf(src, src.length);
+        int ver = out[8] & 0xFF;
+        // Enable track_enabled (1) | track_in_movie (2)
+        out[9] = 0;
+        out[10] = 0;
+        out[11] = 3;
+        if (ver == 0 && out.length >= 32) {
+            putU32BE(out, 20, newTrackId);
+            putU32BE(out, 28, Math.min(0xFFFFFFFFL, Math.max(0L, newDurMvhd)));
+        } else if (ver == 1 && out.length >= 44) {
+            putU32BE(out, 28, newTrackId);
+            putU64BE(out, 36, Math.max(0L, newDurMvhd));
+        }
+        return out;
+    }
+
+    private static byte[] patchMdhdBox(byte[] src, long newDurationMedia) {
+        byte[] out = Arrays.copyOf(src, src.length);
+        int ver = out[8] & 0xFF;
+        if (ver == 0 && out.length >= 28) {
+            putU32BE(out, 24, Math.min(0xFFFFFFFFL, Math.max(0L, newDurationMedia)));
+        } else if (ver == 1 && out.length >= 40) {
+            putU64BE(out, 32, Math.max(0L, newDurationMedia));
+        }
+        return out;
+    }
+
+    private static byte[] buildEdtsBox(long trackDurMvhd, long mediaTime) throws Exception {
+        ByteArrayOutputStream elst = new ByteArrayOutputStream();
+        if (trackDurMvhd <= 0xFFFFFFFFL && mediaTime <= 0x7FFFFFFFL && mediaTime >= 0L) {
+            elst.write(new byte[] { 0, 0, 0, 0 });
+            writeU32BE(elst, 1L);
+            writeU32BE(elst, trackDurMvhd);
+            writeU32BE(elst, mediaTime);
+            elst.write(new byte[] { 0, 1, 0, 0 });
+        } else {
+            elst.write(new byte[] { 1, 0, 0, 0 });
+            writeU32BE(elst, 1L);
+            byte[] d64 = new byte[16];
+            putU64BE(d64, 0, trackDurMvhd);
+            putU64BE(d64, 8, Math.max(0L, mediaTime));
+            elst.write(d64);
+            elst.write(new byte[] { 0, 1, 0, 0 });
+        }
+        return wrapMp4Box("edts", wrapMp4Box("elst", elst.toByteArray()));
+    }
+
+    private static byte[] buildMvhdBox(long mvhdTimescale, long movieDurMvhd, long nextTrackId) throws Exception {
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        p.write(new byte[] { 0, 0, 0, 0 }); // version=0, flags=0
+        writeU32BE(p, 0L); // creation_time
+        writeU32BE(p, 0L); // modification_time
+        writeU32BE(p, mvhdTimescale);
+        writeU32BE(p, Math.min(0xFFFFFFFFL, Math.max(0L, movieDurMvhd)));
+        writeU32BE(p, 0x00010000L); // rate 1.0
+        p.write(new byte[] { 0x01, 0x00 }); // volume 1.0
+        p.write(new byte[10]); // reserved
+        // Identity matrix
+        writeU32BE(p, 0x00010000L); writeU32BE(p, 0L); writeU32BE(p, 0L);
+        writeU32BE(p, 0L); writeU32BE(p, 0x00010000L); writeU32BE(p, 0L);
+        writeU32BE(p, 0L); writeU32BE(p, 0L); writeU32BE(p, 0x40000000L);
+        p.write(new byte[24]); // pre_defined
+        writeU32BE(p, nextTrackId);
+        return wrapMp4Box("mvhd", p.toByteArray());
+    }
+
+    private static byte[] buildSttsBox(Mp4TrackData track) throws Exception {
+        ByteArrayOutputStream entries = new ByteArrayOutputStream();
+        int entryCount = 0;
+        long curDur = track.durations[0];
+        int runLen = 1;
+        for (int i = 1; i < track.sampleCount; i++) {
+            if (track.durations[i] == curDur) {
+                runLen++;
+            } else {
+                writeU32BE(entries, runLen);
+                writeU32BE(entries, curDur);
+                entryCount++;
+                curDur = track.durations[i];
+                runLen = 1;
+            }
+        }
+        writeU32BE(entries, runLen);
+        writeU32BE(entries, curDur);
+        entryCount++;
+
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        p.write(new byte[] { 0, 0, 0, 0 });
+        writeU32BE(p, entryCount);
+        p.write(entries.toByteArray());
+        return wrapMp4Box("stts", p.toByteArray());
+    }
+
+    private static byte[] buildCttsBox(Mp4TrackData track, long shift) throws Exception {
+        boolean anyNonZero = false;
+        for (int i = 0; i < track.sampleCount; i++) {
+            if (track.ctsOffsets[i] + shift != 0L) {
+                anyNonZero = true;
+                break;
+            }
+        }
+        if (!anyNonZero) return null;
+
+        ByteArrayOutputStream entries = new ByteArrayOutputStream();
+        int entryCount = 0;
+        long curVal = Math.max(0L, track.ctsOffsets[0] + shift);
+        int runLen = 1;
+        for (int i = 1; i < track.sampleCount; i++) {
+            long val = Math.max(0L, track.ctsOffsets[i] + shift);
+            if (val == curVal) {
+                runLen++;
+            } else {
+                writeU32BE(entries, runLen);
+                writeU32BE(entries, curVal);
+                entryCount++;
+                curVal = val;
+                runLen = 1;
+            }
+        }
+        writeU32BE(entries, runLen);
+        writeU32BE(entries, curVal);
+        entryCount++;
+
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        p.write(new byte[] { 0, 0, 0, 0 }); // version 0 (unsigned, shifted >= 0 for universal player compatibility)
+        writeU32BE(p, entryCount);
+        p.write(entries.toByteArray());
+        return wrapMp4Box("ctts", p.toByteArray());
+    }
+
+    private static byte[] buildStssBox(Mp4TrackData track) throws Exception {
+        if (!track.isVideo || track.allSync) return null;
+        int syncCount = 0;
+        for (int i = 0; i < track.sampleCount; i++) {
+            if (track.isSync[i]) syncCount++;
+        }
+        if (syncCount == 0 || syncCount == track.sampleCount) return null;
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        p.write(new byte[] { 0, 0, 0, 0 });
+        writeU32BE(p, syncCount);
+        for (int i = 0; i < track.sampleCount; i++) {
+            if (track.isSync[i]) writeU32BE(p, i + 1L);
+        }
+        return wrapMp4Box("stss", p.toByteArray());
+    }
+
+    private static byte[] buildStszBox(Mp4TrackData track) throws Exception {
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        p.write(new byte[] { 0, 0, 0, 0 });
+        writeU32BE(p, 0L); // variable size
+        writeU32BE(p, track.sampleCount);
+        for (int i = 0; i < track.sampleCount; i++) {
+            writeU32BE(p, track.sizes[i]);
+        }
+        return wrapMp4Box("stsz", p.toByteArray());
+    }
+
+    private static byte[] buildStscBox(List<Mp4ChunkPlan> chunks, boolean isVideo) throws Exception {
+        ByteArrayOutputStream entries = new ByteArrayOutputStream();
+        int entryCount = 0;
+        int chunkIdx = 0;
+        int lastSpc = -1;
+        for (Mp4ChunkPlan cp : chunks) {
+            if (cp.isVideo != isVideo) continue;
+            chunkIdx++;
+            if (cp.count != lastSpc) {
+                writeU32BE(entries, chunkIdx);
+                writeU32BE(entries, cp.count);
+                writeU32BE(entries, 1L);
+                entryCount++;
+                lastSpc = cp.count;
+            }
+        }
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        p.write(new byte[] { 0, 0, 0, 0 });
+        writeU32BE(p, entryCount);
+        p.write(entries.toByteArray());
+        return wrapMp4Box("stsc", p.toByteArray());
+    }
+
+    private static byte[] buildChunkOffsetBox(List<Mp4ChunkPlan> chunks, boolean isVideo, long mdatDataStart, boolean use64) throws Exception {
+        int count = 0;
+        for (Mp4ChunkPlan cp : chunks) {
+            if (cp.isVideo == isVideo) count++;
+        }
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        p.write(new byte[] { 0, 0, 0, 0 });
+        writeU32BE(p, count);
+        if (use64) {
+            byte[] buf8 = new byte[8];
+            for (Mp4ChunkPlan cp : chunks) {
+                if (cp.isVideo != isVideo) continue;
+                putU64BE(buf8, 0, cp.dstOffset + mdatDataStart);
+                p.write(buf8);
+            }
+            return wrapMp4Box("co64", p.toByteArray());
+        } else {
+            for (Mp4ChunkPlan cp : chunks) {
+                if (cp.isVideo != isVideo) continue;
+                writeU32BE(p, cp.dstOffset + mdatDataStart);
+            }
+            return wrapMp4Box("stco", p.toByteArray());
+        }
+    }
+
+    private static long computeFirstMinComp(Mp4TrackData track, int limit) {
+        long dts = 0L;
+        long minComp = Long.MAX_VALUE;
+        int n = Math.min(limit, track.sampleCount);
+        for (int i = 0; i < n; i++) {
+            long comp = dts + track.ctsOffsets[i];
+            if (comp < minComp) minComp = comp;
+            dts += track.durations[i];
+        }
+        return minComp == Long.MAX_VALUE ? 0L : minComp;
+    }
+
+    private static byte[] buildTrakBox(
+        Mp4TrackData track,
+        long trackId,
+        long trackDurMvhd,
+        long elstMediaTime,
+        long cttsShift,
+        List<Mp4ChunkPlan> allChunks,
+        long mdatDataStart,
+        boolean use64
+    ) throws Exception {
+        ByteArrayOutputStream stbl = new ByteArrayOutputStream();
+        stbl.write(track.stsdBox);
+        stbl.write(buildSttsBox(track));
+        byte[] stss = buildStssBox(track);
+        if (stss != null) stbl.write(stss);
+        byte[] ctts = buildCttsBox(track, cttsShift);
+        if (ctts != null) stbl.write(ctts);
+        stbl.write(buildStscBox(allChunks, track.isVideo));
+        stbl.write(buildStszBox(track));
+        stbl.write(buildChunkOffsetBox(allChunks, track.isVideo, mdatDataStart, use64));
+
+        ByteArrayOutputStream minf = new ByteArrayOutputStream();
+        minf.write(track.minfHeaderBox);
+        minf.write(track.dinfBox);
+        minf.write(wrapMp4Box("stbl", stbl.toByteArray()));
+
+        ByteArrayOutputStream mdia = new ByteArrayOutputStream();
+        mdia.write(patchMdhdBox(track.mdhdBox, track.mediaDuration));
+        mdia.write(track.hdlrBox);
+        mdia.write(wrapMp4Box("minf", minf.toByteArray()));
+
+        ByteArrayOutputStream trak = new ByteArrayOutputStream();
+        trak.write(patchTkhdBox(track.tkhdBox, trackId, trackDurMvhd));
+        if (elstMediaTime >= 0L) {
+            trak.write(buildEdtsBox(trackDurMvhd, elstMediaTime));
+        }
+        trak.write(wrapMp4Box("mdia", mdia.toByteArray()));
+        return wrapMp4Box("trak", trak.toByteArray());
+    }
+
+    private static boolean remuxIsoBmffTracks(File videoFile, File audioFile, File outFile) {
+        try {
+            Mp4TrackData vTrack = parseMp4PrimaryTrack(videoFile, true);
+            Mp4TrackData aTrack = parseMp4PrimaryTrack(audioFile, false);
+            if (vTrack == null || aTrack == null) return false;
+
+            List<Mp4ChunkPlan> vChunks = buildChunkPlans(vTrack, 500_000L, 2L * 1024L * 1024L);
+            List<Mp4ChunkPlan> aChunks = buildChunkPlans(aTrack, 500_000L, 512L * 1024L);
+            List<Mp4ChunkPlan> allChunks = new ArrayList<>(vChunks.size() + aChunks.size());
+            allChunks.addAll(vChunks);
+            allChunks.addAll(aChunks);
+            Collections.sort(allChunks, (c1, c2) -> {
+                int cmp = Long.compare(c1.startTimeUs, c2.startTimeUs);
+                if (cmp != 0) return cmp;
+                return Boolean.compare(c2.isVideo, c1.isVideo);
+            });
+
+            long mdatPayloadBytes = 0L;
+            for (Mp4ChunkPlan cp : allChunks) {
+                cp.dstOffset = mdatPayloadBytes;
+                mdatPayloadBytes += cp.totalBytes;
+            }
+            if (mdatPayloadBytes <= 0L) return false;
+
+            long mvhdTimescale = 1000L;
+            long vShift = (vTrack.hasCts && vTrack.minCts < 0L) ? -vTrack.minCts : 0L;
+            long vFirstMinComp = computeFirstMinComp(vTrack, 64);
+            long vElstMediaTime;
+            if (vTrack.origElstMediaTime >= 0L) {
+                vElstMediaTime = vTrack.origElstMediaTime + vShift;
+            } else if (vFirstMinComp + vShift > 0L) {
+                vElstMediaTime = vFirstMinComp + vShift;
+            } else {
+                vElstMediaTime = -1L;
+            }
+
+            long aShift = (aTrack.hasCts && aTrack.minCts < 0L) ? -aTrack.minCts : 0L;
+            long aElstMediaTime = aTrack.origElstMediaTime >= 0L ? (aTrack.origElstMediaTime + aShift) : -1L;
+
+            long vDurMvhd = Math.max(1L, Math.round((vTrack.mediaDuration * (double) mvhdTimescale) / Math.max(1L, vTrack.timescale)));
+            long aDurMvhd = Math.max(1L, Math.round((aTrack.mediaDuration * (double) mvhdTimescale) / Math.max(1L, aTrack.timescale)));
+            long movieDurMvhd = Math.max(vDurMvhd, aDurMvhd);
+
+            // Detect codec brand cleanly
+            String stsdAscii = new String(vTrack.stsdBox, StandardCharsets.ISO_8859_1);
+            boolean isAvc = stsdAscii.contains("avc1") || stsdAscii.contains("avc3");
+            ByteArrayOutputStream ftypPayload = new ByteArrayOutputStream();
+            ftypPayload.write("isom".getBytes(StandardCharsets.US_ASCII));
+            writeU32BE(ftypPayload, 512L);
+            ftypPayload.write("isom".getBytes(StandardCharsets.US_ASCII));
+            ftypPayload.write("iso2".getBytes(StandardCharsets.US_ASCII));
+            if (isAvc) {
+                ftypPayload.write("avc1".getBytes(StandardCharsets.US_ASCII));
+            }
+            ftypPayload.write("mp41".getBytes(StandardCharsets.US_ASCII));
+            byte[] ftyp = wrapMp4Box("ftyp", ftypPayload.toByteArray());
+
+            byte[] mvhd = buildMvhdBox(mvhdTimescale, movieDurMvhd, 3L);
+            boolean use64 = (mdatPayloadBytes + 16L * 1024L * 1024L) > 0xFFFF_FF00L;
+
+            // Pass 1: build moov with dummy offsets to know exact faststart mdatDataStart
+            ByteArrayOutputStream moovDummyP = new ByteArrayOutputStream();
+            moovDummyP.write(mvhd);
+            moovDummyP.write(buildTrakBox(vTrack, 1L, vDurMvhd, vElstMediaTime, vShift, allChunks, 0L, use64));
+            moovDummyP.write(buildTrakBox(aTrack, 2L, aDurMvhd, aElstMediaTime, aShift, allChunks, 0L, use64));
+            byte[] moovDummy = wrapMp4Box("moov", moovDummyP.toByteArray());
+
+            boolean mdat64 = (mdatPayloadBytes + 8L) > 0xFFFFFFFFL;
+            long mdatHeaderSize = mdat64 ? 16L : 8L;
+            long mdatDataStart = ftyp.length + moovDummy.length + mdatHeaderSize;
+
+            // Pass 2: rebuild moov with exact final chunk offsets
+            ByteArrayOutputStream moovFinalP = new ByteArrayOutputStream();
+            moovFinalP.write(mvhd);
+            moovFinalP.write(buildTrakBox(vTrack, 1L, vDurMvhd, vElstMediaTime, vShift, allChunks, mdatDataStart, use64));
+            moovFinalP.write(buildTrakBox(aTrack, 2L, aDurMvhd, aElstMediaTime, aShift, allChunks, mdatDataStart, use64));
+            byte[] moovFinal = wrapMp4Box("moov", moovFinalP.toByteArray());
+            if (moovFinal.length != moovDummy.length) return false;
+
+            if (outFile.exists()) outFile.delete();
+            try (java.io.RandomAccessFile vRaf = new java.io.RandomAccessFile(videoFile, "r");
+                 java.io.RandomAccessFile aRaf = new java.io.RandomAccessFile(audioFile, "r");
+                 OutputStream out = new BufferedOutputStream(new FileOutputStream(outFile), 65536)) {
+                out.write(ftyp);
+                out.write(moovFinal);
+                if (mdat64) {
+                    byte[] mh = new byte[16];
+                    putU32BE(mh, 0, 1L);
+                    mh[4] = 'm'; mh[5] = 'd'; mh[6] = 'a'; mh[7] = 't';
+                    putU64BE(mh, 8, mdatPayloadBytes + 16L);
+                    out.write(mh);
+                } else {
+                    byte[] mh = new byte[8];
+                    putU32BE(mh, 0, mdatPayloadBytes + 8L);
+                    mh[4] = 'm'; mh[5] = 'd'; mh[6] = 'a'; mh[7] = 't';
+                    out.write(mh);
+                }
+
+                byte[] buf = new byte[65536];
+                for (Mp4ChunkPlan cp : allChunks) {
+                    Mp4TrackData tr = cp.isVideo ? vTrack : aTrack;
+                    java.io.RandomAccessFile raf = cp.isVideo ? vRaf : aRaf;
+                    int endSample = cp.firstSample + cp.count;
+                    for (int s = cp.firstSample; s < endSample; s++) {
+                        long off = tr.offsets[s];
+                        int remaining = tr.sizes[s];
+                        raf.seek(off);
+                        while (remaining > 0) {
+                            int r = raf.read(buf, 0, Math.min(buf.length, remaining));
+                            if (r <= 0) return false;
+                            out.write(buf, 0, r);
+                            remaining -= r;
+                        }
+                    }
+                }
+                out.flush();
+            }
+
+            long expectedLen = ftyp.length + moovFinal.length + mdatHeaderSize + mdatPayloadBytes;
+            if (!outFile.exists() || outFile.length() != expectedLen) {
+                if (outFile.exists()) outFile.delete();
+                return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            if (outFile != null && outFile.exists()) {
+                try { outFile.delete(); } catch (Throwable ignored2) {}
+            }
+            return false;
+        }
+    }
+
     private boolean muxMp4AndM4a(File videoFile, File audioFile, File outFile) {
+        // Primary path: lossless pure-Java ISO BMFF (MP4/fMP4) remuxer.
+        // Preserves exact B-frame composition offsets (ctts), native fps (30/60/120),
+        // rotation matrix, timescale, and interleaved faststart chunks with zero dropped frames.
+        if (remuxIsoBmffTracks(videoFile, audioFile, outFile)) {
+            return true;
+        }
+
+        // Fallback path for non-MP4 containers: interleaved MediaMuxer write
         MediaExtractor vExtractor = new MediaExtractor();
         MediaExtractor aExtractor = new MediaExtractor();
         MediaMuxer muxer = null;
@@ -7905,37 +9004,51 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 ByteBuffer buffer = ByteBuffer.allocate(2 * 1024 * 1024);
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
 
+                boolean vDone = false;
+                boolean aDone = false;
                 long lastVPts = -1L;
-                while (true) {
-                    int sampleSize = vExtractor.readSampleData(buffer, 0);
-                    if (sampleSize < 0) break;
-                    long pts = Math.max(0L, vExtractor.getSampleTime());
-                    if (lastVPts >= 0L && pts <= lastVPts) pts = lastVPts + 1L;
-                    lastVPts = pts;
-                    info.offset = 0;
-                    info.size = sampleSize;
-                    info.presentationTimeUs = pts;
-                    info.flags = (vExtractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
-                        ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
-                    muxer.writeSampleData(outVTrack, buffer, info);
-                    vSamples++;
-                    vExtractor.advance();
-                }
-
                 long lastAPts = -1L;
-                while (true) {
-                    int sampleSize = aExtractor.readSampleData(buffer, 0);
-                    if (sampleSize < 0) break;
-                    long pts = Math.max(0L, aExtractor.getSampleTime());
-                    if (lastAPts >= 0L && pts <= lastAPts) pts = lastAPts + 1L;
-                    lastAPts = pts;
-                    info.offset = 0;
-                    info.size = sampleSize;
-                    info.presentationTimeUs = pts;
-                    info.flags = 0;
-                    muxer.writeSampleData(outATrack, buffer, info);
-                    aSamples++;
-                    aExtractor.advance();
+
+                while (!vDone || !aDone) {
+                    long nextVTime = vDone ? Long.MAX_VALUE : vExtractor.getSampleTime();
+                    long nextATime = aDone ? Long.MAX_VALUE : aExtractor.getSampleTime();
+                    if (!vDone && nextVTime < 0L) nextVTime = 0L;
+                    if (!aDone && nextATime < 0L) nextATime = 0L;
+
+                    if (!vDone && (aDone || nextVTime <= nextATime)) {
+                        int sampleSize = vExtractor.readSampleData(buffer, 0);
+                        if (sampleSize < 0) {
+                            vDone = true;
+                        } else {
+                            long pts = Math.max(0L, vExtractor.getSampleTime());
+                            if (lastVPts >= 0L && pts <= lastVPts) pts = lastVPts + 1L;
+                            lastVPts = pts;
+                            info.offset = 0;
+                            info.size = sampleSize;
+                            info.presentationTimeUs = pts;
+                            info.flags = (vExtractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                                ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                            muxer.writeSampleData(outVTrack, buffer, info);
+                            vSamples++;
+                            vExtractor.advance();
+                        }
+                    } else if (!aDone) {
+                        int sampleSize = aExtractor.readSampleData(buffer, 0);
+                        if (sampleSize < 0) {
+                            aDone = true;
+                        } else {
+                            long pts = Math.max(0L, aExtractor.getSampleTime());
+                            if (lastAPts >= 0L && pts <= lastAPts) pts = lastAPts + 1L;
+                            lastAPts = pts;
+                            info.offset = 0;
+                            info.size = sampleSize;
+                            info.presentationTimeUs = pts;
+                            info.flags = 0;
+                            muxer.writeSampleData(outATrack, buffer, info);
+                            aSamples++;
+                            aExtractor.advance();
+                        }
+                    }
                 }
 
                 return vSamples > 0 && aSamples > 0;
@@ -8495,7 +9608,16 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return outBb;
     }
 
-    private String insertMediaStoreFile(
+    private static final class SavedMediaRef {
+        final String savedPath;
+        final String contentUri;
+        SavedMediaRef(String savedPath, String contentUri) {
+            this.savedPath = savedPath != null ? savedPath : "";
+            this.contentUri = contentUri != null ? contentUri : "";
+        }
+    }
+
+    private SavedMediaRef insertMediaStoreFileRef(
         File sourceFile,
         Uri collectionUri,
         String relPath,
@@ -8535,7 +9657,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0);
                 resolver.update(uri, values, null, null);
             } catch (Exception ignored) {}
-            return relPath + "/" + filename;
+            return new SavedMediaRef(relPath + "/" + filename, uri.toString());
         } catch (Exception ignored) {
             return null;
         }
@@ -8549,40 +9671,40 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return filename + suffix;
     }
 
-    private String saveToDownloads(File sourceFile, String filename, String mimeType) throws Exception {
+    private SavedMediaRef saveToDownloadsRef(File sourceFile, String filename, String mimeType) throws Exception {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             String dlRel = Environment.DIRECTORY_DOWNLOADS + "/Tanzeelati";
             String uniqueSuffix = "_" + (System.currentTimeMillis() % 100000L);
             String uniqueName = appendSuffixBeforeExt(filename, uniqueSuffix);
 
-            String saved = insertMediaStoreFile(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, filename, mimeType);
+            SavedMediaRef saved = insertMediaStoreFileRef(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, filename, mimeType);
             if (saved != null) return saved;
 
-            saved = insertMediaStoreFile(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, uniqueName, mimeType);
+            saved = insertMediaStoreFileRef(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, uniqueName, mimeType);
             if (saved != null) return saved;
 
             // Fall back to Pictures/Movies/Music MediaStore collections when strict OEM Downloads provider rejects media MIMEs
             if (mimeType != null && mimeType.startsWith("image/")) {
                 String picRel = Environment.DIRECTORY_PICTURES + "/Tanzeelati";
-                saved = insertMediaStoreFile(sourceFile, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picRel, filename, mimeType);
+                saved = insertMediaStoreFileRef(sourceFile, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picRel, filename, mimeType);
                 if (saved != null) return saved;
-                saved = insertMediaStoreFile(sourceFile, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picRel, uniqueName, "image/jpeg");
+                saved = insertMediaStoreFileRef(sourceFile, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, picRel, uniqueName, "image/jpeg");
                 if (saved != null) return saved;
             } else if (mimeType != null && mimeType.startsWith("video/")) {
                 String vidRel = Environment.DIRECTORY_MOVIES + "/Tanzeelati";
-                saved = insertMediaStoreFile(sourceFile, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, vidRel, filename, mimeType);
+                saved = insertMediaStoreFileRef(sourceFile, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, vidRel, filename, mimeType);
                 if (saved != null) return saved;
-                saved = insertMediaStoreFile(sourceFile, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, vidRel, uniqueName, "video/mp4");
+                saved = insertMediaStoreFileRef(sourceFile, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, vidRel, uniqueName, "video/mp4");
                 if (saved != null) return saved;
             } else if (mimeType != null && mimeType.startsWith("audio/")) {
                 String musRel = Environment.DIRECTORY_MUSIC + "/Tanzeelati";
-                saved = insertMediaStoreFile(sourceFile, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, musRel, filename, mimeType);
+                saved = insertMediaStoreFileRef(sourceFile, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, musRel, filename, mimeType);
                 if (saved != null) return saved;
-                saved = insertMediaStoreFile(sourceFile, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, musRel, uniqueName, mimeType);
+                saved = insertMediaStoreFileRef(sourceFile, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, musRel, uniqueName, mimeType);
                 if (saved != null) return saved;
             }
 
-            saved = insertMediaStoreFile(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, uniqueName, "application/octet-stream");
+            saved = insertMediaStoreFileRef(sourceFile, MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlRel, uniqueName, "application/octet-stream");
             if (saved != null) return saved;
 
             throw new Exception("MEDIASTORE_INSERT_FAILED");
@@ -8595,8 +9717,211 @@ public class TanzeelatiMediaPlugin extends Plugin {
             }
             copyFile(sourceFile, dest);
             MediaScannerConnection.scanFile(safeContext(), new String[] { dest.getAbsolutePath() }, new String[] { mimeType }, null);
-            return dest.getAbsolutePath();
+            String absPath = dest.getAbsolutePath();
+            String uriStr = absPath;
+            try {
+                uriStr = FileProvider.getUriForFile(
+                    safeContext(),
+                    safeContext().getPackageName() + ".fileprovider",
+                    dest
+                ).toString();
+            } catch (Exception ignored) {}
+            return new SavedMediaRef(absPath, uriStr);
         }
+    }
+
+    private String saveToDownloads(File sourceFile, String filename, String mimeType) throws Exception {
+        return saveToDownloadsRef(sourceFile, filename, mimeType).savedPath;
+    }
+
+    private static String inferMediaMimeFromName(String filename, boolean isAudio, boolean isImage) {
+        String lower = filename != null ? filename.toLowerCase(Locale.US) : "";
+        if (isImage || lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".m4a")) return "audio/mp4";
+        if (lower.endsWith(".opus") || lower.endsWith(".ogg")) return "audio/ogg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".mp3") || isAudio) return "audio/mpeg";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
+        return "video/mp4";
+    }
+
+    private boolean isContentUriReadable(Context ctx, Uri uri) {
+        if (ctx == null || uri == null) return false;
+        ParcelFileDescriptor pfd = null;
+        try {
+            pfd = ctx.getContentResolver().openFileDescriptor(uri, "r");
+            return pfd != null;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (pfd != null) {
+                try { pfd.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private Uri queryMediaStoreByName(Context ctx, Uri collection, String displayName, boolean preferTanzeelatiFolder) {
+        if (ctx == null || collection == null || displayName == null || displayName.isEmpty()) return null;
+        String[] projection = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            ? new String[] { MediaStore.MediaColumns._ID, MediaStore.MediaColumns.RELATIVE_PATH }
+            : new String[] { MediaStore.MediaColumns._ID };
+        String selection = MediaStore.MediaColumns.DISPLAY_NAME + " = ?";
+        String[] selArgs = new String[] { displayName };
+        if (preferTanzeelatiFolder && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            selection = MediaStore.MediaColumns.DISPLAY_NAME + " = ? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?";
+            selArgs = new String[] { displayName, "%Tanzeelati%" };
+        }
+        Cursor cursor = null;
+        try {
+            cursor = ctx.getContentResolver().query(
+                collection,
+                projection,
+                selection,
+                selArgs,
+                MediaStore.MediaColumns.DATE_ADDED + " DESC"
+            );
+            if (cursor != null && cursor.moveToFirst()) {
+                long id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID));
+                Uri candidate = ContentUris.withAppendedId(collection, id);
+                if (isContentUriReadable(ctx, candidate)) {
+                    return candidate;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private Uri resolveSavedMediaUri(Context ctx, String rawUri, String savedPath, String filename, boolean isAudio, boolean isImage) {
+        // 1. Direct saved content:// URI
+        if (rawUri != null && rawUri.startsWith("content://")) {
+            try {
+                Uri parsed = Uri.parse(rawUri);
+                if (isContentUriReadable(ctx, parsed)) return parsed;
+            } catch (Exception ignored) {}
+        }
+
+        // 2. Direct legacy file path
+        if (savedPath != null && savedPath.startsWith("/")) {
+            try {
+                File f = new File(savedPath);
+                if (f.exists() && f.length() > 0) {
+                    return FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", f);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 3. Extract filename if missing
+        String targetName = filename != null ? filename.trim() : "";
+        if (targetName.isEmpty() && savedPath != null && !savedPath.isEmpty()) {
+            int slash = savedPath.lastIndexOf('/');
+            targetName = slash >= 0 ? savedPath.substring(slash + 1) : savedPath;
+        }
+        if (targetName.isEmpty()) return null;
+
+        // 4. MediaStore lookup (works for previously saved history items too!)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            List<Uri> collections = new ArrayList<>();
+            collections.add(MediaStore.Downloads.EXTERNAL_CONTENT_URI);
+            if (isImage) {
+                collections.add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+            } else if (isAudio) {
+                collections.add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI);
+                collections.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI);
+            } else {
+                collections.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI);
+                collections.add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI);
+            }
+            for (Uri col : collections) {
+                Uri found = queryMediaStoreByName(ctx, col, targetName, true);
+                if (found != null) return found;
+            }
+            for (Uri col : collections) {
+                Uri found = queryMediaStoreByName(ctx, col, targetName, false);
+                if (found != null) return found;
+            }
+        } else {
+            File[] candidates = new File[] {
+                new File(new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Tanzeelati"), targetName),
+                new File(new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Tanzeelati"), targetName),
+                new File(new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Tanzeelati"), targetName),
+                new File(new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Tanzeelati"), targetName),
+            };
+            for (File f : candidates) {
+                if (f.exists() && f.length() > 0) {
+                    try {
+                        return FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", f);
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+        return null;
+    }
+
+    @PluginMethod
+    public void openSavedMedia(PluginCall call) {
+        String rawUri = call.getString("uri", "");
+        String savedPath = call.getString("savedPath", "");
+        String filename = call.getString("filename", "");
+        String mimeType = call.getString("mimeType", "");
+        boolean isAudio = Boolean.TRUE.equals(call.getBoolean("isAudio", false));
+        boolean isImage = Boolean.TRUE.equals(call.getBoolean("isImage", false));
+
+        Context ctx = safeContext();
+        String effMime = (mimeType != null && !mimeType.trim().isEmpty())
+            ? mimeType.trim()
+            : inferMediaMimeFromName(filename, isAudio, isImage);
+
+        Uri targetUri = resolveSavedMediaUri(ctx, rawUri, savedPath, filename, isAudio, isImage);
+        if (targetUri == null) {
+            JSObject out = new JSObject();
+            out.put("ok", false);
+            out.put("error", "FILE_NOT_FOUND");
+            call.resolve(out);
+            return;
+        }
+
+        String wildcardMime = isImage ? "image/*" : isAudio ? "audio/*" : "video/*";
+        String[] mimesToTry = effMime.equals(wildcardMime)
+            ? new String[] { effMime }
+            : new String[] { effMime, wildcardMime };
+
+        Activity activity = getActivity();
+        Context launchCtx = activity != null ? activity : ctx;
+
+        for (String mime : mimesToTry) {
+            try {
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                viewIntent.setDataAndType(targetUri, mime);
+                viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (activity == null) {
+                    viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                }
+                launchCtx.startActivity(viewIntent);
+                JSObject out = new JSObject();
+                out.put("ok", true);
+                out.put("uri", targetUri.toString());
+                call.resolve(out);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // Retry with wildcard MIME
+            } catch (Exception ignored) {
+                break;
+            }
+        }
+
+        JSObject out = new JSObject();
+        out.put("ok", false);
+        out.put("error", "NO_PLAYER");
+        call.resolve(out);
     }
 
     private static String inferCdnReferer(String urlStr) {

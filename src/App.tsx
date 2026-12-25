@@ -185,6 +185,9 @@ interface HistoryEntry {
   platform?: string;
   sizeText?: string;
   thumb?: string;
+  savedPath?: string;
+  savedUri?: string;
+  mimeType?: string;
   createdAtMs?: number;
   synced?: boolean;
 }
@@ -430,7 +433,15 @@ interface TanzeelatiMediaPlugin {
     isAudio: boolean;
     isImage?: boolean;
     resume?: boolean;
-  }): Promise<{ ok: boolean; jobId: string; filename: string; savedPath?: string; fileSize?: number }>;
+  }): Promise<{ ok: boolean; jobId: string; filename: string; savedPath?: string; savedUri?: string; fileSize?: number }>;
+  openSavedMedia(options: {
+    uri?: string;
+    savedPath?: string;
+    filename?: string;
+    mimeType?: string;
+    isAudio?: boolean;
+    isImage?: boolean;
+  }): Promise<{ ok: boolean; uri?: string; error?: string }>;
   pauseDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   cancelDownload(options: { jobId: string }): Promise<{ ok: boolean }>;
   checkWhatsAppAccess(): Promise<{ hasAccess: boolean; mode: 'saf' | 'legacy' | 'none' }>;
@@ -471,6 +482,9 @@ interface TanzeelatiMediaPlugin {
       platform?: string;
       sizeText?: string;
       thumb?: string;
+      savedPath?: string;
+      savedUri?: string;
+      mimeType?: string;
       createdAtMs?: number;
     }>;
   }>;
@@ -1341,7 +1355,29 @@ export default function App() {
   const [isFetching, setIsFetching] = useState(false);
   const [isRevealed, setIsRevealed] = useState(false);
   const [mode, setMode] = useState<'video' | 'audio' | 'image'>('video');
-  const [qv, setQv] = useState<string>(OPTIONS_I18N.ar.video[0][0]);
+  const lastVideoQRef = useRef<string>(
+    (() => {
+      try {
+        return localStorage.getItem('tanzeelati-last-video-q') || '';
+      } catch {
+        return '';
+      }
+    })()
+  );
+  const lastAudioQRef = useRef<string>(
+    (() => {
+      try {
+        return localStorage.getItem('tanzeelati-last-audio-q') || '';
+      } catch {
+        return '';
+      }
+    })()
+  );
+  const [qv, setQv] = useState<string>(() => {
+    const saved = lastVideoQRef.current;
+    if (saved && OPTIONS_I18N.ar.video.some((o) => o[0] === saved)) return saved;
+    return OPTIONS_I18N.ar.video[0][0];
+  });
   const [customFilenameStem, setCustomFilenameStem] = useState('');
   const [isEditingFilename, setIsEditingFilename] = useState(false);
 
@@ -1498,20 +1534,6 @@ export default function App() {
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [wipeArm, setWipeArm] = useState(false);
   const [wipeAllArm, setWipeAllArm] = useState(false);
-  const [motOn, setMotOn] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('mot-on') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [motMin, setMotMin] = useState<number>(() => {
-    try {
-      return +(localStorage.getItem('mot-min') || '60') || 60;
-    } catch {
-      return 60;
-    }
-  });
   const [devNotifOn, setDevNotifOn] = useState<boolean>(() => {
     try {
       return localStorage.getItem('dev-notif') === '1';
@@ -1703,24 +1725,39 @@ export default function App() {
           existingLocal.filter((h) => h.fresh).map((h) => sanitizeDownloadId(h.id))
         );
         const localThumbById = new Map<string, string>();
+        const localSavedById = new Map<string, { savedPath?: string; savedUri?: string; mimeType?: string }>();
         for (const h of existingLocal) {
-          if (h.thumb) localThumbById.set(sanitizeDownloadId(h.id), h.thumb);
+          const hid = sanitizeDownloadId(h.id);
+          if (h.thumb) localThumbById.set(hid, h.thumb);
+          if (h.savedUri || h.savedPath || h.mimeType) {
+            localSavedById.set(hid, {
+              savedPath: h.savedPath,
+              savedUri: h.savedUri,
+              mimeType: h.mimeType,
+            });
+          }
         }
 
-        const cloudMapped: HistoryEntry[] = cloudRecords.map((r) => ({
-          id: r.id,
-          n: r.name,
-          enName: r.enName,
-          a: r.isAudio,
-          status: 'completed',
-          fresh: freshIds.has(r.id),
-          sourceUrl: r.sourceUrl,
-          platform: r.platform,
-          sizeText: r.sizeText,
-          thumb: localThumbById.get(r.id),
-          createdAtMs: r.createdAtMs,
-          synced: true,
-        }));
+        const cloudMapped: HistoryEntry[] = cloudRecords.map((r) => {
+          const savedLocal = localSavedById.get(r.id);
+          return {
+            id: r.id,
+            n: r.name,
+            enName: r.enName,
+            a: r.isAudio,
+            status: 'completed',
+            fresh: freshIds.has(r.id),
+            sourceUrl: r.sourceUrl,
+            platform: r.platform,
+            sizeText: r.sizeText,
+            thumb: localThumbById.get(r.id),
+            savedPath: savedLocal?.savedPath,
+            savedUri: savedLocal?.savedUri,
+            mimeType: savedLocal?.mimeType,
+            createdAtMs: r.createdAtMs,
+            synced: true,
+          };
+        });
 
         // Preserve unsynced local entries AND failed/cancelled/paused local items; completed synced items removed on another device stay deleted.
         const pendingLocals = existingLocal
@@ -2507,6 +2544,9 @@ export default function App() {
               platform: it.platform,
               sizeText: it.sizeText,
               thumb: it.thumb,
+              savedPath: it.savedPath,
+              savedUri: it.savedUri,
+              mimeType: it.mimeType,
               createdAtMs: it.createdAtMs || Date.now(),
             });
           }
@@ -2719,6 +2759,9 @@ export default function App() {
                       platform: it.platform,
                       sizeText: it.sizeText,
                       thumb: it.thumb,
+                      savedPath: it.savedPath,
+                      savedUri: it.savedUri,
+                      mimeType: it.mimeType,
                       createdAtMs: it.createdAtMs || Date.now(),
                     });
                   }
@@ -3176,6 +3219,9 @@ export default function App() {
               platform: it.platform,
               sizeText: it.sizeText,
               thumb: it.thumb,
+              savedPath: it.savedPath,
+              savedUri: it.savedUri,
+              mimeType: it.mimeType,
               createdAtMs: it.createdAtMs || Date.now(),
             });
           }
@@ -3335,6 +3381,35 @@ export default function App() {
 
   const getQualityLabel = (val: string) => getQualityTuple(val)[1];
 
+  const pickPreferredQualityKey = (
+    targetMode: 'video' | 'audio' | 'image',
+    keys: string[]
+  ): string => {
+    if (!keys.length) return '';
+    if (targetMode === 'image') return keys[0];
+    const saved = (targetMode === 'audio' ? lastAudioQRef.current : lastVideoQRef.current).trim();
+    if (!saved) return keys[0];
+    if (keys.includes(saved)) return saved;
+    if (targetMode === 'video') {
+      const targetH = /^\d+$/.test(saved) ? parseInt(saved, 10) : NaN;
+      if (Number.isFinite(targetH) && targetH > 0) {
+        const numeric = keys
+          .filter((k) => /^\d+$/.test(k))
+          .map((k) => ({ k, h: parseInt(k, 10) }))
+          .sort((a, b) => b.h - a.h);
+        if (numeric.length > 0) {
+          const bestLe = numeric.find((x) => x.h <= targetH);
+          if (bestLe) {
+            if (targetH >= 720 && bestLe.h < 720 && keys.includes('best')) return 'best';
+            return bestLe.k;
+          }
+          return numeric[numeric.length - 1].k;
+        }
+      }
+    }
+    return keys[0];
+  };
+
   // Mode Change
   const handleModeChange = (newMode: 'video' | 'audio' | 'image') => {
     setMode(newMode);
@@ -3345,9 +3420,9 @@ export default function App() {
           ? customVideoMeta?.videoOptions
           : customVideoMeta?.audioOptions;
     if (serverList && serverList.length > 0) {
-      setQv(serverList[0].key);
+      setQv(pickPreferredQualityKey(newMode, serverList.map((o) => o.key)));
     } else {
-      setQv(OPTIONS[newMode][0][0]);
+      setQv(pickPreferredQualityKey(newMode, OPTIONS[newMode].map((o) => o[0])));
     }
   };
 
@@ -3410,7 +3485,7 @@ export default function App() {
           ? info.videoOptions
           : info.audioOptions;
     if (list && list.length > 0) {
-      setQv(list[0].key);
+      setQv(pickPreferredQualityKey(nextMode, list.map((o) => o.key)));
     }
     setIsRevealed(true);
     if (!silentToast) {
@@ -4098,6 +4173,9 @@ export default function App() {
         platform: inferPlatformLabel(cleanTarget),
         sizeText: selectedSizeText,
         thumb: meta?.thumbnail,
+        savedPath: res.savedPath,
+        savedUri: res.savedUri,
+        mimeType,
         createdAtMs: Date.now(),
       };
       recordNewHistoryEntry(newEntry);
@@ -4252,6 +4330,9 @@ export default function App() {
           }
 
           const entryName = st.filename || filename || (isImage ? `${title}.jpg` : `${title}.mp4`);
+          let nativeSavedPath: string | undefined;
+          let nativeSavedUri: string | undefined;
+          let nativeSavedMime: string | undefined;
           if (isNativeAndroid) {
             try {
               const fileEndpoint = apiUrl(`/api/download/file/${jobId}`);
@@ -4270,7 +4351,8 @@ export default function App() {
                       ? 'audio/ogg'
                       : 'audio/mpeg'
                   : 'video/mp4';
-              await TanzeelatiMedia.downloadMedia({
+              nativeSavedMime = mimeType;
+              const saveRes = await TanzeelatiMedia.downloadMedia({
                 jobId,
                 url: fileEndpoint,
                 videoUrl: isAudio ? undefined : fileEndpoint,
@@ -4285,6 +4367,8 @@ export default function App() {
                 isAudio,
                 isImage: Boolean(isImage),
               });
+              nativeSavedPath = saveRes.savedPath;
+              nativeSavedUri = saveRes.savedUri;
             } catch {
               triggerDeviceSave(jobId, entryName);
             }
@@ -4337,6 +4421,9 @@ export default function App() {
             platform: inferPlatformLabel(cleanTarget),
             sizeText: matchedOpt?.sizeText && matchedOpt.sizeText !== '—' ? matchedOpt.sizeText : undefined,
             thumb: activeMetaObj?.thumbnail,
+            savedPath: nativeSavedPath,
+            savedUri: nativeSavedUri,
+            mimeType: nativeSavedMime,
             createdAtMs: Date.now(),
           };
           recordNewHistoryEntry(newEntry);
@@ -4403,6 +4490,19 @@ export default function App() {
     }
     const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
     const trimmedCustomStem = stripMediaExt(customStem || '');
+    if (!isImage && formatKey && formatKey !== 'all') {
+      if (isAudio) {
+        lastAudioQRef.current = formatKey;
+        try {
+          localStorage.setItem('tanzeelati-last-audio-q', formatKey);
+        } catch {}
+      } else {
+        lastVideoQRef.current = formatKey;
+        try {
+          localStorage.setItem('tanzeelati-last-video-q', formatKey);
+        } catch {}
+      }
+    }
     const initialMeta = overrideMeta || customVideoMeta;
     const initialOptList = isImage
       ? initialMeta?.imageOptions
@@ -5056,6 +5156,74 @@ export default function App() {
     processNextInQueue();
   };
 
+  const [historyPreviewItem, setHistoryPreviewItem] = useState<{
+    entry: HistoryEntry;
+    streamUrl: string | null;
+    loading: boolean;
+  } | null>(null);
+
+  const handleOpenHistoryItem = async (item: HistoryEntry) => {
+    const curT = UI_TEXT[langRef.current];
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const res = await TanzeelatiMedia.openSavedMedia({
+          uri: item.savedUri,
+          savedPath: item.savedPath,
+          filename: item.n,
+          mimeType: item.mimeType,
+          isAudio: Boolean(item.a),
+          isImage: Boolean(item.isImage),
+        });
+        if (!res?.ok) {
+          triggerToast(
+            curT.historyOpenNotFoundTitle,
+            res?.error === 'NO_PLAYER' ? curT.historyOpenNoPlayerBody : curT.historyOpenNotFoundBody,
+            'bell'
+          );
+          return;
+        }
+        if (res.uri && res.uri !== item.savedUri) {
+          setHistory((prev) =>
+            prev.map((h) => (h.id === item.id ? { ...h, savedUri: res.uri } : h))
+          );
+        }
+      } catch {
+        triggerToast(curT.historyOpenNotFoundTitle, curT.historyOpenNotFoundBody, 'bell');
+      }
+      return;
+    }
+
+    if (!item.sourceUrl) {
+      triggerToast(curT.historyOpenNotFoundTitle, curT.historyOpenWebErrorBody, 'bell');
+      return;
+    }
+
+    setHistoryPreviewItem({ entry: item, streamUrl: null, loading: true });
+    try {
+      const infoRes = await fetch(apiUrl('/api/info'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: item.sourceUrl }),
+      });
+      if (!infoRes.ok) throw new Error('INFO_FAIL');
+      const info: ServerMediaInfo = await infoRes.json();
+      const streamUrl = item.isImage
+        ? info.imageOptions?.[0]?.directUrl || info.thumbnail || null
+        : item.a
+          ? info.fallbackAudioUrl || info.audioOptions?.[0]?.directUrl || info.previewUrl || null
+          : info.previewUrl || info.fallbackStreamUrl || info.videoOptions?.[0]?.directUrl || null;
+      if (!streamUrl) {
+        setHistoryPreviewItem(null);
+        triggerToast(curT.historyOpenNotFoundTitle, curT.historyOpenWebErrorBody, 'bell');
+        return;
+      }
+      setHistoryPreviewItem({ entry: item, streamUrl, loading: false });
+    } catch {
+      setHistoryPreviewItem(null);
+      triggerToast(curT.historyOpenNotFoundTitle, curT.historyOpenWebErrorBody, 'bell');
+    }
+  };
+
   const handleRemoveHistoryItem = (entryId: string) => {
     setHistory((prev) => prev.filter((item) => item.id !== entryId));
   };
@@ -5208,27 +5376,6 @@ export default function App() {
       setToastMsg((prev) => (prev?.title === title ? null : prev));
     }, 3500);
   };
-
-  // Motivational Notifications Scheduler
-  useEffect(() => {
-    try {
-      localStorage.setItem('mot-on', motOn ? '1' : '0');
-      localStorage.setItem('mot-min', String(motMin));
-    } catch {}
-    if (!motOn) return;
-    let i = 0;
-    const id = window.setInterval(() => {
-      const curT = UI_TEXT[langRef.current];
-      const msg = curT.motMsgs[i++ % curT.motMsgs.length];
-      triggerToast(curT.motReminderTitle, msg, 'bell');
-      try {
-        if (devNotifOn && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          new Notification(curT.appName, { body: msg });
-        }
-      } catch {}
-    }, motMin * 60000);
-    return () => window.clearInterval(id);
-  }, [motOn, motMin, devNotifOn]);
 
   const toggleDevNotif = async () => {
     const curT = UI_TEXT[langRef.current];
@@ -7136,8 +7283,26 @@ export default function App() {
                     filteredHistory.map((h, i) => {
                       const st: HistoryStatus = h.status || 'completed';
                       const isIssue = st !== 'completed';
+                      const isOpenable = st === 'completed';
                       return (
-                        <div key={h.id} className={`q ${h.fresh && i === 0 ? 'new' : ''}`}>
+                        <div
+                          key={h.id}
+                          className={`q ${h.fresh && i === 0 ? 'new' : ''} ${isOpenable ? 'q-openable' : ''}`}
+                          role={isOpenable ? 'button' : undefined}
+                          tabIndex={isOpenable ? 0 : undefined}
+                          aria-label={isOpenable ? `${t.historyOpenAria}: ${lang === 'en' && h.enName ? h.enName : h.n}` : undefined}
+                          onClick={isOpenable ? () => void handleOpenHistoryItem(h) : undefined}
+                          onKeyDown={
+                            isOpenable
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    void handleOpenHistoryItem(h);
+                                  }
+                                }
+                              : undefined
+                          }
+                        >
                           <div className="n" style={{ flex: 1, minWidth: 0 }}>
                             <div className="hist-thumb" aria-hidden="true">
                               {h.thumb ? (
@@ -7152,6 +7317,11 @@ export default function App() {
                                 <ImageIcon size={20} strokeWidth={2} />
                               ) : (
                                 <EmojiIcon name={h.a ? 'music' : 'video'} size={20} />
+                              )}
+                              {isOpenable && !h.isImage && (
+                                <span className="hist-play-badge">
+                                  <Play size={11} fill="currentColor" strokeWidth={2.2} />
+                                </span>
                               )}
                             </div>
                             <div style={{ minWidth: 0, flex: 1 }}>
@@ -7545,63 +7715,25 @@ export default function App() {
 
               {/* Sub-page: Notifications */}
               {hSub === 'notif' && (
-                <>
-                  <div className="card">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-                      <b>{t.motivationalNotifications}</b>
-                      <button
-                        type="button"
-                        className={`swt ${motOn ? 'on' : ''}`}
-                        role="switch"
-                        aria-checked={motOn}
-                        onClick={() => setMotOn((v) => !v)}
-                      >
-                        <i></i>
-                      </button>
-                    </div>
-                    <div className="sub" style={{ marginTop: '6px' }}>
-                      {t.motivationalDesc}
-                    </div>
-                    {motOn && (
-                      <>
-                        <div className="sub" style={{ marginTop: '12px' }}>
-                          {t.notifInterval}
-                        </div>
-                        <div className="chips" style={{ margin: '8px 0 0' }}>
-                          {t.motIntervals.map(([m, label]) => (
-                            <button
-                              key={m}
-                              type="button"
-                              className={`chip ${motMin === m ? 'on' : ''}`}
-                              onClick={() => setMotMin(m)}
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
-                      </>
-                    )}
+                <div className="card">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                    <b>{t.showDeviceNotif}</b>
+                    <button
+                      type="button"
+                      className={`swt ${devNotifOn ? 'on' : ''}`}
+                      role="switch"
+                      aria-checked={devNotifOn}
+                      onClick={toggleDevNotif}
+                    >
+                      <i></i>
+                    </button>
                   </div>
-                  <div className="card">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-                      <b>{t.showDeviceNotif}</b>
-                      <button
-                        type="button"
-                        className={`swt ${devNotifOn ? 'on' : ''}`}
-                        role="switch"
-                        aria-checked={devNotifOn}
-                        onClick={toggleDevNotif}
-                      >
-                        <i></i>
-                      </button>
+                  {devNotifMsg && (
+                    <div className="sub" style={{ marginTop: '8px' }}>
+                      {devNotifMsg}
                     </div>
-                    {devNotifMsg && (
-                      <div className="sub" style={{ marginTop: '8px' }}>
-                        {devNotifMsg}
-                      </div>
-                    )}
-                  </div>
-                </>
+                  )}
+                </div>
               )}
 
               {/* Sub-page: Link Account (Sign in / Create account + Sync with Google) */}
@@ -8029,7 +8161,7 @@ export default function App() {
                     <span>{t.notificationsTitle}</span>
                   </span>
                   <span className="v">
-                    {motOn ? <span style={{ color: 'var(--ok)' }}>{t.notifOnBadge}</span> : ''}
+                    {devNotifOn ? <span style={{ color: 'var(--ok)' }}>{t.notifOnBadge}</span> : ''}
                     <span style={{ display: 'inline-flex', transform: rowChevronTransform }}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M6 9l6 6 6-6" />
@@ -8141,6 +8273,8 @@ export default function App() {
                             'mot-min',
                             'dev-notif',
                             'dl-history-v1',
+                            'tanzeelati-last-video-q',
+                            'tanzeelati-last-audio-q',
                           ].forEach((k) => localStorage.removeItem(k));
                         } catch {}
                         setHistory([]);
@@ -9410,6 +9544,93 @@ export default function App() {
             >
               <Download size={22} strokeWidth={2.4} />
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* --- History Web Media Preview Sheet --- */}
+      {historyPreviewItem && (
+        <div
+          className="sheet-backdrop"
+          style={{ zIndex: 185 }}
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setHistoryPreviewItem(null)}
+        >
+          <div
+            className="sheet-container"
+            onClick={(e) => e.stopPropagation()}
+            dir={lang === 'ar' ? 'rtl' : 'ltr'}
+          >
+            <div className="sheet-handle"></div>
+            <div className="sheet-head">
+              <div className="sheet-head-brand">
+                <div className="sheet-brand-badge" aria-hidden="true">
+                  <EmojiIcon
+                    name={historyPreviewItem.entry.isImage ? 'sparkles' : historyPreviewItem.entry.a ? 'music' : 'video'}
+                    size={20}
+                  />
+                </div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="sheet-meta-kicker">
+                    {[historyPreviewItem.entry.platform, historyPreviewItem.entry.sizeText]
+                      .filter(Boolean)
+                      .join(' · ') || t.historyTitle}
+                  </div>
+                  <b
+                    style={{
+                      fontSize: '15px',
+                      display: 'block',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {lang === 'en' && historyPreviewItem.entry.enName
+                      ? historyPreviewItem.entry.enName
+                      : historyPreviewItem.entry.n}
+                  </b>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="ghost sheet-close"
+                aria-label={t.close}
+                title={t.close}
+                onClick={() => setHistoryPreviewItem(null)}
+              >
+                <X size={19} strokeWidth={2.4} />
+              </button>
+            </div>
+
+            <div className="wa-preview-box">
+              {historyPreviewItem.loading ? (
+                <Loader2 size={28} className="spin" />
+              ) : historyPreviewItem.entry.isImage && historyPreviewItem.streamUrl ? (
+                <img src={historyPreviewItem.streamUrl} alt={historyPreviewItem.entry.n} />
+              ) : historyPreviewItem.entry.a && historyPreviewItem.streamUrl ? (
+                <div className="hist-audio-player">
+                  {historyPreviewItem.entry.thumb && (
+                    <img
+                      src={historyPreviewItem.entry.thumb}
+                      alt={historyPreviewItem.entry.n}
+                      referrerPolicy="no-referrer"
+                    />
+                  )}
+                  <audio src={historyPreviewItem.streamUrl} controls autoPlay style={{ width: '100%' }} />
+                </div>
+              ) : historyPreviewItem.streamUrl ? (
+                <video
+                  src={historyPreviewItem.streamUrl}
+                  poster={historyPreviewItem.entry.thumb}
+                  controls
+                  autoPlay
+                  playsInline
+                />
+              ) : (
+                <EmojiIcon name={historyPreviewItem.entry.a ? 'music' : 'video'} size={42} />
+              )}
+            </div>
           </div>
         </div>
       )}

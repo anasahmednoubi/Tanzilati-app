@@ -2211,6 +2211,7 @@ button.ghost.danger:hover:not(:disabled) {
 }
 
 .hist-thumb {
+  position: relative;
   width: 52px;
   height: 38px;
   border-radius: 10px;
@@ -2220,6 +2221,52 @@ button.ghost.danger:hover:not(:disabled) {
   border: 1px solid var(--line);
   display: grid;
   place-items: center;
+}
+
+.hist-play-badge {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.34);
+  color: #fff;
+  pointer-events: none;
+  transition: background 0.16s ease;
+}
+
+.q.q-openable {
+  cursor: pointer;
+  border-radius: 12px;
+  padding-inline: 8px;
+  margin-inline: -8px;
+  transition: background 0.15s ease;
+}
+
+.q.q-openable:hover,
+.q.q-openable:focus-visible {
+  background: var(--accbg);
+  outline: none;
+}
+
+.q.q-openable:hover .hist-play-badge {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.hist-audio-player {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+}
+
+.hist-audio-player img {
+  width: 140px;
+  height: 140px;
+  object-fit: cover;
+  border-radius: 16px;
+  border: 1px solid var(--line);
 }
 
 .hist-thumb img {

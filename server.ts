@@ -1227,10 +1227,17 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
     )
   ).sort((a, b) => b - a);
 
+  const isH264 = (f: any) => /^(avc1|h264)/i.test(String(f.vcodec || ''));
   const pickNearest = (maxH: number) =>
     formats
       .filter((f) => f.vcodec && f.vcodec !== 'none' && (f.height || 0) <= maxH)
-      .sort((a, b) => (b.height || 0) - (a.height || 0) || (b.tbr || 0) - (a.tbr || 0))[0];
+      .sort(
+        (a, b) =>
+          (b.height || 0) - (a.height || 0) ||
+          Number(isH264(b)) - Number(isH264(a)) ||
+          (Number(b.fps) || 0) - (Number(a.fps) || 0) ||
+          (b.tbr || 0) - (a.tbr || 0)
+      )[0];
 
   const estimateForHeight = (h: number): { sizeText: string; sizeBytes?: number } => {
     const f = pickNearest(h);
@@ -1736,7 +1743,11 @@ async function resolveYouTubeViaInnerTube(
           .sort((a: any, b: any) => {
             const ta = Number(a.width) > 0 && Number(a.height) > 0 ? Math.min(Number(a.width), Number(a.height)) : Number(a.height) || 0;
             const tb = Number(b.width) > 0 && Number(b.height) > 0 ? Math.min(Number(b.width), Number(b.height)) : Number(b.height) || 0;
-            return tb - ta;
+            return (
+              tb - ta ||
+              (Number(b.fps) || 0) - (Number(a.fps) || 0) ||
+              (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0)
+            );
           });
 
         for (const f of h264Adaptive) {
@@ -2204,7 +2215,17 @@ function parseFacebookDashManifest(html: string): {
             bestAudio = { url: baseUrl, score: audioScore };
           }
         } else if (repIsVideo) {
-          const score = height * 100_000 + bw;
+          const frMatch = repAttrs.match(/frameRate=["']([\d./]+)["']/i)?.[1] || '';
+          let fps = 0;
+          if (frMatch) {
+            if (frMatch.includes('/')) {
+              const [num, den] = frMatch.split('/').map(Number);
+              if (den > 0) fps = Math.round(num / den);
+            } else {
+              fps = Math.round(Number(frMatch) || 0);
+            }
+          }
+          const score = height * 100_000_000 + fps * 1_000_000 + bw;
           if (/avc1/i.test(codecs)) {
             if (!bestAvcVideo || score > bestAvcVideo.score) {
               bestAvcVideo = { url: baseUrl, score };
@@ -4277,11 +4298,18 @@ async function processDownloadJob(
         const h = parseInt(qualityKey, 10);
         if (Number.isFinite(h) && h > 0) {
           a.push(
+            '-S',
+            `vcodec:h264,res:${h},fps,acodec:aac,ext:mp4:m4a`,
             '-f',
-            `bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b`
+            `bv*[height<=${h}][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=${h}][ext=mp4]+ba[ext=m4a]/b[height<=${h}][ext=mp4]/bv*[height<=${h}]+ba/b`
           );
         } else {
-          a.push('-f', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b');
+          a.push(
+            '-S',
+            'vcodec:h264,fps,acodec:aac,ext:mp4:m4a',
+            '-f',
+            'bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b'
+          );
         }
         a.push('--merge-output-format', 'mp4');
       } else {

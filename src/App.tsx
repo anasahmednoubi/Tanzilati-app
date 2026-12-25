@@ -17,11 +17,13 @@ import {
   EyeOff,
   Film,
   FolderOpen,
+  Globe,
   Image as ImageIcon,
   LayoutGrid,
   Link2,
   ListPlus,
   Loader2,
+  MoreVertical,
   Music,
   Pause,
   Pencil,
@@ -169,6 +171,108 @@ const inferPlatformLabel = (rawUrl: string): string => {
   if (lower.includes('soundcloud')) return 'SoundCloud';
   if (lower.includes('vimeo.com')) return 'Vimeo';
   return 'Web';
+};
+
+type PlatformKey =
+  | 'youtube'
+  | 'tiktok'
+  | 'instagram'
+  | 'facebook'
+  | 'x'
+  | 'threads'
+  | 'reddit'
+  | 'pinterest'
+  | 'soundcloud'
+  | 'vimeo'
+  | 'whatsapp'
+  | 'web';
+
+const resolvePlatformKey = (platform?: string, rawUrl?: string): PlatformKey => {
+  const hay = `${platform || ''} ${rawUrl || ''}`.toLowerCase();
+  if (hay.includes('youtube') || hay.includes('youtu.be') || hay.includes('يوتيوب')) return 'youtube';
+  if (hay.includes('tiktok') || hay.includes('تيك توك')) return 'tiktok';
+  if (hay.includes('instagram') || hay.includes('instagr.am') || hay.includes('إنستغرام') || hay.includes('انستجرام')) return 'instagram';
+  if (hay.includes('facebook') || hay.includes('fb.watch') || hay.includes('fb.com') || hay.includes('fb.me') || hay.includes('فيسبوك')) return 'facebook';
+  if (hay.includes('twitter') || hay.includes('x.com') || /\bx\b/.test((platform || '').toLowerCase()) || hay.includes('منصة x')) return 'x';
+  if (hay.includes('threads')) return 'threads';
+  if (hay.includes('reddit') || hay.includes('redd.it') || hay.includes('ريديت')) return 'reddit';
+  if (hay.includes('pinterest') || hay.includes('pin.it')) return 'pinterest';
+  if (hay.includes('soundcloud') || hay.includes('ساوند كلاود')) return 'soundcloud';
+  if (hay.includes('vimeo')) return 'vimeo';
+  if (hay.includes('whatsapp') || hay.includes('واتساب')) return 'whatsapp';
+  return 'web';
+};
+
+const PlatformBadgeIcon: React.FC<{ platform?: string; sourceUrl?: string }> = ({
+  platform,
+  sourceUrl,
+}) => {
+  const key = resolvePlatformKey(platform, sourceUrl);
+  const label =
+    platform ||
+    (sourceUrl ? inferPlatformLabel(sourceUrl) : key === 'web' ? 'Web' : key);
+
+  return (
+    <span
+      className={`hist-plat-badge is-${key}`}
+      title={label}
+      aria-label={label}
+    >
+      {key === 'youtube' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+          <path d="M9.5 7.5v9l7.5-4.5-7.5-4.5z" />
+        </svg>
+      ) : key === 'tiktok' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+          <path d="M16.5 6.2a4.6 4.6 0 0 0 3 1.2v2.9a7.3 7.3 0 0 1-3-.7v5.2a5.5 5.5 0 1 1-4.8-5.4v3a2.6 2.6 0 1 0 1.9 2.5V3.5h2.9v2.7z" />
+        </svg>
+      ) : key === 'instagram' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.3" aria-hidden="true">
+          <rect x="4" y="4" width="16" height="16" rx="4.5" />
+          <circle cx="12" cy="12" r="3.4" />
+          <circle cx="16.8" cy="7.2" r="0.9" fill="currentColor" stroke="none" />
+        </svg>
+      ) : key === 'facebook' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+          <path d="M13.8 20v-7.1h2.4l.4-2.8h-2.8V8.3c0-.8.2-1.4 1.4-1.4h1.5V4.4c-.3 0-1.2-.1-2.2-.1-2.2 0-3.7 1.3-3.7 3.8v2H8.4v2.8h2.4V20h3z" />
+        </svg>
+      ) : key === 'x' ? (
+        <svg viewBox="0 0 24 24" width="10.5" height="10.5" fill="currentColor" aria-hidden="true">
+          <path d="M18.2 4h2.6l-5.7 6.5 6.7 9.5h-5.2l-4.1-5.6L7.6 20H5l6.1-7L4.7 4H10l3.7 5.1L18.2 4zm-.9 14.4h1.4L9.2 5.5H7.7l9.6 12.9z" />
+        </svg>
+      ) : key === 'threads' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+          <path d="M16.6 12c0 2.7-1.6 4.4-4 4.4-2.1 0-3.4-1.2-3.4-2.8 0-1.7 1.4-2.7 3.6-2.7 1.2 0 2.4.2 3.4.7-.2-2.6-1.5-4.1-4.1-4.1-1.9 0-3.3.7-4.2 1.8" />
+          <path d="M18.5 11.4c-.3-4.6-3.1-7.4-6.9-7.4-4.1 0-7.1 3.2-7.1 8s3 8 7.3 8c2.6 0 4.6-1 5.9-2.8" />
+        </svg>
+      ) : key === 'reddit' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+          <circle cx="12" cy="13.5" r="5.5" />
+          <circle cx="9.8" cy="13" r="1" fill="#FF4500" />
+          <circle cx="14.2" cy="13" r="1" fill="#FF4500" />
+          <path d="M12 8l1.2-3.5 3 .8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ) : key === 'pinterest' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+          <path d="M12 4a8 8 0 0 0-3 15.4l.7-2.8-.6-1.8c0-1.7 1-2.9 2.1-2.9.9 0 1.3.7 1.3 1.5 0 .9-.6 2.3-.9 3.5-.3 1.1.5 1.9 1.6 1.9 1.9 0 3.3-2 3.3-4.9 0-2.5-1.8-4.3-4.4-4.3-3 0-4.8 2.2-4.8 4.6 0 .9.3 1.9.8 2.4-.1.5-.3 1.4-.4 1.6-.6-.3-1.4-1.4-1.4-3.3 0-3.3 2.4-6.4 7-6.4 3.7 0 6.5 2.6 6.5 6.1 0 3.7-2.3 6.6-5.5 6.6-1.1 0-2.1-.6-2.5-1.2l-.7 2.5A8 8 0 1 0 12 4z" />
+        </svg>
+      ) : key === 'soundcloud' ? (
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+          <path d="M4 14v-3M7.5 16V9.5M11 16V7.5M14.5 16V8.5M18 16v-3.5" />
+        </svg>
+      ) : key === 'vimeo' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+          <path d="M19.8 8.7c-.1 1.9-1.4 4.4-3.9 7.6-2.6 3.3-4.8 5-6.6 5-1.1 0-2-.9-2.8-2.9l-1.5-5.6c-.6-2-1.2-3-1.8-3-.1 0-.6.3-1.4.8L1 9.5c.9-.8 1.8-1.6 2.7-2.4 1.2-1 2.1-1.6 2.7-1.6 1.4-.1 2.3.8 2.6 2.8.4 2.2.6 3.5.7 4 .4 1.9.9 2.8 1.4 2.8.4 0 1-.6 1.8-1.9.8-1.3 1.2-2.2 1.3-2.9.1-1.1-.3-1.6-1.3-1.6-.5 0-.9.1-1.4.3.9-3 2.7-4.5 5.2-4.4 1.9.1 2.8 1.3 2.7 3.7z" />
+        </svg>
+      ) : key === 'whatsapp' ? (
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M20 11.5a8 8 0 0 1-11.8 7l-4.2 1.1 1.2-4A8 8 0 1 1 20 11.5z" />
+        </svg>
+      ) : (
+        <Globe size={11} strokeWidth={2.3} aria-hidden="true" />
+      )}
+    </span>
+  );
 };
 
 type HistoryStatus = 'completed' | 'failed' | 'cancelled' | 'paused';
@@ -1515,6 +1619,26 @@ export default function App() {
     return (d.getDate() + d.getHours()) % 6;
   });
   const [historyFilter, setHistoryFilter] = useState<'all' | 'completed' | 'issues'>('all');
+  const [openHistMenuId, setOpenHistMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!openHistMenuId) return;
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || !target.closest('.q-menu-wrap')) {
+        setOpenHistMenuId(null);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenHistMenuId(null);
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [openHistMenuId]);
 
   // History List (persisted)
   const [history, setHistory] = useState<HistoryEntry[]>(() => {
@@ -3209,6 +3333,7 @@ export default function App() {
     const isForward = tabOrder.indexOf(nextTab) > tabOrder.indexOf(curTab);
     const dir = lang === 'ar' ? (isForward ? 'in-l' : 'in-r') : isForward ? 'in-r' : 'in-l';
     setTabDirection(dir);
+    setOpenHistMenuId(null);
     setCurTab(nextTab);
     if (nextTab === 'H') setHSub(null);
     if (nextTab === 'S' && Capacitor.isNativePlatform()) {
@@ -7349,10 +7474,12 @@ export default function App() {
                       const isIssue = st !== 'completed';
                       const isOpenable = st === 'completed';
                       const safeLink = safeHttpUrl(h.sourceUrl);
+                      const isMenuOpen = openHistMenuId === h.id;
+                      const openMenuUp = filteredHistory.length >= 2 && i >= filteredHistory.length - 1;
                       return (
                         <div
                           key={h.id}
-                          className={`q ${h.fresh && i === 0 ? 'new' : ''} ${isOpenable ? 'q-openable' : ''} ${safeLink ? 'q-has-link' : ''}`}
+                          className={`q ${h.fresh && i === 0 ? 'new' : ''} ${isOpenable ? 'q-openable' : ''} ${isMenuOpen ? 'menu-open' : ''}`}
                           role={isOpenable ? 'button' : undefined}
                           tabIndex={isOpenable ? 0 : undefined}
                           aria-label={isOpenable ? `${t.historyOpenAria}: ${lang === 'en' && h.enName ? h.enName : h.n}` : undefined}
@@ -7371,25 +7498,28 @@ export default function App() {
                         >
                           <div className="q-main-row">
                             <div className="n" style={{ flex: 1, minWidth: 0 }}>
-                              <div className="hist-thumb" aria-hidden="true">
-                                {h.thumb ? (
-                                  <img
-                                    src={h.thumb}
-                                    alt={h.n}
-                                    referrerPolicy="no-referrer"
-                                    loading="lazy"
-                                    decoding="async"
-                                  />
-                                ) : h.isImage ? (
-                                  <ImageIcon size={20} strokeWidth={2} />
-                                ) : (
-                                  <EmojiIcon name={h.a ? 'music' : 'video'} size={20} />
-                                )}
-                                {isOpenable && !h.isImage && (
-                                  <span className="hist-play-badge">
-                                    <Play size={11} fill="currentColor" strokeWidth={2.2} />
-                                  </span>
-                                )}
+                              <div className="hist-thumb-wrap">
+                                <div className="hist-thumb" aria-hidden="true">
+                                  {h.thumb ? (
+                                    <img
+                                      src={h.thumb}
+                                      alt={h.n}
+                                      referrerPolicy="no-referrer"
+                                      loading="lazy"
+                                      decoding="async"
+                                    />
+                                  ) : h.isImage ? (
+                                    <ImageIcon size={20} strokeWidth={2} />
+                                  ) : (
+                                    <EmojiIcon name={h.a ? 'music' : 'video'} size={20} />
+                                  )}
+                                  {isOpenable && !h.isImage && (
+                                    <span className="hist-play-badge">
+                                      <Play size={11} fill="currentColor" strokeWidth={2.2} />
+                                    </span>
+                                  )}
+                                </div>
+                                <PlatformBadgeIcon platform={h.platform} sourceUrl={h.sourceUrl} />
                               </div>
                               <div style={{ minWidth: 0, flex: 1 }}>
                                 <div
@@ -7402,16 +7532,30 @@ export default function App() {
                                 >
                                   {renderFileName(lang === 'en' && h.enName ? h.enName : h.n)}
                                 </div>
-                                {(h.platform || h.sizeText) && (
-                                  <div
-                                    className="sub"
-                                    style={{
-                                      fontSize: '12px',
-                                      marginTop: '2px',
-                                      fontVariantNumeric: 'tabular-nums',
-                                    }}
-                                  >
-                                    {[h.platform, h.sizeText].filter(Boolean).join(' · ')}
+                                {(safeLink || h.sizeText) && (
+                                  <div className="sub q-sub-meta">
+                                    {safeLink && (
+                                      <a
+                                        className="q-sub-link"
+                                        href={safeLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        dir="ltr"
+                                        aria-label={t.historyOpenLinkAria}
+                                        title={safeLink}
+                                        onClick={(e) => e.stopPropagation()}
+                                        onKeyDown={(e) => e.stopPropagation()}
+                                      >
+                                        <Link2 size={11.5} strokeWidth={2.2} />
+                                        <span>{formatShortLinkUrl(safeLink)}</span>
+                                      </a>
+                                    )}
+                                    {safeLink && h.sizeText && (
+                                      <span className="q-sub-sep" aria-hidden="true">·</span>
+                                    )}
+                                    {h.sizeText && (
+                                      <span className="q-sub-size">{h.sizeText}</span>
+                                    )}
                                   </div>
                                 )}
                                 {st === 'failed' && h.errorMsg && (
@@ -7419,97 +7563,114 @@ export default function App() {
                                 )}
                               </div>
                             </div>
-                            <div className="q-status-side">
+                            <div
+                              className="q-status-side"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
                               {st === 'completed' ? (
                                 <span className="s">
-                                  <EmojiIcon name="check" size={15} />
+                                  <EmojiIcon name="check" size={14} />
                                   <span>{t.completedBadge}</span>
                                 </span>
                               ) : st === 'paused' ? (
                                 <span className="s is-paused">
-                                  <Pause size={14} strokeWidth={2.3} />
+                                  <Pause size={13} strokeWidth={2.3} />
                                   <span>{t.historyPausedBadge}</span>
                                 </span>
                               ) : st === 'cancelled' ? (
                                 <span className="s is-stopped">
-                                  <Ban size={14} strokeWidth={2.2} />
+                                  <Ban size={13} strokeWidth={2.2} />
                                   <span>{t.historyStoppedBadge}</span>
                                 </span>
                               ) : (
                                 <span className="s is-failed">
-                                  <AlertTriangle size={14} strokeWidth={2.2} />
+                                  <AlertTriangle size={13} strokeWidth={2.2} />
                                   <span>{t.historyFailedBadge}</span>
                                 </span>
                               )}
-                              {isIssue && safeLink && (
+
+                              <div className="q-menu-wrap">
                                 <button
                                   type="button"
-                                  className="ghost q-item-action retry"
-                                  aria-label={t.historyRetryBtn}
-                                  title={t.historyRetryBtn}
+                                  className={`q-menu-trigger ${isMenuOpen ? 'on' : ''}`}
+                                  aria-label={t.historyMoreActionsAria}
+                                  title={t.historyMoreActionsAria}
+                                  aria-haspopup="menu"
+                                  aria-expanded={isMenuOpen}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleRetryHistoryItem(h);
+                                    setOpenHistMenuId((prev) => (prev === h.id ? null : h.id));
                                   }}
                                 >
-                                  <RotateCcw size={15} strokeWidth={2.2} />
+                                  <MoreVertical size={17} strokeWidth={2.2} />
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                className="ghost q-item-action danger"
-                                aria-label={t.historyRemoveBtn}
-                                title={t.historyRemoveBtn}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleRemoveHistoryItem(h.id);
-                                }}
-                              >
-                                <Trash2 size={15} strokeWidth={2.1} />
-                              </button>
-                            </div>
-                          </div>
-                          {safeLink && (
-                            <div
-                              className="q-link-row"
-                              onClick={(e) => e.stopPropagation()}
-                              onKeyDown={(e) => e.stopPropagation()}
-                            >
-                              <a
-                                className="q-link-url"
-                                href={safeLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                dir="ltr"
-                                aria-label={t.historyOpenLinkAria}
-                                title={safeLink}
-                              >
-                                <Link2 size={13} strokeWidth={2.2} />
-                                <span>{formatShortLinkUrl(safeLink)}</span>
-                              </a>
-                              <div className="q-link-actions">
-                                <button
-                                  type="button"
-                                  className="q-link-btn icon-only"
-                                  aria-label={t.historyCopyLinkBtn}
-                                  title={t.historyCopyLinkBtn}
-                                  onClick={() => void handleCopyHistoryUrl(safeLink)}
-                                >
-                                  <Copy size={13} strokeWidth={2.2} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="q-link-btn primary"
-                                  aria-label={t.historyRedownloadBtn}
-                                  title={t.historyRedownloadBtn}
-                                  onClick={() => handleLoadHistoryUrl(h)}
-                                >
-                                  <Download size={12.5} strokeWidth={2.4} />
-                                  <span>{t.historyRedownloadBtn}</span>
-                                </button>
+
+                                {isMenuOpen && (
+                                  <div
+                                    className={`q-dropdown ${openMenuUp ? 'open-up' : ''}`}
+                                    role="menu"
+                                  >
+                                    {isIssue && safeLink && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="q-dropdown-item"
+                                        onClick={() => {
+                                          setOpenHistMenuId(null);
+                                          handleRetryHistoryItem(h);
+                                        }}
+                                      >
+                                        <RotateCcw size={15} strokeWidth={2.2} />
+                                        <span>{t.historyRetryBtn}</span>
+                                      </button>
+                                    )}
+                                    {safeLink && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="q-dropdown-item is-accent"
+                                        onClick={() => {
+                                          setOpenHistMenuId(null);
+                                          handleLoadHistoryUrl(h);
+                                        }}
+                                      >
+                                        <Download size={15} strokeWidth={2.2} />
+                                        <span>{t.historyRedownloadBtn}</span>
+                                      </button>
+                                    )}
+                                    {safeLink && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="q-dropdown-item"
+                                        onClick={() => {
+                                          setOpenHistMenuId(null);
+                                          void handleCopyHistoryUrl(safeLink);
+                                        }}
+                                      >
+                                        <Copy size={15} strokeWidth={2.1} />
+                                        <span>{t.historyCopyLinkBtn}</span>
+                                      </button>
+                                    )}
+                                    {safeLink && <div className="q-dropdown-sep" role="separator" />}
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="q-dropdown-item is-danger"
+                                      onClick={() => {
+                                        setOpenHistMenuId(null);
+                                        handleRemoveHistoryItem(h.id);
+                                      }}
+                                    >
+                                      <Trash2 size={15} strokeWidth={2.1} />
+                                      <span>{t.historyDeleteShort}</span>
+                                    </button>
+                                  </div>
+                                )}
                               </div>
                             </div>
-                          )}
+                          </div>
                         </div>
                       );
                     })

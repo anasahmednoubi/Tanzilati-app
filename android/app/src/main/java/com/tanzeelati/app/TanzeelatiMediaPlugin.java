@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -10108,6 +10109,83 @@ public class TanzeelatiMediaPlugin extends Plugin {
         out.put("ok", false);
         out.put("error", "NO_PLAYER");
         call.resolve(out);
+    }
+
+    @PluginMethod
+    public void shareSavedMedia(PluginCall call) {
+        String rawUri = call.getString("uri", "");
+        String savedPath = call.getString("savedPath", "");
+        String filename = call.getString("filename", "");
+        String mimeType = call.getString("mimeType", "");
+        String chooserTitle = call.getString("chooserTitle", "");
+        boolean isAudio = Boolean.TRUE.equals(call.getBoolean("isAudio", false));
+        boolean isImage = Boolean.TRUE.equals(call.getBoolean("isImage", false));
+
+        Context ctx = safeContext();
+        String effMime = (mimeType != null && !mimeType.trim().isEmpty())
+            ? mimeType.trim()
+            : inferMediaMimeFromName(filename, isAudio, isImage);
+
+        Uri targetUri = resolveSavedMediaUri(ctx, rawUri, savedPath, filename, isAudio, isImage);
+        if (targetUri == null) {
+            JSObject out = new JSObject();
+            out.put("ok", false);
+            out.put("error", "FILE_NOT_FOUND");
+            call.resolve(out);
+            return;
+        }
+
+        String wildcardMime = isImage ? "image/*" : isAudio ? "audio/*" : "video/*";
+        String cleanChooser = (chooserTitle != null && !chooserTitle.trim().isEmpty())
+            ? chooserTitle.trim()
+            : (filename != null && !filename.trim().isEmpty() ? filename.trim() : "Share");
+
+        Activity activity = getActivity();
+        if (activity == null) {
+            JSObject out = new JSObject();
+            out.put("ok", false);
+            out.put("error", "NO_ACTIVITY");
+            call.resolve(out);
+            return;
+        }
+
+        String[] mimesToTry = effMime.equals(wildcardMime)
+            ? new String[] { effMime }
+            : new String[] { effMime, wildcardMime };
+
+        activity.runOnUiThread(() -> {
+            for (String mime : mimesToTry) {
+                try {
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType(mime);
+                    sendIntent.putExtra(Intent.EXTRA_STREAM, targetUri);
+                    if (filename != null && !filename.trim().isEmpty()) {
+                        sendIntent.putExtra(Intent.EXTRA_TITLE, filename.trim());
+                        sendIntent.putExtra(Intent.EXTRA_SUBJECT, filename.trim());
+                    }
+                    sendIntent.setClipData(ClipData.newRawUri(cleanChooser, targetUri));
+                    sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                    Intent chooser = Intent.createChooser(sendIntent, cleanChooser);
+                    chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    activity.startActivity(chooser);
+
+                    JSObject out = new JSObject();
+                    out.put("ok", true);
+                    out.put("uri", targetUri.toString());
+                    call.resolve(out);
+                    return;
+                } catch (ActivityNotFoundException ignored) {
+                    // Retry with wildcard MIME
+                } catch (Throwable ignored) {
+                    break;
+                }
+            }
+            JSObject out = new JSObject();
+            out.put("ok", false);
+            out.put("error", "NO_SHARE_APP");
+            call.resolve(out);
+        });
     }
 
     private static String inferCdnReferer(String urlStr) {

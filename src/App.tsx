@@ -388,8 +388,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.7';
-const APP_BUILD = 24;
+const APP_VERSION = '1.7.8';
+const APP_BUILD = 25;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -545,6 +545,15 @@ interface TanzeelatiMediaPlugin {
     savedPath?: string;
     filename?: string;
     mimeType?: string;
+    isAudio?: boolean;
+    isImage?: boolean;
+  }): Promise<{ ok: boolean; uri?: string; error?: string }>;
+  shareSavedMedia(options: {
+    uri?: string;
+    savedPath?: string;
+    filename?: string;
+    mimeType?: string;
+    chooserTitle?: string;
     isAudio?: boolean;
     isImage?: boolean;
   }): Promise<{ ok: boolean; uri?: string; error?: string }>;
@@ -5363,6 +5372,93 @@ export default function App() {
     }
   };
 
+  const handleShareHistoryItem = async (item: HistoryEntry) => {
+    const curT = UI_TEXT[langRef.current];
+    const displayTitle = langRef.current === 'en' && item.enName ? item.enName : item.n;
+    const safeLink = safeHttpUrl(item.sourceUrl);
+    const isCompleted = (item.status || 'completed') === 'completed';
+
+    if (Capacitor.isNativePlatform()) {
+      if (isCompleted) {
+        try {
+          const res = await TanzeelatiMedia.shareSavedMedia({
+            uri: item.savedUri,
+            savedPath: item.savedPath,
+            filename: item.n,
+            mimeType: item.mimeType,
+            chooserTitle: curT.historyShareBtn,
+            isAudio: Boolean(item.a),
+            isImage: Boolean(item.isImage),
+          });
+          if (res?.ok) {
+            if (res.uri && res.uri !== item.savedUri) {
+              setHistory((prev) =>
+                prev.map((h) => (h.id === item.id ? { ...h, savedUri: res.uri } : h))
+              );
+            }
+            return;
+          }
+          if (safeLink) {
+            await TanzeelatiMedia.shareAppLink({
+              title: displayTitle,
+              text: displayTitle,
+              url: safeLink,
+              chooserTitle: curT.historyShareBtn,
+            });
+            return;
+          }
+          triggerToast(curT.historyShareErrorTitle, curT.historyShareNoFileBody, 'bell');
+          return;
+        } catch {
+          if (safeLink) {
+            try {
+              await TanzeelatiMedia.shareAppLink({
+                title: displayTitle,
+                text: displayTitle,
+                url: safeLink,
+                chooserTitle: curT.historyShareBtn,
+              });
+              return;
+            } catch {}
+          }
+          triggerToast(curT.historyShareErrorTitle, curT.historyShareNoFileBody, 'bell');
+          return;
+        }
+      }
+
+      if (safeLink) {
+        try {
+          await TanzeelatiMedia.shareAppLink({
+            title: displayTitle,
+            text: displayTitle,
+            url: safeLink,
+            chooserTitle: curT.historyShareBtn,
+          });
+        } catch {
+          triggerToast(curT.historyShareErrorTitle, curT.historyShareNoFileBody, 'bell');
+        }
+      } else {
+        triggerToast(curT.historyShareErrorTitle, curT.historyShareNoFileBody, 'bell');
+      }
+      return;
+    }
+
+    if (safeLink && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: displayTitle, url: safeLink });
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+
+    if (safeLink) {
+      await handleCopyHistoryUrl(safeLink);
+    } else {
+      triggerToast(curT.historyShareErrorTitle, curT.historyShareNoFileBody, 'bell');
+    }
+  };
+
   const handleRemoveHistoryItem = (entryId: string) => {
     setHistory((prev) => prev.filter((item) => item.id !== entryId));
   };
@@ -7611,6 +7707,20 @@ export default function App() {
                                     className={`q-dropdown ${openMenuUp ? 'open-up' : ''}`}
                                     role="menu"
                                   >
+                                    {(isOpenable || safeLink) && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        className="q-dropdown-item is-accent"
+                                        onClick={() => {
+                                          setOpenHistMenuId(null);
+                                          void handleShareHistoryItem(h);
+                                        }}
+                                      >
+                                        <Share2 size={15} strokeWidth={2.2} />
+                                        <span>{t.historyShareBtn}</span>
+                                      </button>
+                                    )}
                                     {isIssue && safeLink && (
                                       <button
                                         type="button"
@@ -7629,7 +7739,7 @@ export default function App() {
                                       <button
                                         type="button"
                                         role="menuitem"
-                                        className="q-dropdown-item is-accent"
+                                        className="q-dropdown-item"
                                         onClick={() => {
                                           setOpenHistMenuId(null);
                                           handleLoadHistoryUrl(h);
@@ -7653,7 +7763,7 @@ export default function App() {
                                         <span>{t.historyCopyLinkBtn}</span>
                                       </button>
                                     )}
-                                    {safeLink && <div className="q-dropdown-sep" role="separator" />}
+                                    {(isOpenable || safeLink) && <div className="q-dropdown-sep" role="separator" />}
                                     <button
                                       type="button"
                                       role="menuitem"

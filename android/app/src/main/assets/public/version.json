@@ -1,33 +1,33 @@
 {
-  "version": "1.7.7",
-  "build": 24,
-  "date": "2026-12-25",
-  "title": "تحديث 1.7.7: جولة تفاعلية جديدة، صوت أصلي، وروابط وحذف في السجل",
-  "title_ar": "تحديث 1.7.7: جولة تفاعلية جديدة، صوت أصلي، وروابط وحذف في السجل",
-  "title_en": "Update 1.7.7: Interactive Spotlight Tour, Original Audio & History Controls",
+  "version": "1.7.8",
+  "build": 25,
+  "date": "2026-12-26",
+  "title": "تحديث 1.7.8: مشاركة مباشرة من السجل، قائمة منظمة، وحركة أكثر سلاسة",
+  "title_ar": "تحديث 1.7.8: مشاركة مباشرة من السجل، قائمة منظمة، وحركة أكثر سلاسة",
+  "title_en": "Update 1.7.8: Direct History Sharing, Organized Menu & Smoother Motion",
   "features": [
-    "جولة تعريفية تفاعلية جديدة لكل تبويب تظهر تلقائياً عند أول تشغيل مع شريط تبويبات منزلق وأزرار سلسة وإطار إضاءة",
-    "إصلاح مشكلة تحميل الفيديوهات العربية بصوت إنجليزي مدبلج مع إعطاء الأولوية دائماً لمسار الصوت الأصلي",
-    "إضافة رابط المصدر الأصلي لكل فيديو وصوت في السجل مع خيارات الفتح والنسخ وإعادة التحميل بصيغة أو جودة أخرى",
-    "إضافة زر حذف مباشر لجميع عناصر السجل ومن داخل نافذة المعاينة",
-    "إمكانية إعادة تشغيل الجولة التعريفية في أي وقت من الإعدادات وتبديل اللغة والمظهر مباشرة في ختام الجولة",
-    "تحسين دمج الصور المصغرة داخل الملفات وتذكّر آخر جودة تم التحميل بها منفصلة لكل من الفيديو والصوت"
+    "إضافة خيار المشاركة المباشرة داخل القائمة المنسدلة لكل عنصر في السجل لمشاركة الفيديو أو الصوت أو الصورة مباشرة إلى أي تطبيق آخر",
+    "تنظيم عناصر السجل بقائمة منسدلة أنيقة تضم المشاركة، إعادة التحميل، نسخ الرابط، والحذف مع أيقونات واضحة لكل خيار",
+    "عرض رابط الفيديو أو الصوت مباشرة أسفل العنوان بدلاً من اسم التطبيق، مع إظهار أيقونة المنصة بوضوح بجانب الصورة المصغرة",
+    "ضبط انسيابية الحركة في تنقلات التبويبات والجولة التعريفية بتوقيت موحّد وانزلاق سلس نحو الشريط السفلي",
+    "إصلاح توسيط أيقونة الإغلاق وأسهم الرجوع داخل أزرار الجولة التعريفية وإزالة الحشو والظلال الزائدة",
+    "الحفاظ على جميع تحسينات الإصدار السابق: الصوت الأصلي للفيديوهات العربية، الجولة التفاعلية التلقائية، ودمج الصور المصغرة"
   ],
   "features_ar": [
-    "جولة تعريفية تفاعلية جديدة لكل تبويب تظهر تلقائياً عند أول تشغيل مع شريط تبويبات منزلق وأزرار سلسة وإطار إضاءة",
-    "إصلاح مشكلة تحميل الفيديوهات العربية بصوت إنجليزي مدبلج مع إعطاء الأولوية دائماً لمسار الصوت الأصلي",
-    "إضافة رابط المصدر الأصلي لكل فيديو وصوت في السجل مع خيارات الفتح والنسخ وإعادة التحميل بصيغة أو جودة أخرى",
-    "إضافة زر حذف مباشر لجميع عناصر السجل ومن داخل نافذة المعاينة",
-    "إمكانية إعادة تشغيل الجولة التعريفية في أي وقت من الإعدادات وتبديل اللغة والمظهر مباشرة في ختام الجولة",
-    "تحسين دمج الصور المصغرة داخل الملفات وتذكّر آخر جودة تم التحميل بها منفصلة لكل من الفيديو والصوت"
+    "إضافة خيار المشاركة المباشرة داخل القائمة المنسدلة لكل عنصر في السجل لمشاركة الفيديو أو الصوت أو الصورة مباشرة إلى أي تطبيق آخر",
+    "تنظيم عناصر السجل بقائمة منسدلة أنيقة تضم المشاركة، إعادة التحميل، نسخ الرابط، والحذف مع أيقونات واضحة لكل خيار",
+    "عرض رابط الفيديو أو الصوت مباشرة أسفل العنوان بدلاً من اسم التطبيق، مع إظهار أيقونة المنصة بوضوح بجانب الصورة المصغرة",
+    "ضبط انسيابية الحركة في تنقلات التبويبات والجولة التعريفية بتوقيت موحّد وانزلاق سلس نحو الشريط السفلي",
+    "إصلاح توسيط أيقونة الإغلاق وأسهم الرجوع داخل أزرار الجولة التعريفية وإزالة الحشو والظلال الزائدة",
+    "الحفاظ على جميع تحسينات الإصدار السابق: الصوت الأصلي للفيديوهات العربية، الجولة التفاعلية التلقائية، ودمج الصور المصغرة"
   ],
   "features_en": [
-    "New interactive per-tab spotlight tour shown on first launch with a fluid sliding tab bar, sculpted buttons, and glowing highlight frame",
-    "Fixed Arabic videos downloading with English auto-dubbed audio by prioritizing the original audio track across Android and Web",
-    "Added source links under every History item with one-tap open, copy, and re-download in a different format or quality",
-    "Added a direct delete button to all History items and inside the media preview sheet",
-    "Replay the guided tour anytime from Settings and switch language or theme live with sliding toggles at the end",
-    "Improved embedded cover art thumbnails and remembered last selected quality separately for video and audio"
+    "Added direct Share inside each History item's dropdown menu to send videos, audio, or images straight to any other app",
+    "Streamlined History items with a sleek dropdown menu containing Share, Re-download, Copy Link, and Delete with clear icons",
+    "Replaced platform text with the clickable source URL under each title and added crisp platform app badges next to thumbnails",
+    "Polished tab and onboarding tour transitions with unified spring easing and smooth gliding onto the bottom dock",
+    "Centered the close and back icons cleanly inside their circular buttons in the onboarding tour",
+    "Includes all previous improvements: original audio track priority for Arabic videos, interactive spotlight tour, and embedded thumbnails"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

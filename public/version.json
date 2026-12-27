@@ -1,33 +1,33 @@
 {
-  "version": "1.7.8",
-  "build": 25,
+  "version": "1.7.9",
+  "build": 26,
   "date": "2026-12-26",
-  "title": "تحديث 1.7.8: مشاركة مباشرة من السجل، قائمة منظمة، وحركة أكثر سلاسة",
-  "title_ar": "تحديث 1.7.8: مشاركة مباشرة من السجل، قائمة منظمة، وحركة أكثر سلاسة",
-  "title_en": "Update 1.7.8: Direct History Sharing, Organized Menu & Smoother Motion",
+  "title": "تحديث 1.7.9: تحميل قوائم تشغيل يوتيوب، تقسيم ذكي للملفات الطويلة، ونسبة تحميل حقيقية",
+  "title_ar": "تحديث 1.7.9: تحميل قوائم تشغيل يوتيوب، تقسيم ذكي للملفات الطويلة، ونسبة تحميل حقيقية",
+  "title_en": "Update 1.7.9: YouTube Playlists, Resilient Chunked Downloads & True Progress",
   "features": [
-    "إضافة خيار المشاركة المباشرة داخل القائمة المنسدلة لكل عنصر في السجل لمشاركة الفيديو أو الصوت أو الصورة مباشرة إلى أي تطبيق آخر",
-    "تنظيم عناصر السجل بقائمة منسدلة أنيقة تضم المشاركة، إعادة التحميل، نسخ الرابط، والحذف مع أيقونات واضحة لكل خيار",
-    "عرض رابط الفيديو أو الصوت مباشرة أسفل العنوان بدلاً من اسم التطبيق، مع إظهار أيقونة المنصة بوضوح بجانب الصورة المصغرة",
-    "ضبط انسيابية الحركة في تنقلات التبويبات والجولة التعريفية بتوقيت موحّد وانزلاق سلس نحو الشريط السفلي",
-    "إصلاح توسيط أيقونة الإغلاق وأسهم الرجوع داخل أزرار الجولة التعريفية وإزالة الحشو والظلال الزائدة",
-    "الحفاظ على جميع تحسينات الإصدار السابق: الصوت الأصلي للفيديوهات العربية، الجولة التفاعلية التلقائية، ودمج الصور المصغرة"
+    "إضافة تحميل قوائم تشغيل يوتيوب بالكامل مع البحث وتحديد الفيديوهات المطلوبة أو تحديد الكل واختيار صيغة فيديو أو صوت وجودتها",
+    "إظهار شريط تنبيه لفتح قائمة التشغيل مباشرة عند لصق رابط فيديو مرتبط بقائمة تشغيل يوتيوب",
+    "تطوير محرك التحميل المُجزّأ للفيديوهات والملفات الصوتية الطويلة بأجزاء آمنة (2–4 ميجابايت) لمنع تلف البيانات وتقليل أخطاء التحميل",
+    "إضافة 6 محاولات إعادة اتصال تلقائية بتدرّج زمني مع حفظ الأجزاء المحمّلة للاستكمال بدلاً من حذفها عند الانقطاع",
+    "تحسين تحميل الخادم عبر خيارات التجزئة وإعادة المحاولة التلقائية للملفات الكبيرة وتدفقات الوسائط",
+    "إصلاح شريط التحميل والنسبة المئوية لتبدأ دائماً من 0% وتعبر بدقة عن حجم البيانات المحمّلة فعلياً بدون قفزات وهمية"
   ],
   "features_ar": [
-    "إضافة خيار المشاركة المباشرة داخل القائمة المنسدلة لكل عنصر في السجل لمشاركة الفيديو أو الصوت أو الصورة مباشرة إلى أي تطبيق آخر",
-    "تنظيم عناصر السجل بقائمة منسدلة أنيقة تضم المشاركة، إعادة التحميل، نسخ الرابط، والحذف مع أيقونات واضحة لكل خيار",
-    "عرض رابط الفيديو أو الصوت مباشرة أسفل العنوان بدلاً من اسم التطبيق، مع إظهار أيقونة المنصة بوضوح بجانب الصورة المصغرة",
-    "ضبط انسيابية الحركة في تنقلات التبويبات والجولة التعريفية بتوقيت موحّد وانزلاق سلس نحو الشريط السفلي",
-    "إصلاح توسيط أيقونة الإغلاق وأسهم الرجوع داخل أزرار الجولة التعريفية وإزالة الحشو والظلال الزائدة",
-    "الحفاظ على جميع تحسينات الإصدار السابق: الصوت الأصلي للفيديوهات العربية، الجولة التفاعلية التلقائية، ودمج الصور المصغرة"
+    "إضافة تحميل قوائم تشغيل يوتيوب بالكامل مع البحث وتحديد الفيديوهات المطلوبة أو تحديد الكل واختيار صيغة فيديو أو صوت وجودتها",
+    "إظهار شريط تنبيه لفتح قائمة التشغيل مباشرة عند لصق رابط فيديو مرتبط بقائمة تشغيل يوتيوب",
+    "تطوير محرك التحميل المُجزّأ للفيديوهات والملفات الصوتية الطويلة بأجزاء آمنة (2–4 ميجابايت) لمنع تلف البيانات وتقليل أخطاء التحميل",
+    "إضافة 6 محاولات إعادة اتصال تلقائية بتدرّج زمني مع حفظ الأجزاء المحمّلة للاستكمال بدلاً من حذفها عند الانقطاع",
+    "تحسين تحميل الخادم عبر خيارات التجزئة وإعادة المحاولة التلقائية للملفات الكبيرة وتدفقات الوسائط",
+    "إصلاح شريط التحميل والنسبة المئوية لتبدأ دائماً من 0% وتعبر بدقة عن حجم البيانات المحمّلة فعلياً بدون قفزات وهمية"
   ],
   "features_en": [
-    "Added direct Share inside each History item's dropdown menu to send videos, audio, or images straight to any other app",
-    "Streamlined History items with a sleek dropdown menu containing Share, Re-download, Copy Link, and Delete with clear icons",
-    "Replaced platform text with the clickable source URL under each title and added crisp platform app badges next to thumbnails",
-    "Polished tab and onboarding tour transitions with unified spring easing and smooth gliding onto the bottom dock",
-    "Centered the close and back icons cleanly inside their circular buttons in the onboarding tour",
-    "Includes all previous improvements: original audio track priority for Arabic videos, interactive spotlight tour, and embedded thumbnails"
+    "Added full YouTube playlist downloading with search, individual video checkboxes, Select All / Deselect All, and Video/Audio quality selection",
+    "Added a one-tap banner to open the full playlist whenever a YouTube watch URL belongs to a playlist",
+    "Upgraded chunked downloading for long videos and audio (2-4 MB atomic chunks) to prevent corrupt bytes and reduce download failures",
+    "Added 6x exponential backoff retries with partial-file preservation so interrupted downloads resume instead of restarting from scratch",
+    "Hardened server yt-dlp downloads with chunk-size, retry, backoff, and concurrent fragment flags",
+    "Fixed download progress bars and percentages to start strictly at 0% and reflect real downloaded bytes with no artificial jumps"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

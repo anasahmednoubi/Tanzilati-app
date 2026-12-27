@@ -2218,7 +2218,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
                 // If stream URLs weren't supplied, resolve them natively on device
                 if ((isAudio && resolvedAudioUrl.isEmpty() && resolvedVideoUrl.isEmpty()) || (!isAudio && resolvedVideoUrl.isEmpty())) {
-                    if (!resume) emitProgress(jobId, "downloading", 4, null, null);
+                    if (!resume) emitProgress(jobId, "downloading", 0, null, null);
                     JSObject fresh = resolveMediaInternal(sourcePageUrl);
                     if (fresh != null) {
                         if (isAudio) {
@@ -2282,7 +2282,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     }
                     File imgDone = new File(finalTempFile.getAbsolutePath() + ".done");
                     if (!resume || !imgDone.exists() || !finalTempFile.exists() || finalTempFile.length() == 0) {
-                        downloadFile(imgUrl, resolvedUA, finalTempFile, jobId, "downloading", 4, 96, cancelled, paused);
+                        downloadFile(imgUrl, resolvedUA, finalTempFile, jobId, "downloading", 0, 96, cancelled, paused);
                         try { imgDone.createNewFile(); } catch (Exception ignored) {}
                     }
                     if (isFakeTextOrHtml(finalTempFile)) {
@@ -2308,7 +2308,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     if (alreadyTranscoded && !stream.isEmpty()) {
                         File doneMark = new File(finalTempFile.getAbsolutePath() + ".done");
                         if (!resume || !doneMark.exists() || !finalTempFile.exists() || finalTempFile.length() == 0) {
-                            downloadFile(stream, resolvedUA, finalTempFile, jobId, "downloading", 5, 96, cancelled, paused);
+                            downloadFile(stream, resolvedUA, finalTempFile, jobId, "downloading", 0, 96, cancelled, paused);
                             try { doneMark.createNewFile(); } catch (Exception ignored) {}
                         }
                     } else {
@@ -2711,7 +2711,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             File aTmp = new File(workDir, "audio_track.m4a");
                             File aDone = new File(aTmp.getAbsolutePath() + ".done");
                             if (!resume || !vDone.exists() || !vTmp.exists() || vTmp.length() == 0) {
-                                downloadFile(resolvedVideoUrl, resolvedUA, vTmp, jobId, "downloading", 3, 72, cancelled, paused);
+                                downloadFile(resolvedVideoUrl, resolvedUA, vTmp, jobId, "downloading", 0, 72, cancelled, paused);
                                 try { vDone.createNewFile(); } catch (Exception ignored) {}
                             }
                             if (!resume || !aDone.exists() || !aTmp.exists() || aTmp.length() == 0) {
@@ -2727,7 +2727,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                                 if (!resolvedFallbackUrl.isEmpty() && !resolvedFallbackUrl.equals(resolvedVideoUrl)) {
                                     try {
                                         if (finalTempFile.exists()) finalTempFile.delete();
-                                        downloadFile(resolvedFallbackUrl, resolvedUA, finalTempFile, jobId, "downloading", 50, 96, cancelled, paused);
+                                        downloadFile(resolvedFallbackUrl, resolvedUA, finalTempFile, jobId, "downloading", 0, 96, cancelled, paused);
                                         fbOk = finalTempFile.exists() && finalTempFile.length() > 0;
                                     } catch (Exception fbErr) {
                                         if ("CANCELLED".equals(fbErr.getMessage()) || cancelled.get()) throw fbErr;
@@ -2741,7 +2741,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                                             String progFb = freshFb.optString("fallbackStreamUrl", "");
                                             if (!progFb.isEmpty() && !progFb.equals(resolvedVideoUrl)) {
                                                 if (finalTempFile.exists()) finalTempFile.delete();
-                                                downloadFile(progFb, resolvedUA, finalTempFile, jobId, "downloading", 50, 96, cancelled, paused);
+                                                downloadFile(progFb, resolvedUA, finalTempFile, jobId, "downloading", 0, 96, cancelled, paused);
                                                 fbOk = finalTempFile.exists() && finalTempFile.length() > 0;
                                             }
                                         }
@@ -2761,7 +2761,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         } else {
                             File vSingleDone = new File(finalTempFile.getAbsolutePath() + ".done");
                             if (!resume || !vSingleDone.exists() || !finalTempFile.exists() || finalTempFile.length() == 0) {
-                                downloadFile(resolvedVideoUrl, resolvedUA, finalTempFile, jobId, "downloading", 3, 96, cancelled, paused);
+                                downloadFile(resolvedVideoUrl, resolvedUA, finalTempFile, jobId, "downloading", 0, 96, cancelled, paused);
                                 try { vSingleDone.createNewFile(); } catch (Exception ignored) {}
                             }
                         }
@@ -2795,7 +2795,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                                     if (!freshA.isEmpty() && !freshA.equals(freshV)) {
                                         File vTmp2 = new File(workDir, "video_track_r.mp4");
                                         File aTmp2 = new File(workDir, "audio_track_r.m4a");
-                                        downloadFile(freshV, freshUa, vTmp2, jobId, "downloading", 3, 72, cancelled, paused);
+                                        downloadFile(freshV, freshUa, vTmp2, jobId, "downloading", 0, 72, cancelled, paused);
                                         downloadFile(freshA, freshUa, aTmp2, jobId, "downloading", 72, 92, cancelled, paused);
                                         emitProgress(jobId, "extracting", 94, null, 2);
                                         if (!muxMp4AndM4a(vTmp2, aTmp2, finalTempFile)) {
@@ -2805,7 +2805,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                                         aTmp2.delete();
                                     } else {
                                         if (finalTempFile.exists()) finalTempFile.delete();
-                                        downloadFile(freshV, freshUa, finalTempFile, jobId, "downloading", 3, 96, cancelled, paused);
+                                        downloadFile(freshV, freshUa, finalTempFile, jobId, "downloading", 0, 96, cancelled, paused);
                                     }
                                     vRecovered = true;
                                 }
@@ -5303,7 +5303,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 File rawTmp = new File(workDir, "raw_audio_src.bin");
                 if (rawTmp.exists()) rawTmp.delete();
                 try {
-                    downloadFile(cand.url, cand.ua, rawTmp, jobId, "extracting", 5, 78, cancelled, paused);
+                    downloadFile(cand.url, cand.ua, rawTmp, jobId, "extracting", 0, 78, cancelled, paused);
                     if (!rawTmp.exists() || rawTmp.length() <= 256 || isFakeTextOrHtml(rawTmp)) {
                         if (rawTmp.exists()) rawTmp.delete();
                         lastErr = new Exception("INVALID_AUDIO_PAYLOAD");
@@ -7543,9 +7543,12 @@ public class TanzeelatiMediaPlugin extends Plugin {
             }
             return;
         }
-        boolean isGoogleVideo = urlStr != null && urlStr.toLowerCase(Locale.US).contains("googlevideo.com");
+        String lowerUrl = urlStr != null ? urlStr.toLowerCase(Locale.US) : "";
+        boolean isGoogleVideo = lowerUrl.contains("googlevideo.com");
+        boolean isLikelyImage = lowerUrl.matches(".*\\.(?:jpe?g|png|webp|gif|svg)(?:\\?.*)?$")
+            || (destFile != null && destFile.getName().toLowerCase(Locale.US).contains("raw_image"));
 
-        if (isGoogleVideo) {
+        if (isGoogleVideo || !isLikelyImage) {
             if (downloadGoogleVideoChunked(urlStr, activeUa, destFile, jobId, phase, startPct, endPct, cancelled, paused)) {
                 return;
             }
@@ -7628,7 +7631,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         String mbps = String.format(Locale.US, "%.1f", Math.max(0.1, bps / (1024.0 * 1024.0)));
                         double pct = total > 0
                             ? Math.min(endPct, startPct + ((double) downloaded / (double) total) * (endPct - startPct))
-                            : Math.min(endPct - 2.0, startPct + 10.0);
+                            : startPct;
                         Integer eta = (total > 0 && bps > 0)
                             ? Math.max(1, (int) Math.round((total - downloaded) / bps))
                             : null;
@@ -7823,12 +7826,14 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 String segUrl = segUrls.get(idx);
                 byte[] segBytes = null;
                 Exception lastSegErr = null;
-                for (int attempt = 0; attempt < 3; attempt++) {
+                long[] segBackoff = new long[] { 350L, 800L, 1600L, 3000L, 5000L, 7000L };
+                for (int attempt = 0; attempt < segBackoff.length; attempt++) {
                     HttpURLConnection sConn = null;
                     try {
-                        sConn = openConnectionFollowingRedirects(segUrl, activeUa, 12000, "GET", false);
-                        if (sConn.getResponseCode() != 200) {
-                            throw new Exception("HTTP_" + sConn.getResponseCode());
+                        sConn = openConnectionFollowingRedirects(segUrl, activeUa, 25000, "GET", false);
+                        int sCode = sConn.getResponseCode();
+                        if (sCode != 200) {
+                            throw new Exception("HTTP_" + sCode);
                         }
                         ByteArrayOutputStream bos = new ByteArrayOutputStream(65536);
                         try (InputStream sin = new BufferedInputStream(sConn.getInputStream(), 16384)) {
@@ -7836,6 +7841,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             int n;
                             while ((n = sin.read(buf)) != -1) {
                                 if (cancelled.get()) throw new Exception("CANCELLED");
+                                if (paused != null && paused.get()) throw new Exception("PAUSED");
                                 bos.write(buf, 0, n);
                             }
                         }
@@ -7843,13 +7849,17 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         break;
                     } catch (Exception se) {
                         if ("CANCELLED".equals(se.getMessage()) || cancelled.get()) throw se;
+                        if ("PAUSED".equals(se.getMessage()) || (paused != null && paused.get())) throw se;
                         lastSegErr = se;
                     } finally {
                         if (sConn != null) sConn.disconnect();
                     }
+                    if (attempt < segBackoff.length - 1) {
+                        sleepChunkAbortable(segBackoff[attempt], cancelled, paused);
+                    }
                 }
                 if (segBytes == null || segBytes.length == 0) {
-                    if (destFile.exists()) destFile.delete();
+                    if (cancelled.get() && destFile.exists()) destFile.delete();
                     throw (lastSegErr != null ? lastSegErr : new Exception("HLS_SEGMENT_FAILED"));
                 }
 
@@ -7878,6 +7888,24 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return totalBytes > 512 && destFile.exists() && destFile.length() > 512;
     }
 
+    private static void sleepChunkAbortable(long ms, AtomicBoolean cancelled, AtomicBoolean paused) throws Exception {
+        long elapsed = 0L;
+        while (elapsed < ms) {
+            if (cancelled.get()) throw new Exception("CANCELLED");
+            if (paused != null && paused.get()) throw new Exception("PAUSED");
+            long slice = Math.min(100L, ms - elapsed);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException ie) {
+                if (cancelled.get()) throw new Exception("CANCELLED");
+                if (paused != null && paused.get()) throw new Exception("PAUSED");
+                Thread.currentThread().interrupt();
+                break;
+            }
+            elapsed += slice;
+        }
+    }
+
     private boolean downloadGoogleVideoChunked(
         String urlStr,
         String preferredUa,
@@ -7889,8 +7917,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
         AtomicBoolean cancelled,
         AtomicBoolean paused
     ) throws Exception {
-        final long CHUNK_SIZE = 1024L * 1024L; // 1 MB chunks bypass YouTube googlevideo bandwidth throttling
-        String[] uas = new String[] { preferredUa, IOS_YT_UA, ANDROID_MUSIC_UA, ANDROID_YT_UA, ANDROID_VR_UA, MOBILE_CHROME_UA };
+        boolean isGoogleVideo = urlStr != null && urlStr.toLowerCase(Locale.US).contains("googlevideo.com");
+        // 2 MB chunks bypass YouTube throttling with half the round-trips; 4 MB for other Range-capable streams
+        final long CHUNK_SIZE = isGoogleVideo ? (2L * 1024L * 1024L) : (4L * 1024L * 1024L);
+        final long[] RETRY_BACKOFF_MS = new long[] { 350L, 800L, 1600L, 3000L, 5000L, 7000L };
+        String[] uas = isGoogleVideo
+            ? new String[] { preferredUa, IOS_YT_UA, ANDROID_MUSIC_UA, ANDROID_YT_UA, ANDROID_VR_UA, MOBILE_CHROME_UA }
+            : new String[] { preferredUa, FB_EXTERNAL_HIT_UA, MOBILE_CHROME_UA, DESKTOP_CHROME_UA };
         String activeUa = preferredUa;
         HttpURLConnection firstConn = null;
         int code = -1;
@@ -7905,7 +7938,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
             for (String ua : uas) {
                 if (ua == null || ua.trim().isEmpty()) continue;
                 if (firstConn != null) firstConn.disconnect();
-                firstConn = openConnectionFollowingRedirects(urlStr, ua, 25000, "GET", false, "bytes=" + rangeStart + "-" + rangeEnd);
+                firstConn = openConnectionFollowingRedirects(urlStr, ua, 35000, "GET", !isGoogleVideo, "bytes=" + rangeStart + "-" + rangeEnd);
                 code = firstConn.getResponseCode();
                 if (code == 416 && existingBytes > 0L) {
                     emitProgress(jobId, phase, endPct, null, null);
@@ -7950,7 +7983,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             String mbps = String.format(Locale.US, "%.1f", Math.max(0.1, bps / (1024.0 * 1024.0)));
                             double pct = totalFull > 0
                                 ? Math.min(endPct, startPct + ((double) downloadedFull / (double) totalFull) * (endPct - startPct))
-                                : Math.min(endPct - 2.0, startPct + 12.0);
+                                : startPct;
                             Integer eta = (totalFull > 0 && bps > 0)
                                 ? Math.max(1, (int) Math.round((totalFull - downloadedFull) / bps))
                                 : null;
@@ -7976,6 +8009,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
             long lastBytes = downloaded;
 
             try (OutputStream out = new BufferedOutputStream(new FileOutputStream(destFile, isAppend), 32768)) {
+                // Buffer the first chunk atomically so mid-read drops never corrupt destFile
+                long firstExpectedEnd = total > 0 ? Math.min(total - 1L, rangeEnd) : rangeEnd;
+                long firstExpectedLen = (firstExpectedEnd >= rangeStart) ? (firstExpectedEnd - rangeStart + 1L) : 0L;
+                ByteArrayOutputStream firstChunkBuf = new ByteArrayOutputStream((int) Math.min(CHUNK_SIZE, 2L * 1024L * 1024L));
+                boolean firstChunkOk = false;
                 try (InputStream in = new BufferedInputStream(firstConn.getInputStream(), 32768)) {
                     byte[] buf = new byte[16384];
                     int read;
@@ -7985,18 +8023,45 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             out.flush();
                             throw new Exception("PAUSED");
                         }
-                        out.write(buf, 0, read);
-                        downloaded += read;
+                        firstChunkBuf.write(buf, 0, read);
+                        long curVis = downloaded + firstChunkBuf.size();
+                        long now = System.currentTimeMillis();
+                        if (now - lastTick >= 180) {
+                            double dt = (now - lastTick) / 1000.0;
+                            double bps = dt > 0 ? (curVis - lastBytes) / dt : 0;
+                            String mbps = String.format(Locale.US, "%.1f", Math.max(0.1, bps / (1024.0 * 1024.0)));
+                            double pct = total > 0
+                                ? Math.min(endPct, startPct + ((double) curVis / (double) total) * (endPct - startPct))
+                                : startPct;
+                            Integer eta = (total > 0 && bps > 0)
+                                ? Math.max(1, (int) Math.round((total - curVis) / bps))
+                                : null;
+                            emitProgress(jobId, phase, pct, mbps, eta, curVis, total > 0 ? total : -1L);
+                            lastTick = now;
+                            lastBytes = curVis;
+                        }
                     }
+                    firstChunkOk = firstChunkBuf.size() > 0 && (total <= 0L || firstExpectedLen <= 0L || firstChunkBuf.size() >= firstExpectedLen);
+                } catch (Exception fe) {
+                    if ("CANCELLED".equals(fe.getMessage()) || cancelled.get()) throw fe;
+                    if ("PAUSED".equals(fe.getMessage()) || (paused != null && paused.get())) throw fe;
+                    firstChunkOk = false;
+                } finally {
+                    firstConn.disconnect();
+                    firstConn = null;
                 }
-                firstConn.disconnect();
-                firstConn = null;
 
-                long now0 = System.currentTimeMillis();
+                if (firstChunkOk) {
+                    byte[] firstBytes = firstChunkBuf.toByteArray();
+                    out.write(firstBytes);
+                    out.flush();
+                    downloaded += firstBytes.length;
+                }
+
                 if (total > 0) {
                     double pct0 = Math.min(endPct, startPct + ((double) downloaded / (double) total) * (endPct - startPct));
-                    emitProgress(jobId, phase, pct0, null, null);
-                    lastTick = now0;
+                    emitProgress(jobId, phase, pct0, null, null, downloaded, total);
+                    lastTick = System.currentTimeMillis();
                     lastBytes = downloaded;
                 }
 
@@ -8007,16 +8072,25 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         throw new Exception("PAUSED");
                     }
                     long end = Math.min(total - 1L, downloaded + CHUNK_SIZE - 1L);
-                    boolean chunkDone = false;
+                    long expectedLen = end - downloaded + 1L;
+                    byte[] committedChunk = null;
                     Exception lastChunkErr = null;
-                    for (int attempt = 0; attempt < 3; attempt++) {
+                    for (int attempt = 0; attempt < RETRY_BACKOFF_MS.length; attempt++) {
                         HttpURLConnection cConn = null;
                         try {
-                            cConn = openConnectionFollowingRedirects(resolvedChunkUrl, activeUa, 25000, "GET", false, "bytes=" + downloaded + "-" + end);
+                            String reqUa = (attempt >= 2 && uas.length > 0)
+                                ? uas[(attempt - 2) % uas.length]
+                                : activeUa;
+                            if (reqUa == null || reqUa.trim().isEmpty()) reqUa = activeUa;
+                            cConn = openConnectionFollowingRedirects(resolvedChunkUrl, reqUa, 45000, "GET", !isGoogleVideo, "bytes=" + downloaded + "-" + end);
                             int cCode = cConn.getResponseCode();
-                            if (cCode != 206 && cCode != 200) {
+                            if (cCode != 206 && !(cCode == 200 && downloaded == 0L)) {
+                                if (cCode == 403 || cCode == 400 || cCode == 429) {
+                                    activeUa = uas[attempt % uas.length];
+                                }
                                 throw new Exception("HTTP_" + cCode);
                             }
+                            ByteArrayOutputStream chunkBuf = new ByteArrayOutputStream((int) Math.min(expectedLen, 4L * 1024L * 1024L));
                             try (InputStream cin = new BufferedInputStream(cConn.getInputStream(), 32768)) {
                                 byte[] buf = new byte[16384];
                                 int read;
@@ -8026,11 +8100,29 @@ public class TanzeelatiMediaPlugin extends Plugin {
                                         out.flush();
                                         throw new Exception("PAUSED");
                                     }
-                                    out.write(buf, 0, read);
-                                    downloaded += read;
+                                    chunkBuf.write(buf, 0, read);
+                                    long curVis = downloaded + chunkBuf.size();
+                                    long now = System.currentTimeMillis();
+                                    if (now - lastTick >= 180) {
+                                        double dt = (now - lastTick) / 1000.0;
+                                        double bps = dt > 0 ? (curVis - lastBytes) / dt : 0;
+                                        String mbps = String.format(Locale.US, "%.1f", Math.max(0.1, bps / (1024.0 * 1024.0)));
+                                        double pct = Math.min(endPct, startPct + ((double) curVis / (double) total) * (endPct - startPct));
+                                        Integer eta = bps > 0 ? Math.max(1, (int) Math.round((total - curVis) / bps)) : null;
+                                        emitProgress(jobId, phase, pct, mbps, eta, curVis, total);
+                                        lastTick = now;
+                                        lastBytes = curVis;
+                                    }
                                 }
                             }
-                            chunkDone = true;
+                            if (chunkBuf.size() == 0) {
+                                throw new Exception("EMPTY_CHUNK");
+                            }
+                            if (cCode == 206 && chunkBuf.size() < expectedLen) {
+                                throw new Exception("SHORT_CHUNK_" + chunkBuf.size() + "_OF_" + expectedLen);
+                            }
+                            committedChunk = chunkBuf.toByteArray();
+                            activeUa = reqUa;
                             break;
                         } catch (Exception ce) {
                             if ("CANCELLED".equals(ce.getMessage()) || cancelled.get()) throw ce;
@@ -8039,28 +8131,18 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         } finally {
                             if (cConn != null) cConn.disconnect();
                         }
+                        if (attempt < RETRY_BACKOFF_MS.length - 1) {
+                            sleepChunkAbortable(RETRY_BACKOFF_MS[attempt], cancelled, paused);
+                        }
                     }
-                    if (!chunkDone) {
-                        if (destFile != null && destFile.exists()) destFile.delete();
+                    if (committedChunk == null || committedChunk.length == 0) {
+                        // Preserve partial destFile on disk so tapping Retry resumes from the exact byte offset
+                        out.flush();
                         throw (lastChunkErr != null ? lastChunkErr : new Exception("CHUNK_FAILED"));
                     }
-
-                    long now = System.currentTimeMillis();
-                    if (now - lastTick >= 150) {
-                        double dt = (now - lastTick) / 1000.0;
-                        long delta = downloaded - lastBytes;
-                        double bps = dt > 0 ? delta / dt : 0;
-                        String mbps = String.format(Locale.US, "%.1f", Math.max(0.1, bps / (1024.0 * 1024.0)));
-                        double pct = total > 0
-                            ? Math.min(endPct, startPct + ((double) downloaded / (double) total) * (endPct - startPct))
-                            : endPct;
-                        Integer eta = (total > 0 && bps > 0)
-                            ? Math.max(1, (int) Math.round((total - downloaded) / bps))
-                            : null;
-                        emitProgress(jobId, phase, pct, mbps, eta, downloaded, total > 0 ? total : -1L);
-                        lastTick = now;
-                        lastBytes = downloaded;
-                    }
+                    out.write(committedChunk);
+                    out.flush();
+                    downloaded += committedChunk.length;
                 }
                 out.flush();
             }
@@ -8069,7 +8151,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 if (destFile.exists()) destFile.delete();
                 return false;
             }
-            emitProgress(jobId, phase, endPct, null, null);
+            emitProgress(jobId, phase, endPct, null, null, downloaded, total > 0 ? total : -1L);
             return destFile.exists() && destFile.length() > 0;
         } finally {
             if (firstConn != null) firstConn.disconnect();
@@ -10185,6 +10267,295 @@ public class TanzeelatiMediaPlugin extends Plugin {
             out.put("ok", false);
             out.put("error", "NO_SHARE_APP");
             call.resolve(out);
+        });
+    }
+
+    private static String extractYouTubePlaylistIdNative(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return null;
+        try {
+            URL parsed = new URL(rawUrl.trim());
+            String host = parsed.getHost() != null ? parsed.getHost().toLowerCase(Locale.US) : "";
+            if (host.startsWith("www.")) host = host.substring(4);
+            if (host.startsWith("m.")) host = host.substring(2);
+            if (!"youtube.com".equals(host) && !"music.youtube.com".equals(host) && !"youtu.be".equals(host)) {
+                return null;
+            }
+            String query = parsed.getQuery();
+            if (query == null || query.isEmpty()) return null;
+            for (String pair : query.split("&")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = URLDecoder.decode(pair.substring(0, eq), "UTF-8");
+                if ("list".equals(k)) {
+                    String v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim();
+                    if (v.matches("^[A-Za-z0-9_-]{8,128}$")) return v;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static String readYtJsonText(JSONObject obj) {
+        if (obj == null) return "";
+        String simple = obj.optString("simpleText", "");
+        if (!simple.isEmpty()) return simple.trim();
+        JSONArray runs = obj.optJSONArray("runs");
+        if (runs != null && runs.length() > 0) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < runs.length(); i++) {
+                JSONObject r = runs.optJSONObject(i);
+                if (r != null) sb.append(r.optString("text", ""));
+            }
+            return sb.toString().trim();
+        }
+        return "";
+    }
+
+    private static void appendPlaylistItemsFromArray(JSONArray contents, String fallbackAuthor, JSArray outItems, HashSet<String> seenIds, List<String> nextTokenHolder) {
+        if (contents == null) return;
+        for (int i = 0; i < contents.length() && outItems.length() < 200; i++) {
+            JSONObject node = contents.optJSONObject(i);
+            if (node == null) continue;
+            JSONObject v = node.optJSONObject("playlistVideoRenderer");
+            if (v != null) {
+                String vid = v.optString("videoId", "").trim();
+                if (!vid.matches("^[A-Za-z0-9_-]{6,20}$") || seenIds.contains(vid)) continue;
+                seenIds.add(vid);
+                String vTitle = readYtJsonText(v.optJSONObject("title"));
+                boolean unavailable = vTitle.isEmpty()
+                    || vTitle.matches("(?i)^\\[(deleted|private)\\s+video\\]$")
+                    || vTitle.matches("^فيديو (محذوف|خاص)$");
+                String durText = readYtJsonText(v.optJSONObject("lengthText"));
+                int durSec = 0;
+                try {
+                    String ls = v.optString("lengthSeconds", "0");
+                    durSec = Integer.parseInt(ls);
+                } catch (Exception ignored) {}
+                if (durText.isEmpty() && durSec > 0) {
+                    durText = formatDuration(durSec);
+                }
+                String vAuthor = readYtJsonText(v.optJSONObject("shortBylineText"));
+                if (vAuthor.isEmpty()) vAuthor = fallbackAuthor;
+                String bestThumb = "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+                JSONObject thObj = v.optJSONObject("thumbnail");
+                JSONArray thumbs = thObj != null ? thObj.optJSONArray("thumbnails") : null;
+                if (thumbs != null && thumbs.length() > 0) {
+                    JSONObject lastTh = thumbs.optJSONObject(thumbs.length() - 1);
+                    String tu = lastTh != null ? lastTh.optString("url", "") : "";
+                    if (tu.startsWith("https://")) bestThumb = tu;
+                }
+                JSObject item = new JSObject();
+                item.put("id", vid);
+                item.put("index", outItems.length() + 1);
+                item.put("url", "https://www.youtube.com/watch?v=" + vid);
+                item.put("title", vTitle.isEmpty() ? (unavailable ? "Unavailable video" : vid) : vTitle);
+                item.put("author", vAuthor);
+                item.put("duration", durText);
+                item.put("durationSec", durSec);
+                item.put("thumbnail", bestThumb);
+                item.put("unavailable", unavailable);
+                outItems.put(item);
+                continue;
+            }
+            JSONObject cont = node.optJSONObject("continuationItemRenderer");
+            if (cont != null && nextTokenHolder.isEmpty()) {
+                JSONObject ep = cont.optJSONObject("continuationEndpoint");
+                JSONObject cmd = ep != null ? ep.optJSONObject("continuationCommand") : null;
+                String tok = cmd != null ? cmd.optString("token", "") : "";
+                if (!tok.isEmpty()) nextTokenHolder.add(tok);
+            }
+        }
+    }
+
+    private JSONObject postYouTubeBrowse(JSONObject payload, String hl) {
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false");
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(15000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
+            conn.setRequestProperty("Accept-Language", hl + ",en;q=0.8");
+            byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(data);
+            }
+            if (conn.getResponseCode() != 200) return null;
+            String respText = readStreamAsString(conn.getInputStream());
+            return new JSONObject(respText);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    @PluginMethod
+    public void resolvePlaylist(PluginCall call) {
+        String rawUrl = call.getString("url", "");
+        String lang = "en".equals(call.getString("lang", "ar")) ? "en" : "ar";
+        String listId = extractYouTubePlaylistIdNative(extractCleanUrl(rawUrl));
+        if (listId == null) {
+            call.reject("INVALID_PLAYLIST_URL");
+            return;
+        }
+        executor.execute(() -> {
+            String title = "";
+            String author = "";
+            JSArray outItems = new JSArray();
+            HashSet<String> seenIds = new HashSet<>();
+            String hl = "en".equals(lang) ? "en" : "ar";
+            String canonicalUrl = "https://www.youtube.com/playlist?list=" + listId;
+
+            // Tier 1: InnerTube browse API with continuation pagination (up to 200 videos)
+            try {
+                JSONObject clientObj = new JSONObject();
+                clientObj.put("clientName", "WEB");
+                clientObj.put("clientVersion", "2.20250101.00.00");
+                clientObj.put("hl", hl);
+                clientObj.put("gl", "US");
+                JSONObject ctxObj = new JSONObject();
+                ctxObj.put("client", clientObj);
+
+                JSONObject body = new JSONObject();
+                body.put("context", ctxObj);
+                body.put("browseId", "VL" + listId);
+
+                JSONObject json = postYouTubeBrowse(body, hl);
+                if (json != null) {
+                    JSONObject meta = json.optJSONObject("metadata");
+                    JSONObject plMeta = meta != null ? meta.optJSONObject("playlistMetadataRenderer") : null;
+                    if (plMeta != null) title = plMeta.optString("title", "").trim();
+                    JSONObject header = json.optJSONObject("header");
+                    JSONObject plHeader = header != null ? header.optJSONObject("playlistHeaderRenderer") : null;
+                    if (plHeader != null) {
+                        if (title.isEmpty()) title = readYtJsonText(plHeader.optJSONObject("title"));
+                        author = readYtJsonText(plHeader.optJSONObject("ownerText"));
+                    }
+
+                    List<String> nextToken = new ArrayList<>();
+                    JSONObject contentsObj = json.optJSONObject("contents");
+                    JSONObject twoCol = contentsObj != null ? contentsObj.optJSONObject("twoColumnBrowseResultsRenderer") : null;
+                    JSONArray tabs = twoCol != null ? twoCol.optJSONArray("tabs") : null;
+                    if (tabs != null) {
+                        for (int t = 0; t < tabs.length(); t++) {
+                            JSONObject tabR = tabs.optJSONObject(t);
+                            tabR = tabR != null ? tabR.optJSONObject("tabRenderer") : null;
+                            JSONObject tabContent = tabR != null ? tabR.optJSONObject("content") : null;
+                            JSONObject secList = tabContent != null ? tabContent.optJSONObject("sectionListRenderer") : null;
+                            JSONArray secs = secList != null ? secList.optJSONArray("contents") : null;
+                            if (secs == null) continue;
+                            for (int s = 0; s < secs.length(); s++) {
+                                JSONObject itemSec = secs.optJSONObject(s);
+                                itemSec = itemSec != null ? itemSec.optJSONObject("itemSectionRenderer") : null;
+                                JSONArray itemContents = itemSec != null ? itemSec.optJSONArray("contents") : null;
+                                if (itemContents == null || itemContents.length() == 0) continue;
+                                JSONObject plWrap = itemContents.optJSONObject(0);
+                                JSONObject plList = plWrap != null ? plWrap.optJSONObject("playlistVideoListRenderer") : null;
+                                if (plList != null) {
+                                    appendPlaylistItemsFromArray(plList.optJSONArray("contents"), author, outItems, seenIds, nextToken);
+                                }
+                            }
+                        }
+                    }
+
+                    int pageGuard = 0;
+                    while (!nextToken.isEmpty() && outItems.length() < 200 && pageGuard < 3) {
+                        pageGuard++;
+                        String tok = nextToken.get(0);
+                        nextToken.clear();
+                        JSONObject contBody = new JSONObject();
+                        contBody.put("context", ctxObj);
+                        contBody.put("continuation", tok);
+                        JSONObject cJson = postYouTubeBrowse(contBody, hl);
+                        if (cJson == null) break;
+                        JSONArray actions = cJson.optJSONArray("onResponseReceivedActions");
+                        if (actions == null) break;
+                        for (int a = 0; a < actions.length(); a++) {
+                            JSONObject act = actions.optJSONObject(a);
+                            JSONObject append = act != null ? act.optJSONObject("appendContinuationItemsAction") : null;
+                            if (append != null) {
+                                appendPlaylistItemsFromArray(append.optJSONArray("continuationItems"), author, outItems, seenIds, nextToken);
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            // Tier 2 fallback: direct HTML ytInitialData parse
+            if (outItems.length() == 0) {
+                HttpURLConnection conn = null;
+                try {
+                    String pageUrl = "https://www.youtube.com/playlist?list=" + URLEncoder.encode(listId, "UTF-8") + "&hl=" + hl;
+                    conn = openConnectionFollowingRedirects(pageUrl, DESKTOP_CHROME_UA, 15000, "GET", false);
+                    if (conn.getResponseCode() == 200) {
+                        String html = readStreamAsString(conn.getInputStream());
+                        Matcher m = Pattern.compile("var\\s+ytInitialData\\s*=\\s*(\\{[\\s\\S]*?\\});\\s*</script>").matcher(html);
+                        if (!m.find()) {
+                            m = Pattern.compile("window\\[\"ytInitialData\"\\]\\s*=\\s*(\\{[\\s\\S]*?\\});").matcher(html);
+                            if (!m.find()) m = null;
+                        }
+                        if (m != null) {
+                            JSONObject data = new JSONObject(m.group(1));
+                            JSONObject meta = data.optJSONObject("metadata");
+                            JSONObject plMeta = meta != null ? meta.optJSONObject("playlistMetadataRenderer") : null;
+                            if (plMeta != null && title.isEmpty()) title = plMeta.optString("title", "").trim();
+                            JSONObject header = data.optJSONObject("header");
+                            JSONObject plHeader = header != null ? header.optJSONObject("playlistHeaderRenderer") : null;
+                            if (plHeader != null) {
+                                if (title.isEmpty()) title = readYtJsonText(plHeader.optJSONObject("title"));
+                                if (author.isEmpty()) author = readYtJsonText(plHeader.optJSONObject("ownerText"));
+                            }
+                            JSONObject contentsObj = data.optJSONObject("contents");
+                            JSONObject twoCol = contentsObj != null ? contentsObj.optJSONObject("twoColumnBrowseResultsRenderer") : null;
+                            JSONArray tabs = twoCol != null ? twoCol.optJSONArray("tabs") : null;
+                            List<String> dummyNext = new ArrayList<>();
+                            if (tabs != null) {
+                                for (int t = 0; t < tabs.length(); t++) {
+                                    JSONObject tabR = tabs.optJSONObject(t);
+                                    tabR = tabR != null ? tabR.optJSONObject("tabRenderer") : null;
+                                    JSONObject tabContent = tabR != null ? tabR.optJSONObject("content") : null;
+                                    JSONObject secList = tabContent != null ? tabContent.optJSONObject("sectionListRenderer") : null;
+                                    JSONArray secs = secList != null ? secList.optJSONArray("contents") : null;
+                                    if (secs == null) continue;
+                                    for (int s = 0; s < secs.length(); s++) {
+                                        JSONObject itemSec = secs.optJSONObject(s);
+                                        itemSec = itemSec != null ? itemSec.optJSONObject("itemSectionRenderer") : null;
+                                        JSONArray itemContents = itemSec != null ? itemSec.optJSONArray("contents") : null;
+                                        if (itemContents == null || itemContents.length() == 0) continue;
+                                        JSONObject plWrap = itemContents.optJSONObject(0);
+                                        JSONObject plList = plWrap != null ? plWrap.optJSONObject("playlistVideoListRenderer") : null;
+                                        if (plList != null) {
+                                            appendPlaylistItemsFromArray(plList.optJSONArray("contents"), author, outItems, seenIds, dummyNext);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+
+            if (outItems.length() == 0) {
+                call.reject("PLAYLIST_EXTRACTION_FAILED");
+                return;
+            }
+            JSObject res = new JSObject();
+            res.put("playlistId", listId);
+            res.put("url", canonicalUrl);
+            res.put("title", title.isEmpty() ? "YouTube Playlist" : title);
+            res.put("author", author.isEmpty() ? "YouTube" : author);
+            res.put("itemCount", outItems.length());
+            res.put("items", outItems);
+            call.resolve(res);
         });
     }
 

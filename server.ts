@@ -3912,37 +3912,18 @@ async function downloadStreamToFile(
   job.abortController = controller;
 
   const isGoogleVideo = streamUrl.toLowerCase().includes('googlevideo.com');
+  const shouldTryChunked =
+    isGoogleVideo ||
+    (!/\.(?:jpe?g|png|webp|gif|svg)(?:\?|$)/i.test(streamUrl) &&
+      !destPath.endsWith('raw_image.bin'));
   const referer = inferCdnReferer(streamUrl);
   let activeUa = customUserAgent || DESKTOP_CHROME_UA;
-  const CHUNK_SIZE = 1024 * 1024; // 1 MB chunks bypass YouTube googlevideo bandwidth throttling
-
-  const fetchWithRetry = async (extraHeaders: Record<string, string> = {}) => {
-    const headers: Record<string, string> = {
-      'User-Agent': activeUa,
-      'Accept-Language': 'en-US,en;q=0.9',
-      ...extraHeaders,
-    };
-    if (referer) headers.Referer = referer;
-    let res = await fetch(streamUrl, { headers, signal: controller.signal });
-    if (res.status === 403 || res.status === 400) {
-      const retryUas = isGoogleVideo
-        ? [INNERTUBE_VR_UA, INNERTUBE_ANDROID_UA, INNERTUBE_IOS_UA, MOBILE_CHROME_UA]
-        : [FB_EXTERNAL_HIT_UA, MOBILE_CHROME_UA, DESKTOP_CHROME_UA];
-      for (const ua of retryUas) {
-        const retryHeaders: Record<string, string> = {
-          'User-Agent': ua,
-          'Accept-Language': 'en-US,en;q=0.9',
-          ...extraHeaders,
-        };
-        res = await fetch(streamUrl, { headers: retryHeaders, signal: controller.signal });
-        if (res.ok && res.body) {
-          activeUa = ua;
-          break;
-        }
-      }
-    }
-    return res;
-  };
+  // 2 MB chunks bypass YouTube throttling with half the round-trips; 4 MB for other Range-capable streams
+  const CHUNK_SIZE = isGoogleVideo ? 2 * 1024 * 1024 : 4 * 1024 * 1024;
+  const RETRY_DELAYS_MS = [350, 800, 1600, 3000, 5000, 7000];
+  const retryUasPool = isGoogleVideo
+    ? [INNERTUBE_VR_UA, INNERTUBE_ANDROID_UA, INNERTUBE_IOS_UA, MOBILE_CHROME_UA, DESKTOP_CHROME_UA]
+    : [FB_EXTERNAL_HIT_UA, MOBILE_CHROME_UA, DESKTOP_CHROME_UA];
 
   const isPausedOrCancelled = () =>
     (job.status as DownloadJob['status']) === 'paused' ||
@@ -3954,6 +3935,43 @@ async function downloadStreamToFile(
     err?.message === 'PAUSED' ||
     (err?.name === 'AbortError' && (job.status as DownloadJob['status']) === 'paused');
 
+  const sleepAbortable = async (ms: number) => {
+    const step = 100;
+    let elapsed = 0;
+    while (elapsed < ms) {
+      if (isPausedOrCancelled()) throw stopErr();
+      await new Promise((r) => setTimeout(r, Math.min(step, ms - elapsed)));
+      elapsed += step;
+    }
+  };
+
+  const fetchWithRetry = async (extraHeaders: Record<string, string> = {}) => {
+    const headers: Record<string, string> = {
+      'User-Agent': activeUa,
+      'Accept-Language': 'en-US,en;q=0.9',
+      ...extraHeaders,
+    };
+    if (referer) headers.Referer = referer;
+    let res = await fetch(streamUrl, { headers, signal: controller.signal });
+    if (res.status === 403 || res.status === 400 || res.status === 429) {
+      for (const ua of retryUasPool) {
+        if (isPausedOrCancelled()) throw stopErr();
+        const retryHeaders: Record<string, string> = {
+          'User-Agent': ua,
+          'Accept-Language': 'en-US,en;q=0.9',
+          ...extraHeaders,
+        };
+        if (referer) retryHeaders.Referer = referer;
+        res = await fetch(streamUrl, { headers: retryHeaders, signal: controller.signal });
+        if (res.ok && res.body) {
+          activeUa = ua;
+          break;
+        }
+      }
+    }
+    return res;
+  };
+
   let existingBytes = 0;
   try {
     if (fs.existsSync(destPath)) {
@@ -3961,14 +3979,25 @@ async function downloadStreamToFile(
     }
   } catch {}
 
-  if (isGoogleVideo) {
+  if (shouldTryChunked) {
     const firstRangeEnd = existingBytes + CHUNK_SIZE - 1;
-    const firstRes = await fetchWithRetry({ Range: `bytes=${existingBytes}-${firstRangeEnd}` });
-    if (firstRes.status === 416 && existingBytes > 0) {
+    let firstRes: Response | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        firstRes = await fetchWithRetry({ Range: `bytes=${existingBytes}-${firstRangeEnd}` });
+        if (firstRes.status === 416 || firstRes.status === 206 || (firstRes.ok && firstRes.status === 200)) {
+          break;
+        }
+      } catch (e: any) {
+        if (isPausedOrCancelled() || e?.name === 'AbortError') throw e;
+      }
+      if (attempt < 2) await sleepAbortable(RETRY_DELAYS_MS[attempt]);
+    }
+    if (firstRes && firstRes.status === 416 && existingBytes > 0) {
       job.progress = endPct;
       return;
     }
-    if (firstRes.status === 206 && firstRes.body) {
+    if (firstRes && firstRes.status === 206 && firstRes.body) {
       const cr = firstRes.headers.get('content-range') || '';
       const totalMatch = cr.match(/\/(\d+)$/);
       const totalBytes = totalMatch ? Number(totalMatch[1]) : 0;
@@ -3984,28 +4013,59 @@ async function downloadStreamToFile(
           if (!ok) outStream.once('drain', resolve);
         });
 
-      const updateStats = () => {
-        job.downloadedBytes = downloaded;
+      const updateStats = (overrideDownloaded?: number) => {
+        const cur = typeof overrideDownloaded === 'number' ? overrideDownloaded : downloaded;
+        job.downloadedBytes = cur;
         if (totalBytes > 0) job.totalBytes = totalBytes;
         const now = Date.now();
         if (now - lastTick >= 150) {
           const dt = (now - lastTick) / 1000;
-          const speedBps = dt > 0 ? (downloaded - lastBytes) / dt : 0;
+          const speedBps = dt > 0 ? (cur - lastBytes) / dt : 0;
           const speedMBs = (speedBps / (1024 * 1024)).toFixed(1);
           job.speedMBs = Number(speedMBs) > 0 ? speedMBs : '0.1';
           if (totalBytes > 0) {
-            const ratio = Math.min(1, downloaded / totalBytes);
+            const ratio = Math.min(1, cur / totalBytes);
             job.progress = Math.min(endPct, startPct + ratio * (endPct - startPct));
-            job.etaSec = speedBps > 0 ? Math.max(1, Math.round((totalBytes - downloaded) / speedBps)) : null;
+            job.etaSec = speedBps > 0 ? Math.max(1, Math.round((totalBytes - cur) / speedBps)) : null;
           }
           lastTick = now;
-          lastBytes = downloaded;
+          lastBytes = cur;
         }
+      };
+
+      const readChunkAtomically = async (resp: Response, expectedStart: number, expectedEnd: number): Promise<Buffer> => {
+        if (!resp.body) throw new Error('EMPTY_CHUNK_BODY');
+        const parts: Buffer[] = [];
+        let got = 0;
+        const reader = resp.body.getReader();
+        while (true) {
+          if (isPausedOrCancelled()) {
+            await reader.cancel().catch(() => {});
+            throw stopErr();
+          }
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            parts.push(Buffer.from(value));
+            got += value.byteLength;
+            updateStats(downloaded + got);
+          }
+        }
+        const expectedLen = expectedEnd >= expectedStart ? expectedEnd - expectedStart + 1 : 0;
+        if (got === 0) throw new Error('EMPTY_CHUNK_BODY');
+        if (totalBytes > 0 && expectedLen > 0 && resp.status === 206 && got < expectedLen) {
+          throw new Error(`SHORT_CHUNK_${got}_OF_${expectedLen}`);
+        }
+        return Buffer.concat(parts, got);
       };
 
       try {
         if (isPausedOrCancelled()) throw stopErr();
-        const firstBuf = Buffer.from(await firstRes.arrayBuffer());
+        const firstBuf = await readChunkAtomically(
+          firstRes,
+          existingBytes,
+          totalBytes > 0 ? Math.min(totalBytes - 1, firstRangeEnd) : firstRangeEnd
+        );
         if (isPausedOrCancelled()) throw stopErr();
         await writeBuf(firstBuf);
         downloaded += firstBuf.byteLength;
@@ -4015,26 +4075,47 @@ async function downloadStreamToFile(
           if (isPausedOrCancelled()) throw stopErr();
           const end = Math.min(totalBytes - 1, downloaded + CHUNK_SIZE - 1);
           let chunkBuf: Buffer | null = null;
-          for (let attempt = 0; attempt < 3; attempt++) {
+          let lastChunkErr: any = null;
+          for (let attempt = 0; attempt < RETRY_DELAYS_MS.length; attempt++) {
             try {
+              const reqUa =
+                attempt >= 2 ? retryUasPool[(attempt - 2) % retryUasPool.length] : activeUa;
+              const reqHeaders: Record<string, string> = {
+                'User-Agent': reqUa,
+                'Accept-Language': 'en-US,en;q=0.9',
+                Range: `bytes=${downloaded}-${end}`,
+              };
+              if (referer) reqHeaders.Referer = referer;
               const cRes = await fetch(streamUrl, {
-                headers: {
-                  'User-Agent': activeUa,
-                  'Accept-Language': 'en-US,en;q=0.9',
-                  Range: `bytes=${downloaded}-${end}`,
-                },
+                headers: reqHeaders,
                 signal: controller.signal,
               });
-              if (cRes.status === 206 || cRes.status === 200) {
-                chunkBuf = Buffer.from(await cRes.arrayBuffer());
+              if (cRes.status === 206) {
+                chunkBuf = await readChunkAtomically(cRes, downloaded, end);
+                activeUa = reqUa;
                 break;
+              }
+              if (cRes.status === 200 && downloaded === 0) {
+                chunkBuf = await readChunkAtomically(cRes, 0, totalBytes - 1);
+                activeUa = reqUa;
+                break;
+              }
+              lastChunkErr = new Error(`CHUNK_HTTP_${cRes.status}`);
+              if (cRes.status === 403 || cRes.status === 400 || cRes.status === 429) {
+                activeUa = retryUasPool[attempt % retryUasPool.length];
               }
             } catch (e: any) {
               if (isPausedOrCancelled() || e?.name === 'AbortError') throw e;
+              lastChunkErr = e;
+            }
+            if (attempt < RETRY_DELAYS_MS.length - 1) {
+              await sleepAbortable(RETRY_DELAYS_MS[attempt]);
             }
           }
           if (isPausedOrCancelled()) throw stopErr();
-          if (!chunkBuf || chunkBuf.byteLength === 0) throw new Error('CHUNK_DOWNLOAD_FAILED');
+          if (!chunkBuf || chunkBuf.byteLength === 0) {
+            throw lastChunkErr || new Error('CHUNK_DOWNLOAD_FAILED');
+          }
           await writeBuf(chunkBuf);
           downloaded += chunkBuf.byteLength;
           updateStats();
@@ -4047,14 +4128,17 @@ async function downloadStreamToFile(
           await new Promise<void>((resolve) => outStream.end(resolve)).catch(() => {});
           throw new Error('PAUSED');
         }
-        outStream.destroy();
-        if (fs.existsSync(destPath)) {
-          await fsp.unlink(destPath).catch(() => {});
+        if ((job.status as DownloadJob['status']) === 'cancelled' || (err as any)?.message === 'CANCELLED') {
+          outStream.destroy();
+          if (fs.existsSync(destPath)) await fsp.unlink(destPath).catch(() => {});
+          throw err;
         }
+        // Preserve partial bytes on transient errors so retry can resume cleanly
+        await new Promise<void>((resolve) => outStream.end(resolve)).catch(() => {});
         throw err;
       }
     }
-    if (firstRes.ok && firstRes.body && firstRes.status === 200) {
+    if (firstRes && firstRes.ok && firstRes.body && firstRes.status === 200) {
       // Server returned full body even with Range header — stream it directly
       const totalBytes = Number(firstRes.headers.get('content-length')) || 0;
       let downloaded = 0;
@@ -4098,8 +4182,12 @@ async function downloadStreamToFile(
           await new Promise<void>((resolve) => outStream.end(resolve)).catch(() => {});
           throw new Error('PAUSED');
         }
-        outStream.destroy();
-        if (fs.existsSync(destPath)) await fsp.unlink(destPath).catch(() => {});
+        if ((job.status as DownloadJob['status']) === 'cancelled' || (err as any)?.message === 'CANCELLED') {
+          outStream.destroy();
+          if (fs.existsSync(destPath)) await fsp.unlink(destPath).catch(() => {});
+          throw err;
+        }
+        await new Promise<void>((resolve) => outStream.end(resolve)).catch(() => {});
         throw err;
       }
     }
@@ -4217,7 +4305,7 @@ async function processDownloadJob(
       const tmpRaw = path.join(workDir, 'raw_image.bin');
       job.status = 'downloading';
       job.phase = 'downloading';
-      await downloadStreamToFile(imgUrl, tmpRaw, job, 2, 95, chosenImg?.userAgent || info.userAgent);
+      await downloadStreamToFile(imgUrl, tmpRaw, job, 0, 95, chosenImg?.userAgent || info.userAgent);
 
       const detected = await sniffImageFile(tmpRaw);
       const finalExt = detected?.ext || 'jpg';
@@ -4264,7 +4352,7 @@ async function processDownloadJob(
             const vTmp = path.join(workDir, 'video.mp4');
             const aTmp = path.join(workDir, 'audio.media');
             if (!job.completedParts.has('video') || !fs.existsSync(vTmp)) {
-              await downloadStreamToFile(videoStreamUrl, vTmp, job, 2, 70, ua);
+              await downloadStreamToFile(videoStreamUrl, vTmp, job, 0, 70, ua);
               job.completedParts.add('video');
             }
             if (!job.completedParts.has('audio') || !fs.existsSync(aTmp)) {
@@ -4293,7 +4381,7 @@ async function processDownloadJob(
             await fsp.unlink(vTmp).catch(() => {});
             await fsp.unlink(aTmp).catch(() => {});
           } else {
-            await downloadStreamToFile(videoStreamUrl, finalPath, job, 2, 99, ua);
+            await downloadStreamToFile(videoStreamUrl, finalPath, job, 0, 99, ua);
           }
 
           job.status = 'extracting';
@@ -4366,7 +4454,7 @@ async function processDownloadJob(
                 job.status = 'downloading';
                 job.phase = 'downloading';
                 await fsp.unlink(rawTmp).catch(() => {});
-                await downloadStreamToFile(candidateUrl, rawTmp, job, 2, 72, info.userAgent);
+                await downloadStreamToFile(candidateUrl, rawTmp, job, 0, 72, info.userAgent);
                 job.completedParts.add('rawAudio');
 
                 job.status = 'extracting';
@@ -4462,6 +4550,20 @@ async function processDownloadJob(
       const a: string[] = [
         '-4',
         '--continue',
+        '--http-chunk-size',
+        '4M',
+        '--retries',
+        '10',
+        '--fragment-retries',
+        '10',
+        '--retry-sleep',
+        'http:exp=1:12',
+        '--file-access-retries',
+        '5',
+        '--socket-timeout',
+        '30',
+        '--concurrent-fragments',
+        '4',
         '--newline',
         '--progress',
         '--no-playlist',
@@ -4751,6 +4853,233 @@ async function startServer() {
     }
   });
 
+  // 1a. Resolve YouTube Playlist items (flat yt-dlp + HTML ytInitialData fallback)
+  const extractYouTubePlaylistIdServer = (rawUrl: string): string | null => {
+    try {
+      const parsed = new URL(rawUrl);
+      const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+      if (host !== 'youtube.com' && host !== 'music.youtube.com' && host !== 'youtu.be') {
+        return null;
+      }
+      const listId = (parsed.searchParams.get('list') || '').trim();
+      if (!/^[A-Za-z0-9_-]{8,128}$/.test(listId)) return null;
+      return listId;
+    } catch {
+      return null;
+    }
+  };
+
+  const runYtDlpFlatPlaylistJson = (bin: string, playlistUrl: string): Promise<any | null> =>
+    new Promise((resolve) => {
+      const args = [
+        '-4',
+        '--flat-playlist',
+        '-J',
+        '--playlist-end',
+        '200',
+        '--no-warnings',
+        '--user-agent',
+        DESKTOP_CHROME_UA,
+        playlistUrl,
+      ];
+      if (process.env.YT_COOKIES_FILE && fs.existsSync(process.env.YT_COOKIES_FILE)) {
+        args.unshift('--cookies', process.env.YT_COOKIES_FILE);
+      }
+      const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          child.kill('SIGKILL');
+          resolve(null);
+        }
+      }, 22000);
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString();
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        if (code !== 0 || !stdout.trim()) return resolve(null);
+        try {
+          resolve(JSON.parse(stdout));
+        } catch {
+          resolve(null);
+        }
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolve(null);
+        }
+      });
+    });
+
+  const readYtText = (obj: any): string => {
+    if (!obj) return '';
+    if (typeof obj.simpleText === 'string') return obj.simpleText.trim();
+    if (Array.isArray(obj.runs)) {
+      return obj.runs.map((r: any) => String(r?.text || '')).join('').trim();
+    }
+    return '';
+  };
+
+  const fetchYouTubePlaylistHtmlFallback = async (listId: string, lang: string) => {
+    const hl = lang === 'ar' ? 'ar' : 'en';
+    const pageUrl = `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}&hl=${hl}`;
+    const resp = await fetch(pageUrl, {
+      headers: {
+        'User-Agent': DESKTOP_CHROME_UA,
+        'Accept-Language': `${hl},en;q=0.8`,
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    const m =
+      html.match(/var\s+ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/) ||
+      html.match(/window\["ytInitialData"\]\s*=\s*(\{[\s\S]*?\});/);
+    if (!m) return null;
+    const data = JSON.parse(m[1]);
+    const headerMeta = data?.metadata?.playlistMetadataRenderer;
+    const title = String(headerMeta?.title || data?.header?.playlistHeaderRenderer?.title?.simpleText || '').trim();
+    const author = readYtText(data?.header?.playlistHeaderRenderer?.ownerText);
+    const tabs = data?.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
+    let contents: any[] = [];
+    for (const tab of tabs) {
+      const sec = tab?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+      for (const s of sec) {
+        const listContents = s?.itemSectionRenderer?.contents?.[0]?.playlistVideoListRenderer?.contents;
+        if (Array.isArray(listContents) && listContents.length > 0) {
+          contents = listContents;
+          break;
+        }
+      }
+      if (contents.length > 0) break;
+    }
+    const items: any[] = [];
+    for (const node of contents) {
+      const v = node?.playlistVideoRenderer;
+      if (!v || !v.videoId) continue;
+      const vid = String(v.videoId);
+      if (!/^[A-Za-z0-9_-]{6,20}$/.test(vid)) continue;
+      const vTitle = readYtText(v.title);
+      const isUnavailable =
+        !vTitle ||
+        /^\[(deleted|private)\s+video\]$/i.test(vTitle) ||
+        /^فيديو (محذوف|خاص)$/.test(vTitle);
+      const thumbs = v?.thumbnail?.thumbnails || [];
+      const bestThumb =
+        thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '') : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+      const durSec = Number(v.lengthSeconds) || 0;
+      const durText = readYtText(v.lengthText) || (durSec > 0 ? formatDuration(durSec) : '');
+      const vAuthor = readYtText(v.shortBylineText) || author;
+      items.push({
+        id: vid,
+        index: items.length + 1,
+        url: `https://www.youtube.com/watch?v=${vid}`,
+        title: vTitle || (isUnavailable ? 'Unavailable video' : vid),
+        author: vAuthor,
+        duration: durText,
+        durationSec: durSec,
+        thumbnail: bestThumb.startsWith('https://') ? bestThumb : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+        unavailable: isUnavailable,
+      });
+      if (items.length >= 200) break;
+    }
+    if (items.length === 0) return null;
+    return {
+      playlistId: listId,
+      url: `https://www.youtube.com/playlist?list=${listId}`,
+      title: title || 'YouTube Playlist',
+      author: author || 'YouTube',
+      itemCount: items.length,
+      items,
+    };
+  };
+
+  app.post('/api/playlist', async (req, res) => {
+    try {
+      const rawUrl = String(req.body?.url || '').trim();
+      const lang = req.body?.lang === 'en' ? 'en' : 'ar';
+      const listId = extractYouTubePlaylistIdServer(rawUrl);
+      if (!listId) {
+        res.status(400).json({ error: 'INVALID_PLAYLIST_URL' });
+        return;
+      }
+      const canonicalUrl = `https://www.youtube.com/playlist?list=${listId}`;
+      let result: any = null;
+
+      // Tier 1: yt-dlp --flat-playlist
+      try {
+        const bin = await ensureYtDlp();
+        if (bin) {
+          const json = await runYtDlpFlatPlaylistJson(bin, canonicalUrl);
+          const entries = Array.isArray(json?.entries) ? json.entries : [];
+          if (entries.length > 0) {
+            const items: any[] = [];
+            for (const entry of entries) {
+              const vid = String(entry?.id || '').trim();
+              if (!/^[A-Za-z0-9_-]{6,20}$/.test(vid)) continue;
+              const rawTitle = String(entry?.title || '').trim();
+              const isUnavailable =
+                !rawTitle ||
+                /^\[(deleted|private)\s+video\]$/i.test(rawTitle) ||
+                entry?.availability === 'private' ||
+                entry?.availability === 'needs_auth';
+              const durSec = Number(entry?.duration) || 0;
+              const thumbs = Array.isArray(entry?.thumbnails) ? entry.thumbnails : [];
+              const thumbUrl =
+                (thumbs.length > 0 ? String(thumbs[thumbs.length - 1]?.url || '') : '') ||
+                String(entry?.thumbnail || '') ||
+                `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+              items.push({
+                id: vid,
+                index: items.length + 1,
+                url: `https://www.youtube.com/watch?v=${vid}`,
+                title: rawTitle || (isUnavailable ? 'Unavailable video' : vid),
+                author: String(entry?.uploader || entry?.channel || json?.uploader || '').trim(),
+                duration: durSec > 0 ? formatDuration(durSec) : '',
+                durationSec: durSec,
+                thumbnail: thumbUrl.startsWith('https://') ? thumbUrl : `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+                unavailable: isUnavailable,
+              });
+              if (items.length >= 200) break;
+            }
+            if (items.length > 0) {
+              result = {
+                playlistId: listId,
+                url: canonicalUrl,
+                title: String(json?.title || 'YouTube Playlist').trim(),
+                author: String(json?.uploader || json?.channel || 'YouTube').trim(),
+                itemCount: items.length,
+                items,
+              };
+            }
+          }
+        }
+      } catch {}
+
+      // Tier 2 fallback: direct HTML ytInitialData parse
+      if (!result) {
+        try {
+          result = await fetchYouTubePlaylistHtmlFallback(listId, lang);
+        } catch {}
+      }
+
+      if (!result) {
+        res.status(422).json({ error: 'PLAYLIST_EXTRACTION_FAILED' });
+        return;
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(422).json({ error: err?.message || 'PLAYLIST_EXTRACTION_FAILED' });
+    }
+  });
+
   // 1b. Byte-Range Video & Protected-CDN Image Preview Proxy
   app.get('/api/preview/:previewId', async (req, res) => {
     const entry = previewStreams.get(req.params.previewId);
@@ -4853,7 +5182,7 @@ async function startServer() {
         id: jobId,
         status: 'starting',
         phase: mode === 'audio' ? 'extracting' : 'downloading',
-        progress: 1,
+        progress: 0,
         speedMBs: null,
         etaSec: null,
         filename,

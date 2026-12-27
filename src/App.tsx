@@ -22,6 +22,7 @@ import {
   LayoutGrid,
   Link2,
   ListPlus,
+  ListVideo,
   Loader2,
   MoreVertical,
   Music,
@@ -31,6 +32,7 @@ import {
   RefreshCw,
   RotateCcw,
   ScanSearch,
+  Search,
   Share2,
   Sparkles,
   Trash2,
@@ -388,8 +390,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.8';
-const APP_BUILD = 25;
+const APP_VERSION = '1.7.9';
+const APP_BUILD = 26;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -474,6 +476,47 @@ interface ServerMediaInfo {
   userAgent?: string;
 }
 
+interface PlaylistItem {
+  id: string;
+  index: number;
+  url: string;
+  title: string;
+  author: string;
+  duration: string;
+  durationSec?: number;
+  thumbnail: string;
+  unavailable?: boolean;
+}
+
+interface PlaylistInfo {
+  playlistId: string;
+  url: string;
+  title: string;
+  author: string;
+  itemCount: number;
+  items: PlaylistItem[];
+}
+
+function extractYouTubePlaylistId(rawUrl: string): { listId: string; isDedicatedPlaylist: boolean } | null {
+  try {
+    const clean = (rawUrl || '').trim();
+    const m = clean.match(/https?:\/\/[^\s]+/i);
+    const parsed = new URL(m ? m[0] : clean);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+    if (host !== 'youtube.com' && host !== 'music.youtube.com' && host !== 'youtu.be') {
+      return null;
+    }
+    const listId = (parsed.searchParams.get('list') || '').trim();
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(listId)) return null;
+    const isDedicatedPlaylist = /^\/playlist\/?$/i.test(parsed.pathname);
+    // Ignore ephemeral YouTube auto-mix Radio IDs (RD...) on /watch links unless explicitly /playlist
+    if (!isDedicatedPlaylist && /^RD/i.test(listId)) return null;
+    return { listId, isDedicatedPlaylist };
+  } catch {
+    return null;
+  }
+}
+
 interface WhatsAppStatusItem {
   id: string;
   name: string;
@@ -510,6 +553,7 @@ interface BgQueueJob {
 
 interface TanzeelatiMediaPlugin {
   resolveMedia(options: { url: string }): Promise<ServerMediaInfo>;
+  resolvePlaylist(options: { url: string; lang?: AppLang }): Promise<PlaylistInfo>;
   getPendingSharedUrl(): Promise<{ url: string; subject?: string }>;
   getPendingOpenTab(): Promise<{ tab?: string }>;
   getPendingOpenUpdate(): Promise<{ openUpdate?: boolean }>;
@@ -1470,6 +1514,18 @@ export default function App() {
   const [isFetching, setIsFetching] = useState(false);
   const [isRevealed, setIsRevealed] = useState(false);
   const [mode, setMode] = useState<'video' | 'audio' | 'image'>('video');
+  const [playlistInfo, setPlaylistInfo] = useState<PlaylistInfo | null>(null);
+  const [playlistLoading, setPlaylistLoading] = useState(false);
+  const [playlistSelectedIds, setPlaylistSelectedIds] = useState<Set<string>>(() => new Set());
+  const [playlistMode, setPlaylistMode] = useState<'video' | 'audio'>('video');
+  const [playlistQuality, setPlaylistQuality] = useState<string>(() => {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('tanzeelati-last-video-q') : '';
+    if (saved && OPTIONS_I18N.ar.video.some((o) => o[0] === saved)) return saved;
+    return OPTIONS_I18N.ar.video[0][0];
+  });
+  const [playlistSearch, setPlaylistSearch] = useState('');
+  const lastResolvedPlaylistIdRef = useRef<string>('');
+  const playlistEpochRef = useRef<number>(0);
   const lastVideoQRef = useRef<string>(
     (() => {
       try {
@@ -2519,6 +2575,78 @@ export default function App() {
 
     // 3. CORS-enabled client-side resolver (TikTok/X/YouTube/Direct)
     return await resolveMediaClientSide(cleanTarget, langRef.current);
+  };
+
+  const resetPlaylistState = () => {
+    playlistEpochRef.current += 1;
+    lastResolvedPlaylistIdRef.current = '';
+    setPlaylistInfo(null);
+    setPlaylistLoading(false);
+    setPlaylistSelectedIds(new Set());
+    setPlaylistSearch('');
+  };
+
+  const fetchPlaylistInfo = async (targetUrl: string, silentToast = false): Promise<PlaylistInfo | null> => {
+    const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
+    const detected = extractYouTubePlaylistId(cleanTarget);
+    if (!detected) return null;
+    const epoch = ++playlistEpochRef.current;
+    lastResolvedPlaylistIdRef.current = detected.listId;
+    setPlaylistLoading(true);
+    let resolved: PlaylistInfo | null = null;
+    try {
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const nativePl = await TanzeelatiMedia.resolvePlaylist({
+            url: `https://www.youtube.com/playlist?list=${detected.listId}`,
+            lang: langRef.current,
+          });
+          if (nativePl && Array.isArray(nativePl.items) && nativePl.items.length > 0) {
+            resolved = nativePl;
+          }
+        } catch {}
+      }
+      if (!resolved) {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 25000);
+        const res = await fetch(apiUrl('/api/playlist'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: `https://www.youtube.com/playlist?list=${detected.listId}`,
+            lang: langRef.current,
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(tid);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.items) && data.items.length > 0) {
+            resolved = data as PlaylistInfo;
+          }
+        }
+      }
+    } catch {}
+    if (epoch !== playlistEpochRef.current) return null;
+    setPlaylistLoading(false);
+    if (!resolved) {
+      if (!silentToast) {
+        const curT = UI_TEXT[langRef.current];
+        triggerToast(curT.warningTitle, curT.playlistErrorBody, 'bell');
+      }
+      return null;
+    }
+    const availableIds = resolved.items.filter((it) => !it.unavailable).map((it) => it.id);
+    setPlaylistInfo(resolved);
+    setPlaylistSelectedIds(new Set(availableIds));
+    setPlaylistSearch('');
+    setCustomVideoMeta(null);
+    setIsRevealed(false);
+    if (!silentToast) {
+      const curT = UI_TEXT[langRef.current];
+      triggerToast(curT.fetchSuccessToast, curT.fetchSuccessBody(resolved.title.slice(0, 32)));
+    }
+    return resolved;
   };
 
   const openCaughtWithRealInfo = (
@@ -3653,6 +3781,10 @@ export default function App() {
       setMainPreviewMode('video');
       setIsRevealed(false);
     }
+    const nextPl = extractYouTubePlaylistId(cleanNext);
+    if (playlistInfo && (!nextPl || nextPl.listId !== playlistInfo.playlistId)) {
+      resetPlaylistState();
+    }
   };
 
   // Debounced auto-resolve whenever a valid link is entered/pasted so quality options & sizes appear automatically
@@ -3672,9 +3804,35 @@ export default function App() {
         setMainPreviewMode('video');
         setIsRevealed(false);
       }
+      if (playlistInfo !== null || playlistLoading) {
+        resetPlaylistState();
+      }
       return;
     }
     const cleanTarget = extractUrlFromText(raw) || raw;
+    const plDetected = extractYouTubePlaylistId(cleanTarget);
+    if (plDetected?.isDedicatedPlaylist) {
+      if (
+        (playlistInfo && playlistInfo.playlistId === plDetected.listId) ||
+        lastResolvedPlaylistIdRef.current === plDetected.listId
+      ) {
+        return;
+      }
+      autoResolveTimerRef.current = window.setTimeout(async () => {
+        setIsFetching(true);
+        try {
+          await fetchPlaylistInfo(cleanTarget, true);
+        } finally {
+          setIsFetching(false);
+        }
+      }, 450);
+      return () => {
+        if (autoResolveTimerRef.current) {
+          clearTimeout(autoResolveTimerRef.current);
+          autoResolveTimerRef.current = null;
+        }
+      };
+    }
     if (
       (customVideoMeta && customVideoMeta.resolvedUrl === cleanTarget) ||
       lastAutoResolvedUrlRef.current === cleanTarget
@@ -3718,6 +3876,14 @@ export default function App() {
     }
     const cleanUrl = extractUrlFromText(raw) || raw;
     setUrl(cleanUrl);
+    const plDetected = extractYouTubePlaylistId(cleanUrl);
+    if (plDetected?.isDedicatedPlaylist) {
+      setMainPreviewActive(false);
+      setIsFetching(true);
+      await fetchPlaylistInfo(cleanUrl, false);
+      setIsFetching(false);
+      return;
+    }
     lastAutoResolvedUrlRef.current = cleanUrl;
     const epoch = ++resolveEpochRef.current;
 
@@ -3885,7 +4051,7 @@ export default function App() {
                   setProgress(Math.min(dlCap, Math.round((received / total) * dlCap)));
                   setEtaSec(bps > 0 ? Math.max(1, Math.round((total - received) / bps)) : null);
                 } else {
-                  setProgress((prev) => Math.min(dlCap - 3, prev + 3));
+                  setEtaSec(null);
                 }
                 lastTick = now;
                 lastBytes = received;
@@ -4154,7 +4320,7 @@ export default function App() {
       filename,
     });
     setShowRes(false);
-    setProgress(5);
+    setProgress(0);
     setSpeedVal(null);
     setEtaSec(null);
     setIsDownloading(true);
@@ -5093,6 +5259,85 @@ export default function App() {
     if (items.length > 1) {
       triggerToast(curT.queueAddedToastTitle, curT.savingPhotosToast(items.length));
     }
+  };
+
+  const enqueuePlaylistItems = () => {
+    if (!playlistInfo) return;
+    const chosen = playlistInfo.items.filter(
+      (it) => !it.unavailable && playlistSelectedIds.has(it.id)
+    );
+    if (chosen.length === 0) return;
+    const isAud = playlistMode === 'audio';
+    const qKey = playlistQuality;
+    const curLang = langRef.current;
+    const curT = UI_TEXT[curLang];
+    const jobs: QueuedDownloadJob[] = chosen.map((it) => {
+      const optList = isAud ? OPTIONS_I18N[curLang].audio : OPTIONS_I18N[curLang].video;
+      const optRow = optList.find((o) => o[0] === qKey) || optList[0];
+      const meta: QueuedDownloadJob['meta'] = {
+        title: it.title,
+        author: it.author || playlistInfo.author,
+        duration: it.duration || '—',
+        thumbnail: it.thumbnail,
+        resolvedUrl: it.url,
+        videoOptions: isAud
+          ? []
+          : optList.map((o) => ({
+              key: o[0],
+              labelAr: OPTIONS_I18N.ar.video.find((x) => x[0] === o[0])?.[1] || o[1],
+              labelEn: OPTIONS_I18N.en.video.find((x) => x[0] === o[0])?.[1] || o[1],
+              descAr: OPTIONS_I18N.ar.video.find((x) => x[0] === o[0])?.[2] || o[2],
+              descEn: OPTIONS_I18N.en.video.find((x) => x[0] === o[0])?.[2] || o[2],
+              sizeText: '—',
+            })),
+        audioOptions: isAud
+          ? optList.map((o) => ({
+              key: o[0],
+              labelAr: OPTIONS_I18N.ar.audio.find((x) => x[0] === o[0])?.[1] || o[1],
+              labelEn: OPTIONS_I18N.en.audio.find((x) => x[0] === o[0])?.[1] || o[1],
+              descAr: OPTIONS_I18N.ar.audio.find((x) => x[0] === o[0])?.[2] || o[2],
+              descEn: OPTIONS_I18N.en.audio.find((x) => x[0] === o[0])?.[2] || o[2],
+              sizeText: '—',
+            }))
+          : [],
+      };
+      return {
+        id: `q_${uid()}`,
+        targetUrl: it.url,
+        isAudio: isAud,
+        isImage: false,
+        formatKey: optRow[0],
+        title: it.title,
+        thumbnail: it.thumbnail,
+        platform: 'YouTube',
+        qualityLabel: optRow[1],
+        customStem: stripMediaExt(it.title),
+        meta,
+      };
+    });
+
+    const isBusy =
+      isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
+    const toQueue = isBusy ? jobs : jobs.slice(1);
+    if (toQueue.length > 0) {
+      const nextQueue = [...downloadQueueRef.current, ...toQueue];
+      downloadQueueRef.current = nextQueue;
+      setDownloadQueue(nextQueue);
+    }
+    if (!isBusy && jobs.length > 0) {
+      const first = jobs[0];
+      void startRealDownload(
+        first.targetUrl,
+        first.isAudio,
+        first.formatKey,
+        first.meta || undefined,
+        first.customStem,
+        false
+      );
+    }
+    triggerToast(curT.queueAddedToastTitle, curT.playlistQueuedToast(jobs.length));
+    resetPlaylistState();
+    setUrl('');
   };
 
   const removeQueuedJob = (jobId: string) => {
@@ -6087,6 +6332,7 @@ export default function App() {
                       setMainPreviewActive(false);
                       setMainPreviewMode('video');
                       setIsRevealed(false);
+                      resetPlaylistState();
                     }}
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round">
@@ -6119,7 +6365,219 @@ export default function App() {
                 )}
               </button>
             </div>
-            <div className={`reveal ${isRevealed ? 'open' : ''}`} id="rv">
+            {(() => {
+              const cleanNow = extractUrlFromText(url) || url.trim();
+              const plDetect = extractYouTubePlaylistId(cleanNow);
+              if (plDetect && !plDetect.isDedicatedPlaylist && !playlistInfo && !playlistLoading) {
+                return (
+                  <div className="pl-detect-banner">
+                    <div className="pl-detect-info">
+                      <ListVideo size={17} strokeWidth={2.2} />
+                      <span>{t.playlistBannerTitle}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="pl-detect-btn"
+                      onClick={() => void fetchPlaylistInfo(cleanNow, false)}
+                    >
+                      {t.playlistOpenBtn}
+                    </button>
+                  </div>
+                );
+              }
+              return null;
+            })()}
+            {playlistLoading && (
+              <div className="pl-loading-box" role="status">
+                <Loader2 size={18} strokeWidth={2.3} className="upd-spin" />
+                <span>{t.playlistLoading}</span>
+              </div>
+            )}
+            {playlistInfo && !playlistLoading && (() => {
+              const availItems = playlistInfo.items.filter((it) => !it.unavailable);
+              const allAvailSelected =
+                availItems.length > 0 &&
+                availItems.every((it) => playlistSelectedIds.has(it.id));
+              const qNorm = playlistSearch.trim().toLowerCase();
+              const visibleItems = qNorm
+                ? playlistInfo.items.filter(
+                    (it) =>
+                      it.title.toLowerCase().includes(qNorm) ||
+                      it.author.toLowerCase().includes(qNorm)
+                  )
+                : playlistInfo.items;
+              const selectedCount = availItems.filter((it) =>
+                playlistSelectedIds.has(it.id)
+              ).length;
+              const plOpts =
+                playlistMode === 'audio' ? OPTIONS_I18N[lang].audio : OPTIONS_I18N[lang].video;
+
+              return (
+                <div className="pl-card">
+                  <div className="pl-head">
+                    <div className="pl-head-ico" aria-hidden="true">
+                      <ListVideo size={19} strokeWidth={2.2} />
+                    </div>
+                    <div className="pl-head-meta">
+                      <b>{playlistInfo.title || t.playlistTitle}</b>
+                      <span>
+                        {playlistInfo.author} · {t.playlistVideosCount(playlistInfo.items.length)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="pl-close-btn"
+                      aria-label={t.playlistCloseAria}
+                      title={t.playlistCloseAria}
+                      onClick={() => resetPlaylistState()}
+                    >
+                      <X size={16} strokeWidth={2.4} />
+                    </button>
+                  </div>
+
+                  <div className="pl-opts-row">
+                    <div className="pl-mode-seg" role="tablist">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={playlistMode === 'video'}
+                        className={playlistMode === 'video' ? 'on' : ''}
+                        onClick={() => {
+                          setPlaylistMode('video');
+                          setPlaylistQuality(
+                            pickPreferredQualityKey(
+                              'video',
+                              OPTIONS_I18N[lang].video.map((o) => o[0])
+                            )
+                          );
+                        }}
+                      >
+                        <Film size={14} strokeWidth={2.2} />
+                        <span>{t.videoTab}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={playlistMode === 'audio'}
+                        className={playlistMode === 'audio' ? 'on' : ''}
+                        onClick={() => {
+                          setPlaylistMode('audio');
+                          setPlaylistQuality(
+                            pickPreferredQualityKey(
+                              'audio',
+                              OPTIONS_I18N[lang].audio.map((o) => o[0])
+                            )
+                          );
+                        }}
+                      >
+                        <Music size={14} strokeWidth={2.2} />
+                        <span>{t.audioTab}</span>
+                      </button>
+                    </div>
+                    <select
+                      className="pl-quality-sel"
+                      aria-label={t.qualityLabel}
+                      value={playlistQuality}
+                      onChange={(e) => setPlaylistQuality(e.target.value)}
+                    >
+                      {plOpts.map(([k, lbl]) => (
+                        <option key={k} value={k}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="pl-toolbar">
+                    <button
+                      type="button"
+                      className="pl-sel-all-btn"
+                      onClick={() => {
+                        if (allAvailSelected) {
+                          setPlaylistSelectedIds(new Set());
+                        } else {
+                          setPlaylistSelectedIds(new Set(availItems.map((it) => it.id)));
+                        }
+                      }}
+                    >
+                      <span className={`pl-check-box ${allAvailSelected ? 'on' : ''}`}>
+                        {allAvailSelected && <Check size={12} strokeWidth={3} />}
+                      </span>
+                      <span>{allAvailSelected ? t.playlistDeselectAll : t.playlistSelectAll}</span>
+                    </button>
+                    <span className="pl-count-badge">
+                      {t.playlistSelectedCount(selectedCount, availItems.length)}
+                    </span>
+                  </div>
+
+                  {playlistInfo.items.length >= 8 && (
+                    <div className="pl-search-wrap">
+                      <Search size={14} strokeWidth={2.2} />
+                      <input
+                        type="text"
+                        className="pl-search-input"
+                        placeholder={t.playlistSearchPlaceholder}
+                        value={playlistSearch}
+                        onChange={(e) => setPlaylistSearch(e.target.value)}
+                      />
+                    </div>
+                  )}
+
+                  <div className="pl-list" role="list">
+                    {visibleItems.map((it) => {
+                      const isSel = !it.unavailable && playlistSelectedIds.has(it.id);
+                      return (
+                        <button
+                          key={it.id}
+                          type="button"
+                          role="listitem"
+                          disabled={Boolean(it.unavailable)}
+                          className={`pl-item ${isSel ? 'sel' : ''} ${it.unavailable ? 'dis' : ''}`}
+                          onClick={() => {
+                            if (it.unavailable) return;
+                            setPlaylistSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(it.id)) next.delete(it.id);
+                              else next.add(it.id);
+                              return next;
+                            });
+                          }}
+                        >
+                          <span className={`pl-check-box ${isSel ? 'on' : ''}`} aria-hidden="true">
+                            {isSel && <Check size={12} strokeWidth={3} />}
+                          </span>
+                          <span className="pl-thumb-wrap">
+                            <img
+                              src={it.thumbnail}
+                              alt=""
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="pl-idx-chip">{it.index}</span>
+                            {it.duration && <span className="pl-dur-chip">{it.duration}</span>}
+                          </span>
+                          <span className="pl-item-meta">
+                            <b>{it.unavailable ? t.playlistUnavailable : it.title}</b>
+                            {!it.unavailable && it.author && <span>{it.author}</span>}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="pl-dl-btn"
+                    disabled={selectedCount === 0}
+                    onClick={enqueuePlaylistItems}
+                  >
+                    <Download size={18} strokeWidth={2.4} />
+                    <span>{t.playlistDownloadSelected(selectedCount)}</span>
+                  </button>
+                </div>
+              );
+            })()}
+            <div className={`reveal ${isRevealed && !playlistInfo && !playlistLoading ? 'open' : ''}`} id="rv">
               <div>
                 <div className="pv-wrap">
                   <div className="pv-head-row">
@@ -6255,6 +6713,9 @@ export default function App() {
                   (hasVideoOpts || hasAudioOpts || hasImageOpts || carouselItems.length > 0)
               );
 
+              if (playlistInfo || playlistLoading) {
+                return null;
+              }
               if (!canShowQualityOptions) {
                 return (
                   <div className="q-composer-hint" role="status">
@@ -7424,7 +7885,7 @@ export default function App() {
                       <div className="bar bg-job-bar">
                         <div
                           className={`fill ${isPausedJob ? 'paused' : 'run'}`}
-                          style={{ width: `${job.status === 'queued' ? 0 : Math.max(2, pct)}%` }}
+                          style={{ width: `${job.status === 'queued' ? 0 : pct}%` }}
                         ></div>
                       </div>
                     </div>

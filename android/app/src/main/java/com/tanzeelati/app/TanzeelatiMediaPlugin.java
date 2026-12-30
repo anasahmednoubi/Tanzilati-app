@@ -7361,7 +7361,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
                     conn.setRequestProperty("Referer", "https://www.pinterest.com/pin/" + pinId + "/");
                     if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                        String body = readStream(conn.getInputStream());
+                        String body = readStreamAsString(conn.getInputStream());
                         JSONObject root = new JSONObject(body);
                         JSONObject resp = root.optJSONObject("resource_response");
                         JSONObject pinData = resp != null ? resp.optJSONObject("data") : null;
@@ -7446,7 +7446,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     }
 
                     if (imageOrder.isEmpty() && videos.isEmpty()) {
-                        String ogVid = extractFirstGroup(html, "<meta[^>]+property=[\"']og:video(?::secure_url)?[\"'][^>]+content=[\"']([^\"']+)[\"']");
+                        String ogVid = firstMatch(html, "<meta[^>]+property=[\"']og:video(?::secure_url)?[\"'][^>]+content=[\"']([^\"']+)[\"']");
                         if (ogVid != null) {
                             String cleanV = sanitizePinUrl(ogVid);
                             if (isAllowedPinimgUrl(cleanV) && cleanV.toLowerCase(Locale.US).matches(".*\\.mp4(?:\\?.*|$)")) {
@@ -7457,7 +7457,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         while (imgM.find() && imageOrder.size() < 25) {
                             addPinterestImageCandidate(imageMap, imageOrder, imgM.group(0));
                         }
-                        String ogImg = extractFirstGroup(
+                        String ogImg = firstMatch(
                             html,
                             "<meta[^>]+property=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']",
                             "<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+property=[\"']og:image[\"']"
@@ -7466,7 +7466,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     }
 
                     if (title.isEmpty()) {
-                        String ogT = extractFirstGroup(
+                        String ogT = firstMatch(
                             html,
                             "<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']",
                             "<title[^>]*>([^<]+)</title>"

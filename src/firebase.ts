@@ -19,6 +19,7 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
   collection,
   doc,
   getDoc,
@@ -39,7 +40,23 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreDb() {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreDb();
 export const auth = getAuth(app);
 
 export const FIREBASE_PUBLIC_CONFIG = {
@@ -110,12 +127,27 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isOfflineFirestoreError(error: unknown): boolean {
+  if (!error) return false;
+  const code = typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code.toLowerCase()
+    : '';
+  if (code === 'unavailable' || code === 'deadline-exceeded') return true;
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    msg.includes('the client is offline') ||
+    msg.includes('could not reach cloud firestore backend') ||
+    msg.includes('network-request-failed') ||
+    msg.includes('failed to get document because the client is offline')
+  );
+}
+
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore backend unreachable right now; continuing in offline mode.');
     }
   }
 }
@@ -250,9 +282,10 @@ export async function syncUserProfile(user: User): Promise<void> {
 
   let exists = false;
   try {
-    const snap = await getDocFromServer(profileRef).catch(() => getDoc(profileRef));
+    const snap = await getDoc(profileRef);
     exists = snap.exists();
   } catch (err) {
+    if (isOfflineFirestoreError(err)) return;
     handleFirestoreError(err, OperationType.GET, path);
   }
 
@@ -267,12 +300,14 @@ export async function syncUserProfile(user: User): Promise<void> {
     try {
       await updateDoc(profileRef, updatePayload);
     } catch (err) {
+      if (isOfflineFirestoreError(err)) return;
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
   } else {
     try {
       await setDoc(profileRef, payload);
     } catch (err) {
+      if (isOfflineFirestoreError(err)) return;
       handleFirestoreError(err, OperationType.CREATE, path);
     }
   }
@@ -312,9 +347,10 @@ export async function saveUserPreferences(uid: string, prefs: CloudPreferences):
 
   let exists = false;
   try {
-    const snap = await getDocFromServer(prefRef).catch(() => getDoc(prefRef));
+    const snap = await getDoc(prefRef);
     exists = snap.exists();
   } catch (err) {
+    if (isOfflineFirestoreError(err)) return;
     handleFirestoreError(err, OperationType.GET, path);
   }
 
@@ -322,12 +358,14 @@ export async function saveUserPreferences(uid: string, prefs: CloudPreferences):
     try {
       await updateDoc(prefRef, sanitizePrefsPayload(uid, prefs, false));
     } catch (err) {
+      if (isOfflineFirestoreError(err)) return;
       handleFirestoreError(err, OperationType.UPDATE, path);
     }
   } else {
     try {
       await setDoc(prefRef, sanitizePrefsPayload(uid, prefs, true));
     } catch (err) {
+      if (isOfflineFirestoreError(err)) return;
       handleFirestoreError(err, OperationType.CREATE, path);
     }
   }
@@ -364,6 +402,7 @@ export function subscribeUserPreferences(
     },
     (err) => {
       if (onError) onError(err);
+      if (isOfflineFirestoreError(err)) return;
       handleFirestoreError(err, OperationType.GET, path);
     }
   );
@@ -415,9 +454,10 @@ export async function uploadDownloadItems(
   if (!existingIds) {
     try {
       const q = query(colRef, where('uid', '==', uid), limit(500));
-      const snap = await getDocsFromServer(q).catch(() => getDocs(q));
+      const snap = await getDocs(q);
       existingIds = new Set(snap.docs.map((d) => d.id));
     } catch (err) {
+      if (isOfflineFirestoreError(err)) return 0;
       handleFirestoreError(err, OperationType.LIST, colPath);
     }
   }
@@ -445,6 +485,7 @@ export async function uploadDownloadItems(
       for (const { id } of chunk) existingIds!.add(id);
       uploaded += chunk.length;
     } catch (batchErr) {
+      if (isOfflineFirestoreError(batchErr)) return uploaded;
       // Recover per-item so an already-existing cloud doc (blocked by allow update: if false) doesn't block valid new records
       for (const { id, docData } of chunk) {
         const ref = doc(db, 'users', uid, 'downloads', id);
@@ -458,6 +499,7 @@ export async function uploadDownloadItems(
           existingIds!.add(id);
           uploaded += 1;
         } catch (itemErr) {
+          if (isOfflineFirestoreError(itemErr)) return uploaded;
           handleFirestoreError(itemErr || batchErr, OperationType.WRITE, `${colPath}/${id}`);
         }
       }
@@ -497,6 +539,7 @@ export function subscribeUserDownloads(
     },
     (err) => {
       if (onError) onError(err);
+      if (isOfflineFirestoreError(err)) return;
       handleFirestoreError(err, OperationType.LIST, colPath);
     }
   );

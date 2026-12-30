@@ -300,6 +300,7 @@ function inferCdnReferer(streamUrl?: string): string | undefined {
   if (lower.includes('cdninstagram.com') || lower.includes('instagram.com')) return 'https://www.instagram.com/';
   if (lower.includes('tiktok') || lower.includes('muscdn') || lower.includes('byteoversea')) return 'https://www.tiktok.com/';
   if (lower.includes('twimg.com') || lower.includes('twitter.com') || lower.includes('x.com')) return 'https://x.com/';
+  if (lower.includes('pinimg.com') || lower.includes('pinterest.')) return 'https://www.pinterest.com/';
   return undefined;
 }
 
@@ -3598,11 +3599,402 @@ async function resolveSocialHtmlFallback(targetUrl: string): Promise<MediaInfoRe
   }
 }
 
+function isPinterestUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return (
+      host === 'pin.it' ||
+      host.endsWith('.pin.it') ||
+      /(?:^|\.)pinterest\.(?:com|co\.uk|ca|de|fr|es|it|jp|kr|pt|ru|se|ch|at|cl|mx|ph|nz|ie|dk|fi|nl|pl|br|in|com\.au|com\.mx|co\.kr|co\.jp)$/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedPinimgUrl(rawUrl?: string | null): boolean {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return false;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    return host === 'i.pinimg.com' || host === 'v1.pinimg.com' || host === 'v.pinimg.com' || host.endsWith('.pinimg.com');
+  } catch {
+    return false;
+  }
+}
+
+function sanitizePinUrl(rawUrl?: string | null): string {
+  const cleaned = unescapeSocialUrl(decodeHtmlEntities(rawUrl || '')).trim();
+  if (!cleaned) return '';
+  if (cleaned.startsWith('//')) return `https:${cleaned}`;
+  if (cleaned.startsWith('http://')) return `https://${cleaned.slice(7)}`;
+  return cleaned;
+}
+
+function pinterestImageStem(urlStr: string): string {
+  const m = urlStr.match(/\/([0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]+\.[a-z0-9]+)/i);
+  if (m?.[1]) return m[1].toLowerCase();
+  return urlStr.replace(/\/(?:\d+x\d*|originals)\//i, '/_/').split('?')[0].toLowerCase();
+}
+
+function pinterestImageRank(urlStr: string): number {
+  if (/\/originals\//i.test(urlStr)) return 10000;
+  const m = urlStr.match(/\/(\d{2,4})x(\d{0,4})\//i);
+  if (m) return Number(m[1]) || 0;
+  return 0;
+}
+
+function isBadPinterestAssetUrl(urlStr: string): boolean {
+  const lower = urlStr.toLowerCase();
+  if (/\/(?:30x30|60x60|75x75|100x100|140x140|150x150|170x|200x|236x|avatars?|user_avatars?|profile)\b/i.test(lower)) {
+    return true;
+  }
+  if (/default_\d+|pinterest_logo|favicon|badge|sprite|webapp/i.test(lower)) return true;
+  return false;
+}
+
+function addPinterestImageCandidate(
+  map: Map<string, string>,
+  order: string[],
+  rawUrl?: string | null
+) {
+  const url = sanitizePinUrl(rawUrl);
+  if (!isAllowedPinimgUrl(url)) return;
+  if (!/\.(?:jpe?g|png|webp|gif)(?:\?|$)/i.test(url)) return;
+  if (isBadPinterestAssetUrl(url)) return;
+  const stem = pinterestImageStem(url);
+  const existing = map.get(stem);
+  if (!existing) {
+    map.set(stem, url);
+    order.push(stem);
+  } else if (pinterestImageRank(url) > pinterestImageRank(existing)) {
+    map.set(stem, url);
+  }
+}
+
+function extractBestPinterestVideoFromList(videoList: any): { url: string; height: number; durationSec: number; thumbnail: string } | null {
+  if (!videoList || typeof videoList !== 'object') return null;
+  let best: { url: string; height: number; durationSec: number; thumbnail: string } | null = null;
+  for (const key of Object.keys(videoList)) {
+    const entry = videoList[key];
+    if (!entry || typeof entry !== 'object') continue;
+    const rawVUrl = sanitizePinUrl(entry.url);
+    if (!isAllowedPinimgUrl(rawVUrl)) continue;
+    if (!/\.mp4(?:\?|$)/i.test(rawVUrl)) continue;
+    const h = Number(entry.height) || Number(entry.width) || 0;
+    const durMs = Number(entry.duration) || 0;
+    const durSec = durMs > 1000 ? Math.round(durMs / 1000) : Math.round(durMs);
+    const thumb = sanitizePinUrl(entry.thumbnail || '');
+    if (!best || h > best.height) {
+      best = { url: rawVUrl, height: h, durationSec: durSec, thumbnail: thumb };
+    }
+  }
+  return best;
+}
+
+function extractPinterestPinId(urlStr: string): string | null {
+  const m1 = urlStr.match(/\/pin\/(?:[^/?#]+--)?(\d{6,})(?:[/?#]|$)/i);
+  if (m1?.[1]) return m1[1];
+  const m2 = urlStr.match(/[?&](?:pin_id|pinId)=(\d{6,})/i);
+  if (m2?.[1]) return m2[1];
+  return null;
+}
+
+function collectPinDataFromObject(
+  pinData: any,
+  imageMap: Map<string, string>,
+  imageOrder: string[],
+  videos: Array<{ url: string; height: number; durationSec: number; thumbnail: string }>
+) {
+  if (!pinData || typeof pinData !== 'object') return;
+
+  // 1. Carousel slots (multi-image / mixed pins)
+  const slots = pinData.carousel_data?.carousel_slots;
+  if (Array.isArray(slots) && slots.length > 0) {
+    for (const slot of slots) {
+      if (!slot || typeof slot !== 'object') continue;
+      const imgs = slot.images;
+      const picked =
+        imgs?.orig?.url ||
+        imgs?.['1200x']?.url ||
+        imgs?.['736x']?.url ||
+        imgs?.['564x']?.url ||
+        imgs?.['474x']?.url;
+      if (picked) addPinterestImageCandidate(imageMap, imageOrder, picked);
+      const vid = extractBestPinterestVideoFromList(slot.videos?.video_list);
+      if (vid && !videos.some((v) => v.url === vid.url)) videos.push(vid);
+    }
+  }
+
+  // 2. Story / Idea Pins (multi-page)
+  const pages = pinData.story_pin_data?.pages;
+  if (Array.isArray(pages) && pages.length > 0) {
+    for (const page of pages) {
+      const blocks = Array.isArray(page?.blocks) ? page.blocks : [];
+      for (const block of blocks) {
+        if (!block || typeof block !== 'object') continue;
+        const bImgs = block.image?.images;
+        const bUrl =
+          bImgs?.originals?.url ||
+          bImgs?.orig?.url ||
+          bImgs?.['1200x']?.url ||
+          bImgs?.['750x']?.url ||
+          bImgs?.['736x']?.url ||
+          bImgs?.['564x']?.url;
+        if (bUrl) addPinterestImageCandidate(imageMap, imageOrder, bUrl);
+        const bVid = extractBestPinterestVideoFromList(block.video?.video_list);
+        if (bVid && !videos.some((v) => v.url === bVid.url)) videos.push(bVid);
+      }
+      if (page?.image?.images) {
+        const pImgs = page.image.images;
+        addPinterestImageCandidate(
+          imageMap,
+          imageOrder,
+          pImgs.originals?.url || pImgs.orig?.url || pImgs['1200x']?.url || pImgs['736x']?.url
+        );
+      }
+    }
+  }
+
+  // 3. Single video on pin
+  const mainVid = extractBestPinterestVideoFromList(pinData.videos?.video_list);
+  if (mainVid && !videos.some((v) => v.url === mainVid.url)) videos.push(mainVid);
+
+  // 4. Primary image (only add if carousel/story didn't already populate multiple images)
+  if (imageOrder.length === 0 && pinData.images && typeof pinData.images === 'object') {
+    const imgs = pinData.images;
+    const orig =
+      imgs.orig?.url ||
+      imgs.originals?.url ||
+      imgs['1200x']?.url ||
+      imgs['736x']?.url ||
+      imgs['564x']?.url ||
+      imgs['474x']?.url;
+    if (orig) addPinterestImageCandidate(imageMap, imageOrder, orig);
+  }
+}
+
+async function resolvePinterest(rawUrl: string): Promise<MediaInfoResult | null> {
+  try {
+    let targetUrl = rawUrl;
+    if (/^https?:\/\/(?:www\.)?pin\.it\//i.test(targetUrl)) {
+      const hopped = await fetchHtmlWithCookies(targetUrl, DESKTOP_CHROME_UA);
+      if (hopped?.finalUrl && isPinterestUrl(hopped.finalUrl)) {
+        targetUrl = hopped.finalUrl;
+      }
+    }
+
+    const pinId = extractPinterestPinId(targetUrl);
+    const imageMap = new Map<string, string>();
+    const imageOrder: string[] = [];
+    const videos: Array<{ url: string; height: number; durationSec: number; thumbnail: string }> = [];
+    let title = '';
+    let author = 'Pinterest';
+
+    // Tier 1: Pinterest PinResource JSON API (no auth required for public pins)
+    if (pinId) {
+      try {
+        const dataPayload = encodeURIComponent(
+          JSON.stringify({
+            options: { id: pinId, field_set_key: 'unauth_react_main_pin' },
+            context: {},
+          })
+        );
+        const sourcePath = encodeURIComponent(`/pin/${pinId}/`);
+        const apiUrl = `https://www.pinterest.com/resource/PinResource/get/?source_url=${sourcePath}&data=${dataPayload}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 12000);
+        try {
+          const resp = await fetch(apiUrl, {
+            headers: {
+              'User-Agent': DESKTOP_CHROME_UA,
+              Accept: 'application/json, text/javascript, */*; q=0.01',
+              'X-Requested-With': 'XMLHttpRequest',
+              Referer: `https://www.pinterest.com/pin/${pinId}/`,
+            },
+            signal: ctrl.signal,
+          });
+          if (resp.ok) {
+            const json: any = await resp.json();
+            const pinData = json?.resource_response?.data;
+            if (pinData && typeof pinData === 'object') {
+              collectPinDataFromObject(pinData, imageMap, imageOrder, videos);
+              title = String(
+                pinData.title ||
+                  pinData.grid_title ||
+                  pinData.seo_title ||
+                  pinData.description ||
+                  pinData.closeup_unified_description ||
+                  ''
+              ).trim();
+              const pinner = pinData.pinner || pinData.native_creator;
+              if (pinner?.full_name) author = String(pinner.full_name).trim();
+              else if (pinner?.username) author = `@${String(pinner.username).trim()}`;
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {}
+    }
+
+    // Tier 2: Pin page HTML (__PWS_DATA__ / __PWS_INITIAL_PROPS__ + OG tags)
+    if (imageOrder.length === 0 && videos.length === 0) {
+      const canonicalPinUrl = pinId ? `https://www.pinterest.com/pin/${pinId}/` : targetUrl;
+      const fetched = await fetchHtmlWithCookies(canonicalPinUrl, DESKTOP_CHROME_UA);
+      if (fetched?.html) {
+        const html = fetched.html;
+        if (fetched.finalUrl && isPinterestUrl(fetched.finalUrl)) {
+          targetUrl = fetched.finalUrl;
+        }
+
+        // Parse embedded JSON scripts first
+        const scriptRegex = /<script[^>]+id=["'](?:__PWS_DATA__|__PWS_INITIAL_PROPS__)["'][^>]*>([\s\S]*?)<\/script>/gi;
+        let sm: RegExpExecArray | null;
+        while ((sm = scriptRegex.exec(html)) !== null) {
+          try {
+            const parsed = JSON.parse(sm[1]);
+            const stack: any[] = [parsed];
+            const seenObjs = new Set<any>();
+            let steps = 0;
+            while (stack.length > 0 && steps < 4000) {
+              steps++;
+              const cur = stack.pop();
+              if (!cur || typeof cur !== 'object' || seenObjs.has(cur)) continue;
+              seenObjs.add(cur);
+              if (pinId && String(cur.id || '') === pinId && (cur.images || cur.carousel_data || cur.story_pin_data || cur.videos)) {
+                collectPinDataFromObject(cur, imageMap, imageOrder, videos);
+                if (!title) {
+                  title = String(cur.title || cur.grid_title || cur.description || '').trim();
+                }
+                const pinner = cur.pinner || cur.native_creator;
+                if (author === 'Pinterest' && pinner) {
+                  if (pinner.full_name) author = String(pinner.full_name).trim();
+                  else if (pinner.username) author = `@${String(pinner.username).trim()}`;
+                }
+              }
+              if (Array.isArray(cur)) {
+                for (let i = 0; i < cur.length && i < 80; i++) stack.push(cur[i]);
+              } else {
+                const keys = Object.keys(cur);
+                for (let i = 0; i < keys.length && i < 60; i++) stack.push(cur[keys[i]]);
+              }
+            }
+          } catch {}
+        }
+
+        // Fallback: OG tags & raw originals URLs in HTML
+        if (imageOrder.length === 0 && videos.length === 0) {
+          const ogVideo = html.match(/<meta[^>]+property=["']og:video(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i)?.[1];
+          if (ogVideo) {
+            const cleanV = sanitizePinUrl(ogVideo);
+            if (isAllowedPinimgUrl(cleanV) && /\.mp4(?:\?|$)/i.test(cleanV)) {
+              videos.push({ url: cleanV, height: 720, durationSec: 0, thumbnail: '' });
+            }
+          }
+
+          const origMatches = html.matchAll(/https?:\/\/i\.pinimg\.com\/(?:originals|1200x|736x)\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]+\.(?:jpg|jpeg|png|webp|gif)/gi);
+          for (const m of origMatches) {
+            addPinterestImageCandidate(imageMap, imageOrder, m[0]);
+            if (imageOrder.length >= 25) break;
+          }
+
+          const ogImg =
+            html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+            html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)?.[1];
+          if (ogImg) addPinterestImageCandidate(imageMap, imageOrder, ogImg);
+        }
+
+        if (!title) {
+          const ogTitle =
+            html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+            html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
+          if (ogTitle) title = decodeHtmlEntities(ogTitle).replace(/\s*\|\s*Pinterest\s*$/i, '').trim();
+        }
+      }
+    }
+
+    const images = imageOrder.map((stem) => imageMap.get(stem)!).filter(Boolean);
+    if (images.length === 0 && videos.length === 0) return null;
+
+    const cleanTitle = (title || (images.length > 1 ? 'Pinterest Images' : videos.length > 0 ? 'Pinterest Video' : 'Pinterest Image'))
+      .replace(/\s+/g, ' ')
+      .slice(0, 90);
+
+    const videoOptions: FormatOption[] = [];
+    const imageOptions: FormatOption[] = [];
+    const mediaItems: MediaCarouselItem[] = [];
+
+    const imgSizes = await Promise.all(
+      images.slice(0, 20).map((u, idx) => (idx < 8 ? probeContentLength(u, DESKTOP_CHROME_UA) : Promise.resolve(undefined)))
+    );
+
+    let maxDurSec = 0;
+    let firstVideoBytes: number | undefined;
+    for (let i = 0; i < videos.length; i++) {
+      const v = videos[i];
+      if (v.durationSec > maxDurSec) maxDurSec = v.durationSec;
+      const vBytes = i === 0 ? await probeContentLength(v.url, DESKTOP_CHROME_UA) : undefined;
+      if (i === 0) firstVideoBytes = vBytes;
+      if (i === 0) {
+        videoOptions.push({
+          key: 'best',
+          labelAr: v.height > 0 ? `أفضل جودة (${v.height}p · MP4)` : 'أفضل جودة متاحة (MP4)',
+          labelEn: v.height > 0 ? `Best Quality (${v.height}p · MP4)` : 'Best Available Quality (MP4)',
+          descAr: 'MP4 · بينترست HD',
+          descEn: 'MP4 · Pinterest HD',
+          sizeText: vBytes ? formatBytes(vBytes, true) : '—',
+          sizeBytes: vBytes,
+          height: v.height || 720,
+          directUrl: v.url,
+          userAgent: DESKTOP_CHROME_UA,
+        });
+      }
+      mediaItems.push(
+        buildMediaItem(mediaItems.length, 'video', v.url, v.thumbnail || images[0] || '', DESKTOP_CHROME_UA, vBytes)
+      );
+    }
+
+    for (let i = 0; i < images.length; i++) {
+      const imgUrl = images[i];
+      const b = imgSizes[i];
+      imageOptions.push(buildImageOption(i, images.length, imgUrl, DESKTOP_CHROME_UA, b));
+      mediaItems.push(buildMediaItem(mediaItems.length, 'image', imgUrl, imgUrl, DESKTOP_CHROME_UA, b));
+    }
+
+    const isPhotoPost = videoOptions.length === 0 && imageOptions.length > 0;
+    const primaryThumb = images[0] || videos[0]?.thumbnail || '';
+
+    return {
+      url: targetUrl,
+      title: cleanTitle,
+      author,
+      duration: maxDurSec > 0 ? formatDuration(maxDurSec) : images.length > 1 ? `${images.length} صور` : '—',
+      durationSec: maxDurSec,
+      thumbnail: primaryThumb,
+      platformAr: 'بينترست',
+      platformEn: 'Pinterest',
+      engine: 'direct',
+      isPhotoPost,
+      videoOptions,
+      audioOptions: videoOptions.length > 0 ? defaultAudioOptions(maxDurSec, firstVideoBytes) : [],
+      imageOptions: imageOptions.length > 0 ? imageOptions : undefined,
+      mediaItems: mediaItems.length > 0 ? mediaItems : undefined,
+      fallbackStreamUrl: videos[0]?.url || images[0],
+      fallbackAudioUrl: videos[0]?.url,
+      previewUrl: videos[0]?.url,
+      userAgent: DESKTOP_CHROME_UA,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function resolveMediaInfo(rawUrl: string): Promise<MediaInfoResult> {
   let targetUrl = normalizeUrl(rawUrl);
   if (!targetUrl) throw new Error('EMPTY_URL');
 
-  if (/^https?:\/\/t\.co\//i.test(targetUrl)) {
+  if (/^https?:\/\/(?:t\.co|pin\.it)\//i.test(targetUrl)) {
     try {
       const hopped = await fetchHtmlWithCookies(targetUrl, DESKTOP_CHROME_UA);
       if (hopped?.finalUrl && hopped.finalUrl.startsWith('http')) {
@@ -3649,7 +4041,13 @@ async function resolveMediaInfo(rawUrl: string): Promise<MediaInfoResult> {
     if (th) return th;
   }
 
-  // 4c. YouTube Community Posts (/post/, /community, /posts, ?lb=)
+  // 4c. Pinterest pins, carousels, story/idea pins & video pins
+  if (isPinterestUrl(targetUrl)) {
+    const pin = await resolvePinterest(targetUrl);
+    if (pin) return pin;
+  }
+
+  // 4d. YouTube Community Posts (/post/, /community, /posts, ?lb=)
   if (isYouTubePostUrl(targetUrl)) {
     const ytPost = await resolveYouTubePost(targetUrl);
     if (ytPost) return ytPost;
@@ -4435,7 +4833,6 @@ async function processDownloadJob(
               if (isHls) {
                 job.status = 'extracting';
                 job.phase = 'extracting';
-                job.progress = Math.max(job.progress, 28);
                 job.etaSec = 8;
                 const ua = info.userAgent || INNERTUBE_IOS_UA;
                 try {
@@ -5221,7 +5618,13 @@ async function startServer() {
       id: job.id,
       status: job.status,
       phase: job.phase,
-      progress: Math.round(job.progress * 10) / 10,
+      progress:
+        job.phase === 'downloading' &&
+        job.status !== 'ready' &&
+        (job.totalBytes || 0) > 0 &&
+        (job.downloadedBytes || 0) === 0
+          ? 0
+          : Math.round(job.progress * 10) / 10,
       speedMBs: job.speedMBs,
       etaSec: job.etaSec,
       downloadedBytes: job.downloadedBytes || 0,

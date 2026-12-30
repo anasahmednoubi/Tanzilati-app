@@ -9,6 +9,8 @@ import {
   Ban,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ClipboardPaste,
   Copy,
   Download,
@@ -38,6 +40,7 @@ import {
   Trash2,
   UserPlus,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -169,7 +172,7 @@ const inferPlatformLabel = (rawUrl: string): string => {
   if (lower.includes('facebook.com') || lower.includes('fb.watch') || lower.includes('fb.com') || lower.includes('fb.me')) return 'Facebook';
   if (lower.includes('threads.net') || lower.includes('threads.com')) return 'Threads';
   if (lower.includes('reddit.com') || lower.includes('redd.it')) return 'Reddit';
-  if (lower.includes('pinterest.com') || lower.includes('pin.it')) return 'Pinterest';
+  if (lower.includes('pinterest.') || lower.includes('pin.it')) return 'Pinterest';
   if (lower.includes('soundcloud')) return 'SoundCloud';
   if (lower.includes('vimeo.com')) return 'Vimeo';
   return 'Web';
@@ -390,8 +393,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.7.9';
-const APP_BUILD = 26;
+const APP_VERSION = '1.8.0';
+const APP_BUILD = 27;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -517,6 +520,75 @@ function extractYouTubePlaylistId(rawUrl: string): { listId: string; isDedicated
   }
 }
 
+function normalizeUrlForDupCheck(rawUrl?: string): string {
+  if (!rawUrl) return '';
+  try {
+    const clean = rawUrl.trim();
+    const m = clean.match(/https?:\/\/[^\s]+/i);
+    const parsed = new URL(m ? m[0] : clean);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+    // Canonicalize all YouTube video URL forms to the video ID
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+      if (/^[A-Za-z0-9_-]{6,20}$/.test(id)) return `yt:${id}`;
+    }
+    if (host === 'youtube.com' || host === 'music.youtube.com') {
+      const v = parsed.searchParams.get('v');
+      if (v && /^[A-Za-z0-9_-]{6,20}$/.test(v)) return `yt:${v}`;
+      const pathMatch = parsed.pathname.match(/^\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{6,20})/i);
+      if (pathMatch) return `yt:${pathMatch[1]}`;
+    }
+    // Strip common share/tracking query params so the same post matches cleanly
+    const dropKeys = [
+      'si', 'feature', 'pp', 't', 'start', 'ab_channel', 'igsh', 'igshid',
+      'fbclid', 'ref', 'ref_src', 'ref_url', 's', 'is_from_webapp', 'sender_device',
+      'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+    ];
+    dropKeys.forEach((k) => parsed.searchParams.delete(k));
+    const sortedParams = [...parsed.searchParams.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, val]) => `${k}=${val}`)
+      .join('&');
+    const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${host}${cleanPath}${sortedParams ? `?${sortedParams}` : ''}`.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+interface PreviousDownloadMatch {
+  hasVideo: boolean;
+  hasAudio: boolean;
+  hasImage: boolean;
+  latestEntry: HistoryEntry;
+  count: number;
+}
+
+function findPreviousDownloads(
+  rawUrl: string | undefined,
+  historyList: HistoryEntry[]
+): PreviousDownloadMatch | null {
+  const targetKey = normalizeUrlForDupCheck(rawUrl);
+  if (!targetKey || historyList.length === 0) return null;
+  let hasVideo = false;
+  let hasAudio = false;
+  let hasImage = false;
+  let latestEntry: HistoryEntry | null = null;
+  let count = 0;
+  for (const item of historyList) {
+    if (item.status && item.status !== 'completed') continue;
+    if (!item.sourceUrl) continue;
+    if (normalizeUrlForDupCheck(item.sourceUrl) !== targetKey) continue;
+    count += 1;
+    if (!latestEntry) latestEntry = item;
+    if (item.isImage) hasImage = true;
+    else if (item.a) hasAudio = true;
+    else hasVideo = true;
+  }
+  if (!latestEntry || count === 0) return null;
+  return { hasVideo, hasAudio, hasImage, latestEntry, count };
+}
+
 interface WhatsAppStatusItem {
   id: string;
   name: string;
@@ -628,6 +700,31 @@ interface TanzeelatiMediaPlugin {
     theme: 'auto' | 'light' | 'dark';
     accKey: string;
   }): Promise<{ ok: boolean }>;
+  syncDownloadPrefs(options: {
+    maxConcurrent: number;
+    allowMobileData: boolean;
+  }): Promise<{ ok: boolean; maxConcurrent: number; allowMobileData: boolean }>;
+  isMobileDataBlocked(): Promise<{
+    onMobileData: boolean;
+    allowMobileData: boolean;
+    blocked: boolean;
+  }>;
+  enqueueBackgroundDownload(options: {
+    url: string;
+    title?: string;
+    thumbnail?: string;
+    platform?: string;
+    videoUrl?: string;
+    audioUrl?: string;
+    userAgent?: string;
+    qualityKey?: string;
+    sizeText?: string;
+    filename: string;
+    mimeType: string;
+    fallbackUrl?: string;
+    isAudio: boolean;
+    isImage?: boolean;
+  }): Promise<{ ok: boolean; queuePos: number }>;
   drainPendingNativeHistory(): Promise<{
     items: Array<{
       id: string;
@@ -772,7 +869,7 @@ function extractUrlFromText(text?: string | null): string | null {
 
   // Match domain links like youtu.be/xxx, fb.watch/xxx, or tiktok.com/@user/video/xxx
   const domainMatch = trimmed.match(
-    /((?:www\.|m\.|mbasic\.|web\.|touch\.)?(?:youtube\.com|youtu\.be|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com|instagram\.com|instagr\.am|facebook\.com|fb\.watch|fb\.com|fb\.me|twitter\.com|x\.com|threads\.net|threads\.com|reddit\.com|redd\.it|soundcloud\.com|vimeo\.com|pin\.it|pinterest\.com)\/[^\s<>"'{}|\\^`.,;:!?)\]]+)/i
+    /((?:www\.|m\.|mbasic\.|web\.|touch\.|[a-z]{2}\.)?(?:youtube\.com|youtu\.be|tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com|instagram\.com|instagr\.am|facebook\.com|fb\.watch|fb\.com|fb\.me|twitter\.com|x\.com|threads\.net|threads\.com|reddit\.com|redd\.it|soundcloud\.com|vimeo\.com|pin\.it|pinterest\.(?:com|co\.uk|ca|de|fr|es|it|jp|kr|pt|ru|se|ch|at|cl|mx|ph|nz|ie|dk|fi|nl|pl|br|in|com\.au|com\.mx|co\.kr|co\.jp))\/[^\s<>"'{}|\\^`.,;:!?)\]]+)/i
   );
   if (domainMatch) {
     return unwrapFacebookShimUrl(`https://${domainMatch[1]}`);
@@ -1573,6 +1670,48 @@ export default function App() {
   const [mainPreviewActive, setMainPreviewActive] = useState(false);
   const [mainPreviewMode, setMainPreviewMode] = useState<'video' | 'embed' | 'none'>('video');
 
+  // Multi-image selection & full-size preview lightbox
+  const [selectedMediaIndices, setSelectedMediaIndices] = useState<Set<number>>(() => new Set());
+  const [caughtSelectedMediaIndices, setCaughtSelectedMediaIndices] = useState<Set<number>>(() => new Set());
+  const [mediaLightbox, setMediaLightbox] = useState<{
+    items: MediaCarouselItem[];
+    index: number;
+    title: string;
+    source: 'main' | 'caught';
+  } | null>(null);
+
+  useEffect(() => {
+    const items = customVideoMeta?.mediaItems || [];
+    if (items.length > 0) {
+      setSelectedMediaIndices(new Set(items.map((it) => it.index)));
+    } else {
+      setSelectedMediaIndices(new Set());
+    }
+  }, [customVideoMeta?.resolvedUrl, customVideoMeta?.mediaItems]);
+
+  useEffect(() => {
+    if (!mediaLightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMediaLightbox(null);
+      } else if (e.key === 'ArrowRight') {
+        setMediaLightbox((prev) =>
+          prev && prev.items.length > 1
+            ? { ...prev, index: (prev.index + (lang === 'ar' ? -1 : 1) + prev.items.length) % prev.items.length }
+            : prev
+        );
+      } else if (e.key === 'ArrowLeft') {
+        setMediaLightbox((prev) =>
+          prev && prev.items.length > 1
+            ? { ...prev, index: (prev.index + (lang === 'ar' ? 1 : -1) + prev.items.length) % prev.items.length }
+            : prev
+        );
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mediaLightbox, lang]);
+
   const currentVideoTitle = customVideoMeta?.title || t.sampleTitle;
   const currentVideoAuthor = customVideoMeta?.author || t.sampleAuthor;
   const currentVideoDuration = customVideoMeta?.duration || '—';
@@ -1675,9 +1814,25 @@ export default function App() {
     if (loaded > 0) return formatProgressSize(loaded);
     return null;
   };
+  const formatEtaText = (rawSec: number | null | undefined): string | null => {
+    if (typeof rawSec !== 'number' || !Number.isFinite(rawSec) || rawSec < 0) return null;
+    const totalSec = Math.max(0, Math.round(rawSec));
+    if (totalSec === 0) return `0 ${t.secUnit}`;
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    if (hrs > 0) {
+      return mins > 0 ? `${hrs} ${t.hrUnit} ${mins} ${t.minUnit}` : `${hrs} ${t.hrUnit}`;
+    }
+    if (mins > 0) {
+      return secs > 0 ? `${mins} ${t.minUnit} ${secs} ${t.secUnit}` : `${mins} ${t.minUnit}`;
+    }
+    return `${secs} ${t.secUnit}`;
+  };
   const dlBytesText = formatBytesPair(dlBytes, dlTotalBytes);
   const speedText = `${t.speedLabel} ${speedVal ? `${speedVal} MB/s` : '—'}`;
-  const etaText = `${t.etaLabel} ${etaSec !== null ? `${etaSec} ${t.secUnit}` : '—'}`;
+  const formattedEta = formatEtaText(etaSec);
+  const etaText = `${t.etaLabel} ${formattedEta || '—'}`;
 
   const [motQuoteIdx, setMotQuoteIdx] = useState<number>(() => {
     const d = new Date();
@@ -1721,7 +1876,42 @@ export default function App() {
   }, [history]);
 
   // Settings Sub-Page: null (main settings) | 'font' | 'theme' | 'lang' | 'link' | 'notif'
-  const [hSub, setHSub] = useState<'font' | 'theme' | 'lang' | 'link' | 'notif' | null>(null);
+  const [hSub, setHSub] = useState<'font' | 'theme' | 'lang' | 'link' | 'notif' | 'downloads' | null>(null);
+  const [maxConcurrentDownloads, setMaxConcurrentDownloads] = useState<number>(() => {
+    try {
+      const saved = parseInt(localStorage.getItem('tz-max-concurrent') || '1', 10);
+      if (saved >= 1 && saved <= 4) return saved;
+    } catch {}
+    return 1;
+  });
+  const [allowMobileData, setAllowMobileData] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('tz-allow-mobile-data');
+      if (saved === '0') return false;
+    } catch {}
+    return true;
+  });
+  const maxConcurrentRef = useRef<number>(maxConcurrentDownloads);
+  maxConcurrentRef.current = maxConcurrentDownloads;
+  const allowMobileDataRef = useRef<boolean>(allowMobileData);
+  allowMobileDataRef.current = allowMobileData;
+  const webBgTimersRef = useRef<Map<string, number>>(new Map());
+  const webBgActiveCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tz-max-concurrent', String(maxConcurrentDownloads));
+    } catch {}
+    try {
+      localStorage.setItem('tz-allow-mobile-data', allowMobileData ? '1' : '0');
+    } catch {}
+    if (Capacitor.isNativePlatform()) {
+      TanzeelatiMedia.syncDownloadPrefs({
+        maxConcurrent: maxConcurrentDownloads,
+        allowMobileData,
+      }).catch(() => {});
+    }
+  }, [maxConcurrentDownloads, allowMobileData]);
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [wipeArm, setWipeArm] = useState(false);
   const [wipeAllArm, setWipeAllArm] = useState(false);
@@ -2046,6 +2236,15 @@ export default function App() {
 
   // --- Clipboard & Share Sheet Catcher State ---
   const [caughtVideo, setCaughtVideo] = useState<CaughtVideoInfo | null>(null);
+
+  useEffect(() => {
+    const items = caughtVideo?.mediaItems || [];
+    if (items.length > 0) {
+      setCaughtSelectedMediaIndices(new Set(items.map((it) => it.index)));
+    } else {
+      setCaughtSelectedMediaIndices(new Set());
+    }
+  }, [caughtVideo?.url, caughtVideo?.mediaItems]);
   const [caughtMode, setCaughtMode] = useState<'video' | 'audio' | 'image'>('video');
   const [caughtQuality, setCaughtQuality] = useState<string>(OPTIONS_I18N.ar.video[0][0]);
   const [caughtPreviewActive, setCaughtPreviewActive] = useState(false);
@@ -3419,7 +3618,16 @@ export default function App() {
   };
 
   const handlePauseBgJob = (jobId: string) => {
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform()) {
+      setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, status: 'paused' } : j)));
+      fetch(apiUrl(`/api/download/pause/${jobId}`), { method: 'POST' })
+        .then(() => {
+          const curT = UI_TEXT[langRef.current];
+          triggerToast(curT.appName, curT.bgPausedToast, 'bell');
+        })
+        .catch(() => {});
+      return;
+    }
     setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, status: 'paused' } : j)));
     TanzeelatiMedia.pauseBackgroundDownload({ jobId })
       .then(() => {
@@ -3434,7 +3642,16 @@ export default function App() {
   };
 
   const handleResumeBgJob = (jobId: string) => {
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform()) {
+      setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, status: 'downloading' } : j)));
+      fetch(apiUrl(`/api/download/resume/${jobId}`), { method: 'POST' })
+        .then(() => {
+          const curT = UI_TEXT[langRef.current];
+          triggerToast(curT.appName, curT.bgResumedToast, 'check');
+        })
+        .catch(() => {});
+      return;
+    }
     setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, status: 'downloading' } : j)));
     TanzeelatiMedia.resumeBackgroundDownload({ jobId })
       .then(() => {
@@ -3449,7 +3666,20 @@ export default function App() {
   };
 
   const handleCancelBgJob = (jobId: string) => {
-    if (!Capacitor.isNativePlatform()) return;
+    if (!Capacitor.isNativePlatform()) {
+      const iv = webBgTimersRef.current.get(jobId);
+      if (iv) {
+        window.clearInterval(iv);
+        webBgTimersRef.current.delete(jobId);
+        webBgActiveCountRef.current = Math.max(0, webBgActiveCountRef.current - 1);
+      }
+      setBgJobs((prev) => prev.filter((j) => j.jobId !== jobId));
+      fetch(apiUrl(`/api/download/cancel/${jobId}`), { method: 'POST' }).catch(() => {});
+      const curT = UI_TEXT[langRef.current];
+      triggerToast(curT.appName, curT.bgCancelledToast, 'bell');
+      window.setTimeout(() => dispatchParallelQueueSlots(), 120);
+      return;
+    }
     setBgJobs((prev) => prev.map((j) => (j.jobId === jobId ? { ...j, cancelling: true } : j)));
     TanzeelatiMedia.cancelBackgroundDownload({ jobId })
       .then(() => {
@@ -4426,15 +4656,21 @@ export default function App() {
           setEtaSec(null);
           return;
         }
-        if (typeof ev.progress === 'number' && ev.progress >= 0) setProgress(ev.progress);
-        if (ev.speedMBs) setSpeedVal(ev.speedMBs);
-        if (typeof ev.etaSec === 'number') setEtaSec(ev.etaSec);
         if (typeof ev.downloadedBytes === 'number' && ev.downloadedBytes >= 0) {
           setDlBytes(ev.downloadedBytes);
         }
         if (typeof ev.totalBytes === 'number' && ev.totalBytes >= 0) {
           setDlTotalBytes(ev.totalBytes);
         }
+        if (typeof ev.progress === 'number' && ev.progress >= 0) {
+          const isZeroRealBytes =
+            ev.phase === 'downloading' &&
+            typeof ev.downloadedBytes === 'number' &&
+            ev.downloadedBytes === 0;
+          setProgress(isZeroRealBytes ? 0 : Math.max(0, Math.min(100, ev.progress)));
+        }
+        if (ev.speedMBs) setSpeedVal(ev.speedMBs);
+        if (typeof ev.etaSec === 'number') setEtaSec(ev.etaSec);
         if (ev.phase === 'extracting') setDlPhase('extracting');
         else if (ev.phase === 'downloading') setDlPhase('downloading');
       });
@@ -4624,14 +4860,24 @@ export default function App() {
           return;
         }
 
-        setProgress(typeof st.progress === 'number' ? Math.min(isNativeAndroid ? 92 : 100, st.progress) : 0);
+        const stDlBytes = typeof st.downloadedBytes === 'number' && st.downloadedBytes >= 0 ? st.downloadedBytes : 0;
+        const stTotalBytes = typeof st.totalBytes === 'number' && st.totalBytes >= 0 ? st.totalBytes : 0;
+        const isServerZeroBytes =
+          st.phase === 'downloading' && stTotalBytes > 0 && stDlBytes === 0;
+        setProgress(
+          isServerZeroBytes
+            ? 0
+            : typeof st.progress === 'number'
+              ? Math.max(0, Math.min(isNativeAndroid ? 92 : 100, st.progress))
+              : 0
+        );
         setSpeedVal(st.speedMBs || null);
         setEtaSec(typeof st.etaSec === 'number' ? st.etaSec : null);
-        if (typeof st.downloadedBytes === 'number' && st.downloadedBytes > 0) {
-          setDlBytes(st.downloadedBytes);
+        if (stDlBytes > 0) {
+          setDlBytes(stDlBytes);
         }
-        if (typeof st.totalBytes === 'number' && st.totalBytes > 0) {
-          setDlTotalBytes(st.totalBytes);
+        if (stTotalBytes > 0) {
+          setDlTotalBytes(stTotalBytes);
         }
 
         if (st.phase === 'extracting') setDlPhase('extracting');
@@ -4801,6 +5047,14 @@ export default function App() {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
+    }
+    if (!allowMobileDataRef.current) {
+      const blocked = await isBlockedByMobileData();
+      if (blocked) {
+        const curT = UI_TEXT[langRef.current];
+        triggerToast(curT.mobileDataBlockedTitle, curT.mobileDataBlockedBody, 'bell');
+        return;
+      }
     }
     const cleanTarget = extractUrlFromText(targetUrl) || targetUrl.trim();
     const trimmedCustomStem = stripMediaExt(customStem || '');
@@ -5124,6 +5378,242 @@ export default function App() {
     };
   };
 
+  const isBlockedByMobileData = async (): Promise<boolean> => {
+    if (allowMobileDataRef.current) return false;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const res = await TanzeelatiMedia.isMobileDataBlocked();
+        return Boolean(res?.blocked);
+      } catch {
+        return false;
+      }
+    }
+    try {
+      const conn = (navigator as Navigator & { connection?: { type?: string } }).connection;
+      if (conn && conn.type === 'cellular') return true;
+    } catch {}
+    return false;
+  };
+
+  const launchParallelBgJob = async (job: QueuedDownloadJob) => {
+    const blocked = await isBlockedByMobileData();
+    if (blocked) {
+      const curT = UI_TEXT[langRef.current];
+      triggerToast(curT.mobileDataBlockedTitle, curT.mobileDataBlockedBody, 'bell');
+      const nextQueue = [job, ...downloadQueueRef.current];
+      downloadQueueRef.current = nextQueue;
+      setDownloadQueue(nextQueue);
+      return;
+    }
+
+    const isImg = Boolean(job.isImage);
+    const isAud = !isImg && job.isAudio;
+
+    if (Capacitor.isNativePlatform()) {
+      const meta = job.meta;
+      const slideM = job.formatKey.match(/^media-(\d+)$/);
+      const slide = slideM && meta?.mediaItems
+        ? meta.mediaItems.find((m) => m.index === Number(slideM[1]))
+        : undefined;
+      const opts = isImg ? meta?.imageOptions : isAud ? meta?.audioOptions : meta?.videoOptions;
+      const chosen = opts?.find((o) => o.key === job.formatKey) || opts?.[0];
+      const videoUrl = isImg
+        ? slide?.url || chosen?.directUrl || meta?.thumbnail || ''
+        : slide?.url || chosen?.directUrl || meta?.fallbackStreamUrl || '';
+      const audioUrl = isImg
+        ? ''
+        : chosen?.audioUrl || (isAud ? chosen?.directUrl || meta?.fallbackAudioUrl : '') || '';
+      const mimeType = isImg
+        ? 'image/jpeg'
+        : isAud
+          ? 'audio/mpeg'
+          : 'video/mp4';
+      const filename = buildPredictedFilename(
+        job.customStem || job.title || 'tanzeelati-media',
+        isAud,
+        job.formatKey,
+        videoUrl,
+        isImg
+      );
+      try {
+        await TanzeelatiMedia.enqueueBackgroundDownload({
+          url: job.targetUrl,
+          title: job.title,
+          thumbnail: job.thumbnail,
+          platform: job.platform,
+          videoUrl,
+          audioUrl,
+          userAgent: slide?.userAgent || chosen?.userAgent,
+          qualityKey: job.formatKey,
+          sizeText: job.sizeText,
+          filename,
+          mimeType,
+          fallbackUrl: meta?.fallbackStreamUrl,
+          isAudio: isAud,
+          isImage: isImg,
+        });
+        const snap = await TanzeelatiMedia.getBackgroundQueueSnapshot();
+        if (snap) setBgJobs(Array.isArray(snap.jobs) ? snap.jobs : []);
+      } catch (err: any) {
+        const msg = String(err?.message || err || '');
+        if (msg.includes('MOBILE_DATA_BLOCKED')) {
+          const curT = UI_TEXT[langRef.current];
+          triggerToast(curT.mobileDataBlockedTitle, curT.mobileDataBlockedBody, 'bell');
+        }
+      }
+      return;
+    }
+
+    // Web parallel background job against /api/download/start
+    webBgActiveCountRef.current += 1;
+    try {
+      const startRes = await fetch(apiUrl('/api/download/start'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: job.targetUrl,
+          mode: isImg ? 'image' : isAud ? 'audio' : 'video',
+          quality: job.formatKey,
+          ...(job.customStem ? { customName: job.customStem } : {}),
+        }),
+      });
+      if (!startRes.ok) throw new Error('START_FAILED');
+      const { jobId, filename, title } = (await startRes.json()) as {
+        jobId: string;
+        filename: string;
+        title: string;
+      };
+      const entryBg: BgQueueJob = {
+        jobId,
+        title: job.title || title || filename,
+        filename: filename || job.title,
+        thumbnail: job.thumbnail,
+        platform: job.platform,
+        sizeText: job.sizeText,
+        isAudio: isAud,
+        isImage: isImg,
+        status: isAud ? 'extracting' : 'downloading',
+        progress: 0,
+      };
+      setBgJobs((prev) => [...prev.filter((b) => b.jobId !== jobId), entryBg]);
+
+      const iv = window.setInterval(async () => {
+        try {
+          const stRes = await fetch(apiUrl(`/api/download/status/${jobId}`));
+          if (!stRes.ok) return;
+          const st = await stRes.json();
+          const stDl = typeof st.downloadedBytes === 'number' ? st.downloadedBytes : 0;
+          const stTot = typeof st.totalBytes === 'number' ? st.totalBytes : 0;
+          const pct =
+            st.phase === 'downloading' && stTot > 0 && stDl === 0
+              ? 0
+              : typeof st.progress === 'number'
+                ? Math.max(0, Math.min(100, st.progress))
+                : 0;
+          if (st.status === 'ready') {
+            window.clearInterval(iv);
+            webBgTimersRef.current.delete(jobId);
+            webBgActiveCountRef.current = Math.max(0, webBgActiveCountRef.current - 1);
+            setBgJobs((prev) => prev.filter((b) => b.jobId !== jobId));
+            const outName = st.filename || filename || `${job.title}.${isImg ? 'jpg' : isAud ? 'mp3' : 'mp4'}`;
+            const a = document.createElement('a');
+            a.href = apiUrl(`/api/download/file/${jobId}`);
+            a.download = outName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            recordNewHistoryEntry({
+              id: jobId,
+              n: outName,
+              a: isAud,
+              isImage: isImg,
+              status: 'completed',
+              formatKey: job.formatKey,
+              fresh: true,
+              sourceUrl: job.targetUrl,
+              platform: job.platform,
+              sizeText: stTot > 0 ? formatClientBytes(stTot, true) : job.sizeText,
+              thumb: job.thumbnail,
+              createdAtMs: Date.now(),
+            });
+            dispatchParallelQueueSlots();
+            return;
+          }
+          if (st.status === 'error' || st.status === 'cancelled') {
+            window.clearInterval(iv);
+            webBgTimersRef.current.delete(jobId);
+            webBgActiveCountRef.current = Math.max(0, webBgActiveCountRef.current - 1);
+            setBgJobs((prev) => prev.filter((b) => b.jobId !== jobId));
+            recordNewHistoryEntry({
+              id: jobId,
+              n: filename || job.title,
+              a: isAud,
+              isImage: isImg,
+              status: st.status === 'cancelled' ? 'cancelled' : 'failed',
+              formatKey: job.formatKey,
+              fresh: true,
+              sourceUrl: job.targetUrl,
+              platform: job.platform,
+              sizeText: job.sizeText,
+              thumb: job.thumbnail,
+              createdAtMs: Date.now(),
+            });
+            dispatchParallelQueueSlots();
+            return;
+          }
+          setBgJobs((prev) =>
+            prev.map((b) =>
+              b.jobId === jobId
+                ? {
+                    ...b,
+                    status: st.status === 'paused' ? 'paused' : st.phase === 'extracting' ? 'extracting' : 'downloading',
+                    progress: pct,
+                    speedMBs: st.speedMBs || undefined,
+                    etaSec: typeof st.etaSec === 'number' ? st.etaSec : undefined,
+                    downloadedBytes: stDl > 0 ? stDl : b.downloadedBytes,
+                    totalBytes: stTot > 0 ? stTot : b.totalBytes,
+                  }
+                : b
+            )
+          );
+        } catch {}
+      }, 650);
+      webBgTimersRef.current.set(jobId, iv);
+    } catch {
+      webBgActiveCountRef.current = Math.max(0, webBgActiveCountRef.current - 1);
+      dispatchParallelQueueSlots();
+    }
+  };
+
+  const dispatchParallelQueueSlots = () => {
+    const limit = Math.max(1, Math.min(4, maxConcurrentRef.current));
+    if (limit <= 1) return;
+    while (downloadQueueRef.current.length > 0) {
+      const mainBusy =
+        isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
+      const nativeBgActive = Capacitor.isNativePlatform()
+        ? bgJobs.filter((b) => b.status === 'downloading' || b.status === 'extracting' || b.status === 'queued').length
+        : 0;
+      const usedSlots = (mainBusy ? 1 : 0) + webBgActiveCountRef.current + nativeBgActive;
+      if (usedSlots >= limit) break;
+      const [nextJob, ...rest] = downloadQueueRef.current;
+      downloadQueueRef.current = rest;
+      setDownloadQueue(rest);
+      if (Capacitor.isNativePlatform()) {
+        void launchParallelBgJob(nextJob);
+        break; // native snapshot updates async; subsequent ticks fill any remaining slots
+      } else {
+        void launchParallelBgJob(nextJob);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (maxConcurrentDownloads > 1 && downloadQueue.length > 0) {
+      dispatchParallelQueueSlots();
+    }
+  }, [maxConcurrentDownloads, downloadQueue.length]);
+
   const enqueueDownloadJob = (job: QueuedDownloadJob, clearComposer = false) => {
     const isBusy =
       isDownloading || dlPhase === 'paused' || Boolean(activeSessionRef.current);
@@ -5162,6 +5652,9 @@ export default function App() {
       setIsEditingFilename(false);
       setMainPreviewActive(false);
       setIsRevealed(false);
+    }
+    if (maxConcurrentRef.current > 1) {
+      window.setTimeout(() => dispatchParallelQueueSlots(), 80);
     }
   };
 
@@ -6367,6 +6860,37 @@ export default function App() {
             </div>
             {(() => {
               const cleanNow = extractUrlFromText(url) || url.trim();
+              const dupMatch = cleanNow ? findPreviousDownloads(cleanNow, history) : null;
+              if (!dupMatch) return null;
+              const dupTitle =
+                dupMatch.hasVideo && dupMatch.hasAudio
+                  ? t.dupAlertTitleBoth
+                  : dupMatch.hasAudio
+                    ? t.dupAlertTitleAudio
+                    : dupMatch.hasImage && !dupMatch.hasVideo
+                      ? t.dupAlertTitleImage
+                      : t.dupAlertTitleVideo;
+              return (
+                <div className="dup-alert-banner" role="status">
+                  <div className="dup-alert-ico" aria-hidden="true">
+                    <AlertTriangle size={16} strokeWidth={2.3} />
+                  </div>
+                  <div className="dup-alert-body">
+                    <b>{dupTitle}</b>
+                    <span>{t.dupAlertHint}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="dup-alert-btn"
+                    onClick={() => switchTab('S')}
+                  >
+                    {t.dupAlertViewHistory}
+                  </button>
+                </div>
+              );
+            })()}
+            {(() => {
+              const cleanNow = extractUrlFromText(url) || url.trim();
               const plDetect = extractYouTubePlaylistId(cleanNow);
               if (plDetect && !plDetect.isDedicatedPlaylist && !playlistInfo && !playlistLoading) {
                 return (
@@ -6558,7 +7082,13 @@ export default function App() {
                           </span>
                           <span className="pl-item-meta">
                             <b>{it.unavailable ? t.playlistUnavailable : it.title}</b>
-                            {!it.unavailable && it.author && <span>{it.author}</span>}
+                            {!it.unavailable && (
+                              <span>
+                                {findPreviousDownloads(it.url, history)
+                                  ? `${it.author ? `${it.author} · ` : ''}${t.dupAlertPlaylistChip}`
+                                  : it.author}
+                              </span>
+                            )}
                           </span>
                         </button>
                       );
@@ -6822,87 +7352,161 @@ export default function App() {
                     </div>
                   )}
 
-                  {showCarousel && (
-                    <div className="media-gallery-card" aria-label={t.mediaItemsCount(carouselItems.length)}>
-                      <div className="media-gallery-head">
-                        <span className="media-gallery-title">
-                          <LayoutGrid size={16} strokeWidth={2.2} />
-                          <span>{t.mediaItemsCount(carouselItems.length)}</span>
-                        </span>
-                        {carouselItems.length > 1 && (
-                          <button
-                            type="button"
-                            className="media-gallery-all-btn"
-                            onClick={() =>
-                              enqueueAllMediaCarousel(
-                                carouselItems,
-                                targetUrlMain,
-                                customVideoMeta,
-                                customFilenameStem
-                              )
-                            }
-                          >
-                            <Download size={14} strokeWidth={2.4} />
-                            <span>{t.saveAllMediaBtn(carouselItems.length)}</span>
-                          </button>
-                        )}
-                      </div>
-                      <div className="media-gallery-grid">
-                        {carouselItems.map((item) => {
-                          const thumbSrc = resolvePreviewSrc(item.thumbnail || item.url);
-                          return (
-                            <article key={`slide-${item.index}`} className="media-item-card">
-                              <div className="media-item-thumb">
-                                {thumbSrc ? (
-                                  <img
-                                    src={thumbSrc}
-                                    alt={`${customVideoMeta?.title || 'Media'} ${item.index + 1}`}
-                                    loading="lazy"
-                                    referrerPolicy="no-referrer"
-                                  />
-                                ) : (
-                                  <EmojiIcon name={item.type === 'video' ? 'video' : 'sparkles'} size={24} />
-                                )}
-                                <span className="media-item-badge">
-                                  {item.type === 'image' ? (
-                                    <ImageIcon size={11} strokeWidth={2.3} />
-                                  ) : (
-                                    <Film size={11} strokeWidth={2.3} />
+                  {showCarousel && (() => {
+                    const selectedItems = carouselItems.filter((it) =>
+                      selectedMediaIndices.has(it.index)
+                    );
+                    const allSelected =
+                      carouselItems.length > 0 && selectedItems.length === carouselItems.length;
+                    const toggleMainItem = (idx: number) => {
+                      setSelectedMediaIndices((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(idx)) next.delete(idx);
+                        else next.add(idx);
+                        return next;
+                      });
+                    };
+                    const toggleMainAll = () => {
+                      if (allSelected) setSelectedMediaIndices(new Set());
+                      else setSelectedMediaIndices(new Set(carouselItems.map((it) => it.index)));
+                    };
+                    return (
+                      <div className="media-gallery-card" aria-label={t.mediaItemsCount(carouselItems.length)}>
+                        <div className="media-gallery-head">
+                          <span className="media-gallery-title">
+                            <LayoutGrid size={16} strokeWidth={2.2} />
+                            <span>{t.mediaItemsCount(carouselItems.length)}</span>
+                          </span>
+                          {carouselItems.length > 1 && (
+                            <div className="media-gallery-actions">
+                              <button
+                                type="button"
+                                className="media-sel-all-btn"
+                                onClick={toggleMainAll}
+                              >
+                                <span className={`media-sel-all-box ${allSelected ? 'on' : ''}`}>
+                                  {allSelected && <Check size={11} strokeWidth={3} />}
+                                </span>
+                                <span>{allSelected ? t.mediaDeselectAll : t.mediaSelectAll}</span>
+                                <span className="media-sel-count">
+                                  {t.mediaSelectedCount(selectedItems.length, carouselItems.length)}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="media-gallery-all-btn"
+                                disabled={selectedItems.length === 0}
+                                onClick={() =>
+                                  enqueueAllMediaCarousel(
+                                    selectedItems,
+                                    targetUrlMain,
+                                    customVideoMeta,
+                                    customFilenameStem
+                                  )
+                                }
+                              >
+                                <Download size={14} strokeWidth={2.4} />
+                                <span>
+                                  {allSelected
+                                    ? t.saveAllMediaBtn(carouselItems.length)
+                                    : t.mediaDownloadSelected(selectedItems.length)}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="media-gallery-grid">
+                          {carouselItems.map((item, pos) => {
+                            const thumbSrc = resolvePreviewSrc(item.thumbnail || item.url);
+                            const isChecked = selectedMediaIndices.has(item.index);
+                            return (
+                              <article
+                                key={`slide-${item.index}`}
+                                className={`media-item-card ${carouselItems.length > 1 && isChecked ? 'sel' : ''}`}
+                              >
+                                <div className="media-item-thumb">
+                                  <button
+                                    type="button"
+                                    className="media-item-thumb-btn"
+                                    aria-label={t.mediaPreviewAria(pos + 1)}
+                                    onClick={() =>
+                                      setMediaLightbox({
+                                        items: carouselItems,
+                                        index: pos,
+                                        title: customVideoMeta?.title || 'Media',
+                                        source: 'main',
+                                      })
+                                    }
+                                  >
+                                    {thumbSrc ? (
+                                      <img
+                                        src={thumbSrc}
+                                        alt={`${customVideoMeta?.title || 'Media'} ${pos + 1}`}
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    ) : (
+                                      <EmojiIcon name={item.type === 'video' ? 'video' : 'sparkles'} size={24} />
+                                    )}
+                                    <span className="media-item-zoom-hint" aria-hidden="true">
+                                      <ZoomIn size={13} strokeWidth={2.4} />
+                                    </span>
+                                  </button>
+                                  <span className="media-item-badge">
+                                    {item.type === 'image' ? (
+                                      <ImageIcon size={11} strokeWidth={2.3} />
+                                    ) : (
+                                      <Film size={11} strokeWidth={2.3} />
+                                    )}
+                                    <span>{pos + 1}</span>
+                                  </span>
+                                  {carouselItems.length > 1 && (
+                                    <button
+                                      type="button"
+                                      className={`media-item-check ${isChecked ? 'on' : ''}`}
+                                      aria-label={t.mediaSelectItemAria(pos + 1)}
+                                      aria-pressed={isChecked}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleMainItem(item.index);
+                                      }}
+                                    >
+                                      {isChecked && <Check size={14} strokeWidth={3} />}
+                                    </button>
                                   )}
-                                  <span>{item.index + 1}</span>
-                                </span>
-                              </div>
-                              <div className="media-item-foot">
-                                <span className="media-item-meta">
-                                  {item.sizeText && item.sizeText !== '—'
-                                    ? item.sizeText
-                                    : item.type === 'image'
-                                      ? t.photoTypeLabel
-                                      : t.videoTypeLabel}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="media-item-save"
-                                  aria-label={t.savePhotoBtn}
-                                  title={t.savePhotoBtn}
-                                  onClick={() =>
-                                    enqueueMediaCarouselSlide(
-                                      item,
-                                      targetUrlMain,
-                                      customVideoMeta,
-                                      customFilenameStem
-                                    )
-                                  }
-                                >
-                                  <Download size={15} strokeWidth={2.4} />
-                                </button>
-                              </div>
-                            </article>
-                          );
-                        })}
+                                </div>
+                                <div className="media-item-foot">
+                                  <span className="media-item-meta">
+                                    {item.sizeText && item.sizeText !== '—'
+                                      ? item.sizeText
+                                      : item.type === 'image'
+                                        ? t.photoTypeLabel
+                                        : t.videoTypeLabel}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="media-item-save"
+                                    aria-label={t.savePhotoBtn}
+                                    title={t.savePhotoBtn}
+                                    onClick={() =>
+                                      enqueueMediaCarouselSlide(
+                                        item,
+                                        targetUrlMain,
+                                        customVideoMeta,
+                                        customFilenameStem
+                                      )
+                                    }
+                                  >
+                                    <Download size={15} strokeWidth={2.4} />
+                                  </button>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   <div className="q-rect-list" id="ddList" role="radiogroup" aria-label={t.qualityLabel}>
                     {activeQualityList().map(([v, labelText, descText, sizeText]) => {
@@ -7130,7 +7734,13 @@ export default function App() {
                     >
                       {stateText}
                     </span>
-                    <b id="pct">{Math.floor(progress)}%</b>
+                    <b id="pct">
+                      {Math.floor(
+                        dlPhase === 'downloading' && dlTotalBytes > 0 && dlBytes <= 0
+                          ? 0
+                          : Math.max(0, Math.min(100, progress))
+                      )}%
+                    </b>
                   </div>
                   <div className="dl-title" dir="auto">
                     {activeDlMeta?.title || currentVideoTitle}
@@ -7145,11 +7755,22 @@ export default function App() {
                 </div>
               </div>
               <div className="bar">
-                <div
-                  className={`fill ${isDownloading ? 'run' : dlPhase === 'paused' ? 'paused' : ''}`}
-                  id="bar"
-                  style={{ width: `${progress}%` }}
-                ></div>
+                {(() => {
+                  const effPct =
+                    dlPhase === 'downloading' && dlTotalBytes > 0 && dlBytes <= 0
+                      ? 0
+                      : Math.max(0, Math.min(100, progress));
+                  return (
+                    <div
+                      className={`fill ${isDownloading ? 'run' : dlPhase === 'paused' ? 'paused' : ''}`}
+                      id="bar"
+                      style={{
+                        width: `${effPct}%`,
+                        transition: effPct === 0 ? 'none' : undefined,
+                      }}
+                    ></div>
+                  );
+                })()}
               </div>
               <div className="meta">
                 <span id="speed">{speedText}</span>
@@ -7665,7 +8286,11 @@ export default function App() {
                   </span>
                 </span>
                 <b style={{ fontSize: '16px', color: dlPhase === 'paused' ? '#d97706' : 'var(--acc)' }}>
-                  {Math.floor(progress)}%
+                  {Math.floor(
+                    dlPhase === 'downloading' && dlTotalBytes > 0 && dlBytes <= 0
+                      ? 0
+                      : Math.max(0, Math.min(100, progress))
+                  )}%
                 </b>
               </div>
               <div className="dl-media-row">
@@ -7693,16 +8318,27 @@ export default function App() {
                       dlBytesText || activeDlMeta?.sizeText,
                       dlPhase === 'paused' ? t.pausedStatus : null,
                       isDownloading && speedVal ? `${speedVal} MB/s` : null,
-                      isDownloading && etaSec !== null && etaSec > 0 ? `${etaSec} ${t.secUnit}` : null,
+                      isDownloading && etaSec !== null && etaSec > 0 ? formatEtaText(etaSec) : null,
                     ]
                       .filter(Boolean)
                       .join(' · ') || stateText}
                   </div>
                   <div className="bar" style={{ margin: '7px 0 0' }}>
-                    <div
-                      className={`fill ${isDownloading ? 'run' : dlPhase === 'paused' ? 'paused' : ''}`}
-                      style={{ width: `${progress}%` }}
-                    ></div>
+                    {(() => {
+                      const effPct =
+                        dlPhase === 'downloading' && dlTotalBytes > 0 && dlBytes <= 0
+                          ? 0
+                          : Math.max(0, Math.min(100, progress));
+                      return (
+                        <div
+                          className={`fill ${isDownloading ? 'run' : dlPhase === 'paused' ? 'paused' : ''}`}
+                          style={{
+                            width: `${effPct}%`,
+                            transition: effPct === 0 ? 'none' : undefined,
+                          }}
+                        ></div>
+                      );
+                    })()}
                   </div>
                 </div>
                 {dlPhase === 'complete' && !isDownloading && (
@@ -7821,11 +8457,15 @@ export default function App() {
                     job.platform,
                     jobBytesText || job.sizeText,
                     !isPausedJob && job.speedMBs ? `${job.speedMBs} MB/s` : null,
-                    !isPausedJob && job.etaSec && job.etaSec > 0 ? `${job.etaSec} ${t.secUnit}` : null,
+                    !isPausedJob && job.etaSec && job.etaSec > 0 ? formatEtaText(job.etaSec) : null,
                   ]
                     .filter(Boolean)
                     .join(' · ');
-                  const pct = Math.max(0, Math.min(100, Math.round(job.progress || 0)));
+                  const pct =
+                    job.status === 'queued' ||
+                    (job.status === 'downloading' && (job.downloadedBytes || 0) <= 0)
+                      ? 0
+                      : Math.max(0, Math.min(100, Math.floor(job.progress || 0)));
                   return (
                     <div key={job.jobId} className={`bg-job-item ${isPausedJob ? 'is-paused' : ''}`}>
                       <div className="bg-job-top">
@@ -7885,7 +8525,10 @@ export default function App() {
                       <div className="bar bg-job-bar">
                         <div
                           className={`fill ${isPausedJob ? 'paused' : 'run'}`}
-                          style={{ width: `${job.status === 'queued' ? 0 : pct}%` }}
+                          style={{
+                            width: `${job.status === 'queued' ? 0 : pct}%`,
+                            transition: job.status === 'queued' || pct === 0 ? 'none' : undefined,
+                          }}
                         ></div>
                       </div>
                     </div>
@@ -8581,6 +9224,60 @@ export default function App() {
                 </div>
               )}
 
+              {/* Sub-page: Downloads Settings (Concurrent limit & Mobile data) */}
+              {hSub === 'downloads' && (
+                <div className="card">
+                  <div>
+                    <b style={{ display: 'block', fontSize: '15px' }}>{t.concurrentDownloadsTitle}</b>
+                    <div className="sub" style={{ marginTop: '5px' }}>
+                      {t.concurrentDownloadsDesc}
+                    </div>
+                    <div
+                      className="dl-conc-grid"
+                      role="radiogroup"
+                      aria-label={t.concurrentDownloadsTitle}
+                    >
+                      {[1, 2, 3, 4].map((num) => {
+                        const active = maxConcurrentDownloads === num;
+                        return (
+                          <button
+                            key={num}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`dl-conc-btn ${active ? 'on' : ''}`}
+                            onClick={() => setMaxConcurrentDownloads(num)}
+                          >
+                            {t.concurrentOptionLabel(num)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="dl-settings-sep" />
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <b style={{ display: 'block', fontSize: '15px' }}>{t.mobileDataTitle}</b>
+                      <div className="sub" style={{ marginTop: '4px' }}>
+                        {allowMobileData ? t.mobileDataDescOn : t.mobileDataDescOff}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`swt ${allowMobileData ? 'on' : ''}`}
+                      role="switch"
+                      aria-checked={allowMobileData}
+                      aria-label={t.mobileDataTitle}
+                      onClick={() => setAllowMobileData((prev) => !prev)}
+                    >
+                      <i></i>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Sub-page: Link Account (Sign in / Create account + Sync with Google) */}
               {hSub === 'link' && (
                 <div className="card">
@@ -9007,6 +9704,22 @@ export default function App() {
                   </span>
                   <span className="v">
                     {devNotifOn ? <span style={{ color: 'var(--ok)' }}>{t.notifOnBadge}</span> : ''}
+                    <span style={{ display: 'inline-flex', transform: rowChevronTransform }}>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M6 9l6 6 6-6" />
+                      </svg>
+                    </span>
+                  </span>
+                </button>
+
+                {/* 3b. Downloads Settings Row (Concurrent limit & Mobile data) */}
+                <button type="button" className="srow" onClick={() => setHSub('downloads')}>
+                  <span className="l">
+                    <Download size={20} strokeWidth={2} />
+                    <span>{t.subTitles.downloads}</span>
+                  </span>
+                  <span className="v">
+                    <span>{t.downloadsRowSummary(maxConcurrentDownloads, allowMobileData)}</span>
                     <span style={{ display: 'inline-flex', transform: rowChevronTransform }}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M6 9l6 6 6-6" />
@@ -9446,6 +10159,41 @@ export default function App() {
               </button>
             </div>
 
+            {(() => {
+              const dupMatch = findPreviousDownloads(caughtVideo.url, history);
+              if (!dupMatch) return null;
+              const dupTitle =
+                dupMatch.hasVideo && dupMatch.hasAudio
+                  ? t.dupAlertTitleBoth
+                  : dupMatch.hasAudio
+                    ? t.dupAlertTitleAudio
+                    : dupMatch.hasImage && !dupMatch.hasVideo
+                      ? t.dupAlertTitleImage
+                      : t.dupAlertTitleVideo;
+              return (
+                <div className="dup-alert-banner dup-alert-sheet" role="status">
+                  <div className="dup-alert-ico" aria-hidden="true">
+                    <AlertTriangle size={16} strokeWidth={2.3} />
+                  </div>
+                  <div className="dup-alert-body">
+                    <b>{dupTitle}</b>
+                    <span>{t.dupAlertHint}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="dup-alert-btn"
+                    onClick={() => {
+                      setCaughtPreviewActive(false);
+                      setCaughtVideo(null);
+                      switchTab('S');
+                    }}
+                  >
+                    {t.dupAlertViewHistory}
+                  </button>
+                </div>
+              );
+            })()}
+
             {/* Real playable video preview block without nested card border */}
             <div className="sheet-pv-wrap">
               <div className="pv-head-row" style={{ marginBottom: '10px' }}>
@@ -9729,95 +10477,169 @@ export default function App() {
                     </div>
                   )}
 
-                  {showCaughtCarousel && (
-                    <div className="media-gallery-card" aria-label={t.mediaItemsCount(caughtCarousel.length)}>
-                      <div className="media-gallery-head">
-                        <span className="media-gallery-title">
-                          <LayoutGrid size={16} strokeWidth={2.2} />
-                          <span>{t.mediaItemsCount(caughtCarousel.length)}</span>
-                        </span>
-                        {caughtCarousel.length > 1 && (
-                          <button
-                            type="button"
-                            className="media-gallery-all-btn"
-                            onClick={() => {
-                              enqueueAllMediaCarousel(
-                                caughtCarousel,
-                                caughtVideo.url,
-                                caughtMetaForQueue,
-                                caughtFilenameStem
-                              );
-                              setCaughtPreviewActive(false);
-                              setIsEditingCaughtFilename(false);
-                              setCaughtVideo(null);
-                              switchTab('D');
-                            }}
-                          >
-                            <Download size={14} strokeWidth={2.4} />
-                            <span>{t.saveAllMediaBtn(caughtCarousel.length)}</span>
-                          </button>
-                        )}
-                      </div>
-                      <div className="media-gallery-grid">
-                        {caughtCarousel.map((item) => {
-                          const thumbSrc = resolvePreviewSrc(item.thumbnail || item.url);
-                          return (
-                            <article key={`caught-slide-${item.index}`} className="media-item-card">
-                              <div className="media-item-thumb">
-                                {thumbSrc ? (
-                                  <img
-                                    src={thumbSrc}
-                                    alt={`${caughtVideo.title} ${item.index + 1}`}
-                                    loading="lazy"
-                                    referrerPolicy="no-referrer"
-                                  />
-                                ) : (
-                                  <EmojiIcon name={item.type === 'video' ? 'video' : 'sparkles'} size={24} />
-                                )}
-                                <span className="media-item-badge">
-                                  {item.type === 'image' ? (
-                                    <ImageIcon size={11} strokeWidth={2.3} />
-                                  ) : (
-                                    <Film size={11} strokeWidth={2.3} />
+                  {showCaughtCarousel && (() => {
+                    const selectedCaughtItems = caughtCarousel.filter((it) =>
+                      caughtSelectedMediaIndices.has(it.index)
+                    );
+                    const allCaughtSelected =
+                      caughtCarousel.length > 0 && selectedCaughtItems.length === caughtCarousel.length;
+                    const toggleCaughtItem = (idx: number) => {
+                      setCaughtSelectedMediaIndices((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(idx)) next.delete(idx);
+                        else next.add(idx);
+                        return next;
+                      });
+                    };
+                    const toggleCaughtAll = () => {
+                      if (allCaughtSelected) setCaughtSelectedMediaIndices(new Set());
+                      else setCaughtSelectedMediaIndices(new Set(caughtCarousel.map((it) => it.index)));
+                    };
+                    return (
+                      <div className="media-gallery-card" aria-label={t.mediaItemsCount(caughtCarousel.length)}>
+                        <div className="media-gallery-head">
+                          <span className="media-gallery-title">
+                            <LayoutGrid size={16} strokeWidth={2.2} />
+                            <span>{t.mediaItemsCount(caughtCarousel.length)}</span>
+                          </span>
+                          {caughtCarousel.length > 1 && (
+                            <div className="media-gallery-actions">
+                              <button
+                                type="button"
+                                className="media-sel-all-btn"
+                                onClick={toggleCaughtAll}
+                              >
+                                <span className={`media-sel-all-box ${allCaughtSelected ? 'on' : ''}`}>
+                                  {allCaughtSelected && <Check size={11} strokeWidth={3} />}
+                                </span>
+                                <span>{allCaughtSelected ? t.mediaDeselectAll : t.mediaSelectAll}</span>
+                                <span className="media-sel-count">
+                                  {t.mediaSelectedCount(selectedCaughtItems.length, caughtCarousel.length)}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="media-gallery-all-btn"
+                                disabled={selectedCaughtItems.length === 0}
+                                onClick={() => {
+                                  enqueueAllMediaCarousel(
+                                    selectedCaughtItems,
+                                    caughtVideo.url,
+                                    caughtMetaForQueue,
+                                    caughtFilenameStem
+                                  );
+                                  setCaughtPreviewActive(false);
+                                  setIsEditingCaughtFilename(false);
+                                  setCaughtVideo(null);
+                                  switchTab('D');
+                                }}
+                              >
+                                <Download size={14} strokeWidth={2.4} />
+                                <span>
+                                  {allCaughtSelected
+                                    ? t.saveAllMediaBtn(caughtCarousel.length)
+                                    : t.mediaDownloadSelected(selectedCaughtItems.length)}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="media-gallery-grid">
+                          {caughtCarousel.map((item, pos) => {
+                            const thumbSrc = resolvePreviewSrc(item.thumbnail || item.url);
+                            const isChecked = caughtSelectedMediaIndices.has(item.index);
+                            return (
+                              <article
+                                key={`caught-slide-${item.index}`}
+                                className={`media-item-card ${caughtCarousel.length > 1 && isChecked ? 'sel' : ''}`}
+                              >
+                                <div className="media-item-thumb">
+                                  <button
+                                    type="button"
+                                    className="media-item-thumb-btn"
+                                    aria-label={t.mediaPreviewAria(pos + 1)}
+                                    onClick={() =>
+                                      setMediaLightbox({
+                                        items: caughtCarousel,
+                                        index: pos,
+                                        title: caughtVideo.title,
+                                        source: 'caught',
+                                      })
+                                    }
+                                  >
+                                    {thumbSrc ? (
+                                      <img
+                                        src={thumbSrc}
+                                        alt={`${caughtVideo.title} ${pos + 1}`}
+                                        loading="lazy"
+                                        referrerPolicy="no-referrer"
+                                      />
+                                    ) : (
+                                      <EmojiIcon name={item.type === 'video' ? 'video' : 'sparkles'} size={24} />
+                                    )}
+                                    <span className="media-item-zoom-hint" aria-hidden="true">
+                                      <ZoomIn size={13} strokeWidth={2.4} />
+                                    </span>
+                                  </button>
+                                  <span className="media-item-badge">
+                                    {item.type === 'image' ? (
+                                      <ImageIcon size={11} strokeWidth={2.3} />
+                                    ) : (
+                                      <Film size={11} strokeWidth={2.3} />
+                                    )}
+                                    <span>{pos + 1}</span>
+                                  </span>
+                                  {caughtCarousel.length > 1 && (
+                                    <button
+                                      type="button"
+                                      className={`media-item-check ${isChecked ? 'on' : ''}`}
+                                      aria-label={t.mediaSelectItemAria(pos + 1)}
+                                      aria-pressed={isChecked}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleCaughtItem(item.index);
+                                      }}
+                                    >
+                                      {isChecked && <Check size={14} strokeWidth={3} />}
+                                    </button>
                                   )}
-                                  <span>{item.index + 1}</span>
-                                </span>
-                              </div>
-                              <div className="media-item-foot">
-                                <span className="media-item-meta">
-                                  {item.sizeText && item.sizeText !== '—'
-                                    ? item.sizeText
-                                    : item.type === 'image'
-                                      ? t.photoTypeLabel
-                                      : t.videoTypeLabel}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="media-item-save"
-                                  aria-label={t.savePhotoBtn}
-                                  title={t.savePhotoBtn}
-                                  onClick={() => {
-                                    enqueueMediaCarouselSlide(
-                                      item,
-                                      caughtVideo.url,
-                                      caughtMetaForQueue,
-                                      caughtFilenameStem
-                                    );
-                                    setCaughtPreviewActive(false);
-                                    setIsEditingCaughtFilename(false);
-                                    setCaughtVideo(null);
-                                    switchTab('D');
-                                  }}
-                                >
-                                  <Download size={15} strokeWidth={2.4} />
-                                </button>
-                              </div>
-                            </article>
-                          );
-                        })}
+                                </div>
+                                <div className="media-item-foot">
+                                  <span className="media-item-meta">
+                                    {item.sizeText && item.sizeText !== '—'
+                                      ? item.sizeText
+                                      : item.type === 'image'
+                                        ? t.photoTypeLabel
+                                        : t.videoTypeLabel}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="media-item-save"
+                                    aria-label={t.savePhotoBtn}
+                                    title={t.savePhotoBtn}
+                                    onClick={() => {
+                                      enqueueMediaCarouselSlide(
+                                        item,
+                                        caughtVideo.url,
+                                        caughtMetaForQueue,
+                                        caughtFilenameStem
+                                      );
+                                      setCaughtPreviewActive(false);
+                                      setIsEditingCaughtFilename(false);
+                                      setCaughtVideo(null);
+                                      switchTab('D');
+                                    }}
+                                  >
+                                    <Download size={15} strokeWidth={2.4} />
+                                  </button>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Selection: Rectangular Quality Picker List */}
                   <div className="q-rect-list" role="radiogroup" aria-label={t.qualityLabel}>
@@ -10730,6 +11552,144 @@ export default function App() {
                   </div>
                   <span>{t.shareCopyLinkBtn}</span>
                 </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Full-Size Multi-Image Preview Lightbox */}
+      {mediaLightbox && (() => {
+        const curItem = mediaLightbox.items[mediaLightbox.index];
+        if (!curItem) return null;
+        const fullSrc = resolvePreviewSrc(
+          curItem.type === 'video' ? (curItem.url || curItem.thumbnail) : (curItem.url || curItem.thumbnail)
+        );
+        const posterSrc = resolvePreviewSrc(curItem.thumbnail);
+        const activeSet =
+          mediaLightbox.source === 'caught' ? caughtSelectedMediaIndices : selectedMediaIndices;
+        const isSel = activeSet.has(curItem.index);
+        const canMultiSelect = mediaLightbox.items.length > 1;
+        const toggleCurrent = () => {
+          const setter =
+            mediaLightbox.source === 'caught'
+              ? setCaughtSelectedMediaIndices
+              : setSelectedMediaIndices;
+          setter((prev) => {
+            const next = new Set(prev);
+            if (next.has(curItem.index)) next.delete(curItem.index);
+            else next.add(curItem.index);
+            return next;
+          });
+        };
+        const goPrev = () =>
+          setMediaLightbox((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  index: (prev.index - 1 + prev.items.length) % prev.items.length,
+                }
+              : null
+          );
+        const goNext = () =>
+          setMediaLightbox((prev) =>
+            prev ? { ...prev, index: (prev.index + 1) % prev.items.length } : null
+          );
+        return (
+          <div
+            className="media-lightbox-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.mediaPreviewAria(mediaLightbox.index + 1)}
+            onClick={() => setMediaLightbox(null)}
+          >
+            <div className="media-lightbox-dialog" onClick={(e) => e.stopPropagation()}>
+              <div className="media-lightbox-head">
+                <div className="media-lightbox-title-wrap">
+                  <span className="media-lightbox-counter">
+                    {mediaLightbox.index + 1} / {mediaLightbox.items.length}
+                  </span>
+                  <span className="media-lightbox-title">{mediaLightbox.title}</span>
+                </div>
+                <button
+                  type="button"
+                  className="media-lightbox-close"
+                  aria-label={t.mediaLightboxCloseAria}
+                  onClick={() => setMediaLightbox(null)}
+                >
+                  <X size={18} strokeWidth={2.4} />
+                </button>
+              </div>
+              <div className="media-lightbox-stage">
+                {canMultiSelect && (
+                  <button
+                    type="button"
+                    className="media-lightbox-nav prev"
+                    aria-label={t.mediaLightboxPrevAria}
+                    onClick={goPrev}
+                  >
+                    {lang === 'ar' ? (
+                      <ChevronRight size={22} strokeWidth={2.4} />
+                    ) : (
+                      <ChevronLeft size={22} strokeWidth={2.4} />
+                    )}
+                  </button>
+                )}
+                {curItem.type === 'video' && fullSrc ? (
+                  <video
+                    key={`lb-v-${curItem.index}`}
+                    src={fullSrc}
+                    poster={posterSrc || undefined}
+                    controls
+                    playsInline
+                    className="media-lightbox-media"
+                  />
+                ) : fullSrc ? (
+                  <img
+                    key={`lb-i-${curItem.index}`}
+                    src={fullSrc}
+                    alt={`${mediaLightbox.title} ${mediaLightbox.index + 1}`}
+                    referrerPolicy="no-referrer"
+                    className="media-lightbox-media"
+                  />
+                ) : (
+                  <EmojiIcon name="sparkles" size={44} />
+                )}
+                {canMultiSelect && (
+                  <button
+                    type="button"
+                    className="media-lightbox-nav next"
+                    aria-label={t.mediaLightboxNextAria}
+                    onClick={goNext}
+                  >
+                    {lang === 'ar' ? (
+                      <ChevronLeft size={22} strokeWidth={2.4} />
+                    ) : (
+                      <ChevronRight size={22} strokeWidth={2.4} />
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="media-lightbox-foot">
+                <span className="media-lightbox-meta">
+                  {curItem.sizeText && curItem.sizeText !== '—'
+                    ? curItem.sizeText
+                    : curItem.type === 'image'
+                      ? t.photoTypeLabel
+                      : t.videoTypeLabel}
+                </span>
+                {canMultiSelect && (
+                  <button
+                    type="button"
+                    className={`media-lightbox-toggle ${isSel ? 'on' : ''}`}
+                    onClick={toggleCurrent}
+                  >
+                    <span className={`media-sel-all-box ${isSel ? 'on' : ''}`}>
+                      {isSel && <Check size={11} strokeWidth={3} />}
+                    </span>
+                    <span>{isSel ? t.mediaLightboxSelected : t.mediaLightboxSelect}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

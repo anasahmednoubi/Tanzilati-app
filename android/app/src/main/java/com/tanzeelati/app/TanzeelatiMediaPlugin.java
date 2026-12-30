@@ -27,6 +27,9 @@ import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.media.MediaScannerConnection;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -77,9 +80,11 @@ import java.net.URLEncoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -232,7 +237,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
     private static final ConcurrentHashMap<String, ProgressSink> JOB_SINKS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, DownloadJobSpec> ACTIVE_JOBS = new ConcurrentHashMap<>();
-    private static final ExecutorService BG_QUEUE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final ExecutorService BG_QUEUE_EXECUTOR = Executors.newFixedThreadPool(4);
+    private static final Object BG_SLOT_LOCK = new Object();
+    private static int BG_ACTIVE_SLOTS = 0;
     private static final ExecutorService RESUME_EXECUTOR = Executors.newCachedThreadPool();
     private static final ExecutorService UPDATE_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final List<String> BG_QUEUE_IDS = Collections.synchronizedList(new ArrayList<>());
@@ -996,6 +1003,101 @@ public class TanzeelatiMediaPlugin extends Plugin {
         call.resolve(res);
     }
 
+    public static int getMaxConcurrentDownloads(Context ctx) {
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE);
+        int val = sp.getInt("maxConcurrent", 1);
+        if (val < 1) return 1;
+        if (val > 4) return 4;
+        return val;
+    }
+
+    public static boolean getAllowMobileData(Context ctx) {
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE);
+        return sp.getBoolean("allowMobileData", true);
+    }
+
+    public static boolean isOnMobileData(Context ctx) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps == null) return false;
+                boolean hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                boolean hasCell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+                return hasCell && !hasWifi;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    @PluginMethod
+    public void syncDownloadPrefs(PluginCall call) {
+        int rawMax = call.getInt("maxConcurrent", 1);
+        int clamped = Math.max(1, Math.min(4, rawMax));
+        boolean allowMobile = Boolean.TRUE.equals(call.getBoolean("allowMobileData", true));
+        safeContext().getApplicationContext()
+            .getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt("maxConcurrent", clamped)
+            .putBoolean("allowMobileData", allowMobile)
+            .apply();
+        synchronized (BG_SLOT_LOCK) {
+            BG_SLOT_LOCK.notifyAll();
+        }
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("maxConcurrent", clamped);
+        res.put("allowMobileData", allowMobile);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void isMobileDataBlocked(PluginCall call) {
+        Context appCtx = safeContext().getApplicationContext();
+        boolean onCell = isOnMobileData(appCtx);
+        boolean allow = getAllowMobileData(appCtx);
+        JSObject res = new JSObject();
+        res.put("onMobileData", onCell);
+        res.put("allowMobileData", allow);
+        res.put("blocked", onCell && !allow);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void enqueueBackgroundDownload(PluginCall call) {
+        Context appCtx = safeContext().getApplicationContext();
+        if (!getAllowMobileData(appCtx) && isOnMobileData(appCtx)) {
+            call.reject("MOBILE_DATA_BLOCKED");
+            return;
+        }
+        String sourceUrl = extractCleanUrl(call.getString("url", ""));
+        String title = call.getString("title", "");
+        String thumbnail = call.getString("thumbnail", "");
+        String platform = call.getString("platform", "Web");
+        String videoUrl = call.getString("videoUrl", "");
+        String audioUrl = call.getString("audioUrl", "");
+        String userAgent = call.getString("userAgent", MOBILE_CHROME_UA);
+        String qualityKey = call.getString("qualityKey", "best");
+        String sizeText = call.getString("sizeText", "");
+        String filename = call.getString("filename", "tanzeelati-media.mp4");
+        String mimeType = call.getString("mimeType", "video/mp4");
+        String fallbackUrl = call.getString("fallbackUrl", "");
+        boolean isAudio = Boolean.TRUE.equals(call.getBoolean("isAudio", false));
+        boolean isImage = Boolean.TRUE.equals(call.getBoolean("isImage", false));
+        int pos = enqueueBackgroundShareDownload(
+            appCtx, sourceUrl, title, thumbnail, platform, videoUrl, audioUrl,
+            userAgent, qualityKey, sizeText, filename, mimeType, fallbackUrl, isAudio, isImage
+        );
+        JSObject res = new JSObject();
+        res.put("ok", true);
+        res.put("queuePos", pos);
+        call.resolve(res);
+    }
+
     @PluginMethod
     public void drainPendingNativeHistory(PluginCall call) {
         SharedPreferences sp = safeContext().getApplicationContext().getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE);
@@ -1480,13 +1582,74 @@ public class TanzeelatiMediaPlugin extends Plugin {
             return;
         }
 
+        // Wait for an available concurrent background slot based on user setting (1..4)
+        boolean slotAcquired = false;
+        synchronized (BG_SLOT_LOCK) {
+            while (!spec.cancelled.get() && !spec.paused.get() && BG_ACTIVE_SLOTS >= getMaxConcurrentDownloads(appCtx)) {
+                try {
+                    BG_SLOT_LOCK.wait(600L);
+                } catch (InterruptedException ignored) {
+                    if (spec.cancelled.get() || spec.paused.get()) return;
+                }
+            }
+            if (spec.cancelled.get() || spec.paused.get()) {
+                if (spec.cancelled.get()) {
+                    ACTIVE_JOBS.remove(jobId);
+                    JOB_SINKS.remove(jobId);
+                    synchronized (BG_JOBS_LOCK) {
+                        BG_JOB_STATES.remove(jobId);
+                        BG_QUEUE_IDS.remove(jobId);
+                    }
+                    BG_CANCEL_FLAGS.remove(jobId);
+                    BG_NOTIF_IDS.remove(jobId);
+                    try {
+                        NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) nm.cancel(notifId);
+                    } catch (Throwable ignored) {}
+                    emitBgQueueSnapshot(true);
+                }
+                return;
+            }
+            BG_ACTIVE_SLOTS++;
+            slotAcquired = true;
+        }
+
+        // Mobile data guard before starting background download
+        if (!getAllowMobileData(appCtx) && isOnMobileData(appCtx)) {
+            if (slotAcquired) {
+                synchronized (BG_SLOT_LOCK) {
+                    BG_ACTIVE_SLOTS = Math.max(0, BG_ACTIVE_SLOTS - 1);
+                    BG_SLOT_LOCK.notifyAll();
+                }
+            }
+            ACTIVE_JOBS.remove(jobId);
+            JOB_SINKS.remove(jobId);
+            synchronized (BG_JOBS_LOCK) {
+                BG_JOB_STATES.remove(jobId);
+                BG_QUEUE_IDS.remove(jobId);
+            }
+            BG_CANCEL_FLAGS.remove(jobId);
+            BG_NOTIF_IDS.remove(jobId);
+            NotificationCompat.Builder err = new NotificationCompat.Builder(appCtx, DL_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(spec.displayTitle)
+                .setContentText(isAr ? "تم الإيقاف: بيانات الهاتف غير مسموحة" : "Paused: Mobile data disabled")
+                .setAutoCancel(true)
+                .setOngoing(false)
+                .setContentIntent(pi)
+                .setProgress(0, 0, false);
+            safeNotify(appCtx, notifId, err);
+            emitBgQueueSnapshot(true);
+            return;
+        }
+
         spec.running.set(true);
         synchronized (BG_JOBS_LOCK) {
             JSONObject st = BG_JOB_STATES.get(jobId);
             if (st != null) {
                 try {
                     st.put("status", spec.isAudio ? "extracting" : "downloading");
-                    if (!resume) st.put("progress", 1);
+                    if (!resume) st.put("progress", 0);
                 } catch (Exception ignored) {}
             }
         }
@@ -1509,7 +1672,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     phaseChanged = !nextStatus.equals(st.optString("status"));
                     try {
                         st.put("status", nextStatus);
-                        st.put("progress", Math.max(0.0, Math.min(100.0, pct)));
+                        double safeBgPct = ("downloading".equals(phase) && spec.lastDownloadedBytes <= 0L && dlBytes <= 0L)
+                            ? 0.0
+                            : Math.max(0.0, Math.min(100.0, pct));
+                        st.put("progress", safeBgPct);
                         if (speedMBs != null && !speedMBs.isEmpty()) st.put("speedMBs", speedMBs);
                         else st.remove("speedMBs");
                         if (etaSec != null && etaSec >= 0) st.put("etaSec", etaSec);
@@ -1651,6 +1817,12 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 } catch (Exception ignored) {}
             }
         } finally {
+            if (slotAcquired) {
+                synchronized (BG_SLOT_LOCK) {
+                    BG_ACTIVE_SLOTS = Math.max(0, BG_ACTIVE_SLOTS - 1);
+                    BG_SLOT_LOCK.notifyAll();
+                }
+            }
             spec.running.set(false);
             JOB_SINKS.remove(jobId);
             if (!keepForResume) {
@@ -1987,6 +2159,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
         boolean resume = Boolean.TRUE.equals(call.getBoolean("resume", false));
 
         final Context appCtx = safeContext().getApplicationContext();
+        if (!getAllowMobileData(appCtx) && isOnMobileData(appCtx)) {
+            call.reject("MOBILE_DATA_BLOCKED");
+            return;
+        }
         DownloadJobSpec prevSpec = resume ? ACTIVE_JOBS.get(jobId) : null;
         int notifId = prevSpec != null ? prevSpec.notifId : nextBgNotifId++;
         DownloadJobSpec spec = new DownloadJobSpec(
@@ -2005,7 +2181,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
             appCtx,
             spec,
             isAr ? "جاري بدء التحميل…" : "Starting download…",
-            (int) Math.max(2, Math.round(spec.lastPct)),
+            resume ? (int) Math.max(0, Math.round(spec.lastPct)) : 0,
             !resume,
             false
         ));
@@ -2872,7 +3048,10 @@ public class TanzeelatiMediaPlugin extends Plugin {
         long downloadedBytes,
         long totalBytes
     ) {
-        double rounded = Math.round(progress * 10.0) / 10.0;
+        double clamped = ("downloading".equals(phase) && downloadedBytes == 0L)
+            ? 0.0
+            : Math.max(0.0, Math.min(100.0, progress));
+        double rounded = Math.round(clamped * 10.0) / 10.0;
         ProgressSink sink = JOB_SINKS.get(jobId);
         if (sink != null) {
             try {
@@ -3420,7 +3599,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private JSObject resolveMediaInternal(String rawTargetUrl) throws Exception {
         String targetUrl = rawTargetUrl;
         String lower = targetUrl.toLowerCase(Locale.US);
-        if (lower.contains("://t.co/") || lower.contains("://instagr.am/") || lower.contains("://fb.me/")) {
+        if (lower.contains("://t.co/") || lower.contains("://instagr.am/") || lower.contains("://fb.me/") || lower.contains("://pin.it/")) {
             targetUrl = expandShortRedirect(targetUrl);
             lower = targetUrl.toLowerCase(Locale.US);
         }
@@ -3453,6 +3632,12 @@ public class TanzeelatiMediaPlugin extends Plugin {
         if (lower.contains("threads.net") || lower.contains("threads.com")) {
             JSObject th = resolveThreads(targetUrl);
             if (th != null) return th;
+        }
+
+        // 4c. Pinterest (pinterest.* / pin.it) pins, carousels, idea pins & video pins
+        if (isPinterestUrl(targetUrl)) {
+            JSObject pin = resolvePinterest(targetUrl);
+            if (pin != null) return pin;
         }
 
         // 5. YouTube Community Posts & Videos
@@ -6945,6 +7130,426 @@ public class TanzeelatiMediaPlugin extends Plugin {
             out.put("fallbackStreamUrl", fbStream);
             out.put("fallbackAudioUrl", effAudio);
             if (!bestVideoUrl.isEmpty()) out.put("previewUrl", bestVideoUrl);
+            return out;
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private static boolean isPinterestUrl(String urlStr) {
+        if (urlStr == null || urlStr.isEmpty()) return false;
+        try {
+            String host = new URL(urlStr).getHost().toLowerCase(Locale.US);
+            return host.equals("pin.it") || host.endsWith(".pin.it") || host.matches("^(?:.*\\.)?pinterest\\.(?:com|co\\.uk|ca|de|fr|es|it|jp|kr|pt|ru|se|ch|at|cl|mx|ph|nz|ie|dk|fi|nl|pl|br|in|com\\.au|com\\.mx|co\\.kr|co\\.jp)$");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isAllowedPinimgUrl(String urlStr) {
+        if (urlStr == null || urlStr.isEmpty()) return false;
+        try {
+            URL u = new URL(urlStr);
+            String scheme = u.getProtocol().toLowerCase(Locale.US);
+            if (!"https".equals(scheme) && !"http".equals(scheme)) return false;
+            String host = u.getHost().toLowerCase(Locale.US);
+            return host.equals("i.pinimg.com") || host.equals("v1.pinimg.com") || host.equals("v.pinimg.com") || host.endsWith(".pinimg.com");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static String sanitizePinUrl(String raw) {
+        if (raw == null) return "";
+        String s = unescapeHtmlAndJson(raw).trim();
+        if (s.startsWith("//")) return "https:" + s;
+        if (s.startsWith("http://")) return "https://" + s.substring(7);
+        return s;
+    }
+
+    private static String pinterestImageStem(String urlStr) {
+        Matcher m = Pattern.compile("/([0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]+\\.[a-z0-9]+)", Pattern.CASE_INSENSITIVE).matcher(urlStr);
+        if (m.find()) return m.group(1).toLowerCase(Locale.US);
+        String noQ = urlStr.split("\\?")[0].toLowerCase(Locale.US);
+        return noQ.replaceAll("/(?:\\d+x\\d*|originals)/", "/_/");
+    }
+
+    private static int pinterestImageRank(String urlStr) {
+        String lower = urlStr.toLowerCase(Locale.US);
+        if (lower.contains("/originals/")) return 10000;
+        Matcher m = Pattern.compile("/(\\d{2,4})x(\\d{0,4})/", Pattern.CASE_INSENSITIVE).matcher(lower);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group(1)); } catch (Exception ignored) {}
+        }
+        return 0;
+    }
+
+    private static boolean isBadPinterestAssetUrl(String urlStr) {
+        String lower = urlStr.toLowerCase(Locale.US);
+        if (lower.matches(".*(?:/(?:30x30|60x60|75x75|100x100|140x140|150x150|170x|200x|236x)|/avatars?/|user_avatars?|/profile/).*")) return true;
+        return lower.contains("default_") || lower.contains("pinterest_logo") || lower.contains("favicon") || lower.contains("sprite") || lower.contains("webapp");
+    }
+
+    private static void addPinterestImageCandidate(Map<String, String> map, List<String> order, String rawUrl) {
+        String clean = sanitizePinUrl(rawUrl);
+        if (!isAllowedPinimgUrl(clean)) return;
+        if (!clean.toLowerCase(Locale.US).matches(".*\\.(?:jpg|jpeg|png|webp|gif)(?:\\?.*|$)")) return;
+        if (isBadPinterestAssetUrl(clean)) return;
+        String stem = pinterestImageStem(clean);
+        String existing = map.get(stem);
+        if (existing == null) {
+            map.put(stem, clean);
+            order.add(stem);
+        } else if (pinterestImageRank(clean) > pinterestImageRank(existing)) {
+            map.put(stem, clean);
+        }
+    }
+
+    private static String[] extractBestPinterestVideoFromList(JSONObject videoList) {
+        if (videoList == null) return null;
+        String bestUrl = "";
+        int bestH = 0;
+        int bestDurSec = 0;
+        String bestThumb = "";
+        java.util.Iterator<String> it = videoList.keys();
+        while (it.hasNext()) {
+            String key = it.next();
+            JSONObject entry = videoList.optJSONObject(key);
+            if (entry == null) continue;
+            String vUrl = sanitizePinUrl(entry.optString("url", ""));
+            if (!isAllowedPinimgUrl(vUrl)) continue;
+            if (!vUrl.toLowerCase(Locale.US).matches(".*\\.mp4(?:\\?.*|$)")) continue;
+            int h = entry.optInt("height", entry.optInt("width", 0));
+            int durMs = entry.optInt("duration", 0);
+            int durSec = durMs > 1000 ? Math.round(durMs / 1000f) : durMs;
+            String vThumb = sanitizePinUrl(entry.optString("thumbnail", ""));
+            if (bestUrl.isEmpty() || h > bestH) {
+                bestUrl = vUrl;
+                bestH = h;
+                bestDurSec = durSec;
+                bestThumb = vThumb;
+            }
+        }
+        if (bestUrl.isEmpty()) return null;
+        return new String[] { bestUrl, String.valueOf(bestH), String.valueOf(bestDurSec), bestThumb };
+    }
+
+    private static String extractPinterestPinId(String urlStr) {
+        Matcher m1 = Pattern.compile("/pin/(?:[^/?#]+--)?(\\d{6,})(?:[/?#]|$)", Pattern.CASE_INSENSITIVE).matcher(urlStr);
+        if (m1.find()) return m1.group(1);
+        Matcher m2 = Pattern.compile("[?&](?:pin_id|pinId)=(\\d{6,})", Pattern.CASE_INSENSITIVE).matcher(urlStr);
+        if (m2.find()) return m2.group(1);
+        return null;
+    }
+
+    private static void collectPinDataFromJson(JSONObject pinData, Map<String, String> imageMap, List<String> imageOrder, List<String[]> videos, Set<String> seenVideos) {
+        if (pinData == null) return;
+        JSONObject carouselData = pinData.optJSONObject("carousel_data");
+        if (carouselData != null) {
+            JSONArray slots = carouselData.optJSONArray("carousel_slots");
+            if (slots != null) {
+                for (int i = 0; i < slots.length(); i++) {
+                    JSONObject slot = slots.optJSONObject(i);
+                    if (slot == null) continue;
+                    JSONObject imgs = slot.optJSONObject("images");
+                    if (imgs != null) {
+                        String picked = pickPinterestImageFromMap(imgs);
+                        if (!picked.isEmpty()) addPinterestImageCandidate(imageMap, imageOrder, picked);
+                    }
+                    JSONObject vObj = slot.optJSONObject("videos");
+                    if (vObj != null) {
+                        String[] vid = extractBestPinterestVideoFromList(vObj.optJSONObject("video_list"));
+                        if (vid != null && seenVideos.add(vid[0])) videos.add(vid);
+                    }
+                }
+            }
+        }
+
+        JSONObject storyData = pinData.optJSONObject("story_pin_data");
+        if (storyData != null) {
+            JSONArray pages = storyData.optJSONArray("pages");
+            if (pages != null) {
+                for (int i = 0; i < pages.length(); i++) {
+                    JSONObject page = pages.optJSONObject(i);
+                    if (page == null) continue;
+                    JSONArray blocks = page.optJSONArray("blocks");
+                    if (blocks != null) {
+                        for (int j = 0; j < blocks.length(); j++) {
+                            JSONObject block = blocks.optJSONObject(j);
+                            if (block == null) continue;
+                            JSONObject bImgWrap = block.optJSONObject("image");
+                            if (bImgWrap != null) {
+                                String picked = pickPinterestImageFromMap(bImgWrap.optJSONObject("images"));
+                                if (!picked.isEmpty()) addPinterestImageCandidate(imageMap, imageOrder, picked);
+                            }
+                            JSONObject bVidWrap = block.optJSONObject("video");
+                            if (bVidWrap != null) {
+                                String[] vid = extractBestPinterestVideoFromList(bVidWrap.optJSONObject("video_list"));
+                                if (vid != null && seenVideos.add(vid[0])) videos.add(vid);
+                            }
+                        }
+                    }
+                    JSONObject pImgWrap = page.optJSONObject("image");
+                    if (pImgWrap != null) {
+                        String picked = pickPinterestImageFromMap(pImgWrap.optJSONObject("images"));
+                        if (!picked.isEmpty()) addPinterestImageCandidate(imageMap, imageOrder, picked);
+                    }
+                }
+            }
+        }
+
+        JSONObject mainVidWrap = pinData.optJSONObject("videos");
+        if (mainVidWrap != null) {
+            String[] vid = extractBestPinterestVideoFromList(mainVidWrap.optJSONObject("video_list"));
+            if (vid != null && seenVideos.add(vid[0])) videos.add(vid);
+        }
+
+        if (imageOrder.isEmpty()) {
+            JSONObject imgs = pinData.optJSONObject("images");
+            if (imgs != null) {
+                String picked = pickPinterestImageFromMap(imgs);
+                if (!picked.isEmpty()) addPinterestImageCandidate(imageMap, imageOrder, picked);
+            }
+        }
+    }
+
+    private static String pickPinterestImageFromMap(JSONObject imgs) {
+        if (imgs == null) return "";
+        String[] keys = new String[] { "orig", "originals", "1200x", "750x", "736x", "564x", "474x" };
+        for (String k : keys) {
+            JSONObject entry = imgs.optJSONObject(k);
+            if (entry != null) {
+                String u = entry.optString("url", "");
+                if (!u.isEmpty()) return u;
+            }
+        }
+        return "";
+    }
+
+    private JSObject resolvePinterest(String rawUrl) {
+        try {
+            String targetUrl = rawUrl;
+            if (targetUrl.toLowerCase(Locale.US).contains("://pin.it/")) {
+                targetUrl = expandShortRedirect(targetUrl);
+            }
+            String pinId = extractPinterestPinId(targetUrl);
+            Map<String, String> imageMap = new LinkedHashMap<>();
+            List<String> imageOrder = new ArrayList<>();
+            List<String[]> videos = new ArrayList<>();
+            Set<String> seenVideos = new HashSet<>();
+            String title = "";
+            String author = "Pinterest";
+
+            // Tier 1: Pinterest PinResource JSON API
+            if (pinId != null && !pinId.isEmpty()) {
+                HttpURLConnection conn = null;
+                try {
+                    JSONObject payload = new JSONObject();
+                    JSONObject opts = new JSONObject();
+                    opts.put("id", pinId);
+                    opts.put("field_set_key", "unauth_react_main_pin");
+                    payload.put("options", opts);
+                    payload.put("context", new JSONObject());
+                    String apiUrl = "https://www.pinterest.com/resource/PinResource/get/?source_url="
+                        + URLEncoder.encode("/pin/" + pinId + "/", "UTF-8")
+                        + "&data=" + URLEncoder.encode(payload.toString(), "UTF-8");
+                    conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+                    conn.setConnectTimeout(10000);
+                    conn.setReadTimeout(12000);
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
+                    conn.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01");
+                    conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
+                    conn.setRequestProperty("Referer", "https://www.pinterest.com/pin/" + pinId + "/");
+                    if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
+                        String body = readStream(conn.getInputStream());
+                        JSONObject root = new JSONObject(body);
+                        JSONObject resp = root.optJSONObject("resource_response");
+                        JSONObject pinData = resp != null ? resp.optJSONObject("data") : null;
+                        if (pinData != null) {
+                            collectPinDataFromJson(pinData, imageMap, imageOrder, videos, seenVideos);
+                            String t1 = pinData.optString("title", "").trim();
+                            if (t1.isEmpty()) t1 = pinData.optString("grid_title", "").trim();
+                            if (t1.isEmpty()) t1 = pinData.optString("seo_title", "").trim();
+                            if (t1.isEmpty()) t1 = pinData.optString("description", "").trim();
+                            if (t1.isEmpty()) t1 = pinData.optString("closeup_unified_description", "").trim();
+                            title = t1;
+                            JSONObject pinner = pinData.optJSONObject("pinner");
+                            if (pinner == null) pinner = pinData.optJSONObject("native_creator");
+                            if (pinner != null) {
+                                String fn = pinner.optString("full_name", "").trim();
+                                String un = pinner.optString("username", "").trim();
+                                if (!fn.isEmpty()) author = fn;
+                                else if (!un.isEmpty()) author = "@" + un;
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+
+            // Tier 2: Pin page HTML (__PWS_DATA__ / __PWS_INITIAL_PROPS__ + OG tags)
+            if (imageOrder.isEmpty() && videos.isEmpty()) {
+                String canonicalPin = (pinId != null && !pinId.isEmpty()) ? ("https://www.pinterest.com/pin/" + pinId + "/") : targetUrl;
+                PageFetchResult fetched = fetchHtmlWithCookies(canonicalPin, DESKTOP_CHROME_UA, "https://www.pinterest.com/");
+                if (fetched != null && fetched.html != null && !fetched.html.isEmpty()) {
+                    String html = fetched.html;
+                    if (fetched.finalUrl != null && isPinterestUrl(fetched.finalUrl)) {
+                        targetUrl = fetched.finalUrl;
+                    }
+                    if (pinId != null && !pinId.isEmpty()) {
+                        Matcher sm = Pattern.compile("<script[^>]+id=[\"'](?:__PWS_DATA__|__PWS_INITIAL_PROPS__)[\"'][^>]*>([\\s\\S]*?)</script>", Pattern.CASE_INSENSITIVE).matcher(html);
+                        while (sm.find()) {
+                            try {
+                                JSONObject parsed = new JSONObject(sm.group(1));
+                                Deque<Object> stack = new ArrayDeque<>();
+                                stack.push(parsed);
+                                int steps = 0;
+                                while (!stack.isEmpty() && steps < 3500) {
+                                    steps++;
+                                    Object cur = stack.pop();
+                                    if (cur instanceof JSONObject) {
+                                        JSONObject obj = (JSONObject) cur;
+                                        if (pinId.equals(obj.optString("id", "")) && (obj.has("images") || obj.has("carousel_data") || obj.has("story_pin_data") || obj.has("videos"))) {
+                                            collectPinDataFromJson(obj, imageMap, imageOrder, videos, seenVideos);
+                                            if (title.isEmpty()) {
+                                                title = obj.optString("title", obj.optString("grid_title", obj.optString("description", ""))).trim();
+                                            }
+                                            if ("Pinterest".equals(author)) {
+                                                JSONObject pn = obj.optJSONObject("pinner");
+                                                if (pn != null) {
+                                                    String fn = pn.optString("full_name", "").trim();
+                                                    String un = pn.optString("username", "").trim();
+                                                    if (!fn.isEmpty()) author = fn;
+                                                    else if (!un.isEmpty()) author = "@" + un;
+                                                }
+                                            }
+                                        }
+                                        java.util.Iterator<String> keys = obj.keys();
+                                        int kc = 0;
+                                        while (keys.hasNext() && kc < 60) {
+                                            kc++;
+                                            Object child = obj.opt(keys.next());
+                                            if (child instanceof JSONObject || child instanceof JSONArray) stack.push(child);
+                                        }
+                                    } else if (cur instanceof JSONArray) {
+                                        JSONArray arr = (JSONArray) cur;
+                                        for (int i = 0; i < arr.length() && i < 80; i++) {
+                                            Object child = arr.opt(i);
+                                            if (child instanceof JSONObject || child instanceof JSONArray) stack.push(child);
+                                        }
+                                    }
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    }
+
+                    if (imageOrder.isEmpty() && videos.isEmpty()) {
+                        String ogVid = extractFirstGroup(html, "<meta[^>]+property=[\"']og:video(?::secure_url)?[\"'][^>]+content=[\"']([^\"']+)[\"']");
+                        if (ogVid != null) {
+                            String cleanV = sanitizePinUrl(ogVid);
+                            if (isAllowedPinimgUrl(cleanV) && cleanV.toLowerCase(Locale.US).matches(".*\\.mp4(?:\\?.*|$)")) {
+                                videos.add(new String[] { cleanV, "720", "0", "" });
+                            }
+                        }
+                        Matcher imgM = Pattern.compile("https?://i\\.pinimg\\.com/(?:originals|1200x|736x)/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]+\\.(?:jpg|jpeg|png|webp|gif)", Pattern.CASE_INSENSITIVE).matcher(html);
+                        while (imgM.find() && imageOrder.size() < 25) {
+                            addPinterestImageCandidate(imageMap, imageOrder, imgM.group(0));
+                        }
+                        String ogImg = extractFirstGroup(
+                            html,
+                            "<meta[^>]+property=[\"']og:image[\"'][^>]+content=[\"']([^\"']+)[\"']",
+                            "<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+property=[\"']og:image[\"']"
+                        );
+                        if (ogImg != null) addPinterestImageCandidate(imageMap, imageOrder, ogImg);
+                    }
+
+                    if (title.isEmpty()) {
+                        String ogT = extractFirstGroup(
+                            html,
+                            "<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']",
+                            "<title[^>]*>([^<]+)</title>"
+                        );
+                        if (ogT != null) title = unescapeHtmlAndJson(ogT).replaceAll("\\s*\\|\\s*Pinterest\\s*$", "").trim();
+                    }
+                }
+            }
+
+            List<String> images = new ArrayList<>();
+            for (String stem : imageOrder) {
+                String u = imageMap.get(stem);
+                if (u != null && !u.isEmpty()) images.add(u);
+            }
+            if (images.isEmpty() && videos.isEmpty()) return null;
+
+            String cleanTitle = title.replaceAll("\\s+", " ").trim();
+            if (cleanTitle.isEmpty()) cleanTitle = images.size() > 1 ? "Pinterest Images" : (!videos.isEmpty() ? "Pinterest Video" : "Pinterest Image");
+            if (cleanTitle.length() > 90) cleanTitle = cleanTitle.substring(0, 90);
+
+            JSArray vOpts = new JSArray();
+            JSArray imageOptions = new JSArray();
+            JSArray mediaItems = new JSArray();
+            int maxDurSec = 0;
+            long firstVideoBytes = 0L;
+            String firstVideoUrl = "";
+
+            for (int i = 0; i < videos.size(); i++) {
+                String[] v = videos.get(i);
+                int h = 0;
+                int d = 0;
+                try { h = Integer.parseInt(v[1]); } catch (Exception ignored) {}
+                try { d = Integer.parseInt(v[2]); } catch (Exception ignored) {}
+                if (d > maxDurSec) maxDurSec = d;
+                long vBytes = i == 0 ? probeContentLength(v[0], DESKTOP_CHROME_UA) : 0L;
+                if (i == 0) {
+                    firstVideoBytes = vBytes;
+                    firstVideoUrl = v[0];
+                    JSObject opt = new JSObject();
+                    opt.put("key", "best");
+                    opt.put("labelAr", h > 0 ? ("أفضل جودة (" + h + "p · MP4)") : "أفضل جودة متاحة (MP4)");
+                    opt.put("labelEn", h > 0 ? ("Best Quality (" + h + "p · MP4)") : "Best Available Quality (MP4)");
+                    opt.put("descAr", "MP4 · بينترست HD");
+                    opt.put("descEn", "MP4 · Pinterest HD");
+                    opt.put("sizeText", vBytes > 0 ? formatBytes(vBytes, true) : "—");
+                    if (vBytes > 0) opt.put("sizeBytes", vBytes);
+                    opt.put("height", h > 0 ? h : 720);
+                    opt.put("directUrl", v[0]);
+                    opt.put("userAgent", DESKTOP_CHROME_UA);
+                    vOpts.put(opt);
+                }
+                String vThumb = !v[3].isEmpty() ? v[3] : (!images.isEmpty() ? images.get(0) : "");
+                mediaItems.put(buildMediaItem(mediaItems.length(), "video", v[0], vThumb, DESKTOP_CHROME_UA, vBytes));
+            }
+
+            for (int i = 0; i < images.size(); i++) {
+                String imgUrl = images.get(i);
+                long ib = i < 6 ? probeContentLength(imgUrl, DESKTOP_CHROME_UA) : 0L;
+                imageOptions.put(buildImageOption(i, images.size(), imgUrl, DESKTOP_CHROME_UA, ib));
+                mediaItems.put(buildMediaItem(mediaItems.length(), "image", imgUrl, imgUrl, DESKTOP_CHROME_UA, ib));
+            }
+
+            String primaryThumb = !images.isEmpty() ? images.get(0) : (!videos.isEmpty() ? videos.get(0)[3] : "");
+            String fallbackStream = !firstVideoUrl.isEmpty() ? firstVideoUrl : (!images.isEmpty() ? images.get(0) : "");
+
+            JSObject out = new JSObject();
+            out.put("url", targetUrl);
+            out.put("title", cleanTitle);
+            out.put("author", author);
+            out.put("duration", maxDurSec > 0 ? formatDuration(maxDurSec) : (images.size() > 1 ? (images.size() + " صور") : "—"));
+            out.put("durationSec", maxDurSec);
+            out.put("thumbnail", primaryThumb);
+            out.put("platformAr", "بينترست");
+            out.put("platformEn", "Pinterest");
+            out.put("engine", "direct");
+            out.put("isPhotoPost", vOpts.length() == 0);
+            out.put("videoOptions", vOpts);
+            out.put("audioOptions", !firstVideoUrl.isEmpty() ? buildAudioOptions(maxDurSec, firstVideoUrl, DESKTOP_CHROME_UA, firstVideoBytes) : new JSArray());
+            out.put("imageOptions", imageOptions);
+            out.put("mediaItems", mediaItems);
+            out.put("fallbackStreamUrl", fallbackStream);
+            out.put("fallbackAudioUrl", firstVideoUrl);
+            if (!firstVideoUrl.isEmpty()) out.put("previewUrl", firstVideoUrl);
             return out;
         } catch (Exception ignored) {}
         return null;
@@ -10566,6 +11171,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
         if (lower.contains("cdninstagram.com") || lower.contains("instagram.com")) return "https://www.instagram.com/";
         if (lower.contains("tiktok") || lower.contains("muscdn") || lower.contains("byteoversea")) return "https://www.tiktok.com/";
         if (lower.contains("twimg.com") || lower.contains("twitter.com") || lower.contains("x.com")) return "https://x.com/";
+        if (lower.contains("pinimg.com") || lower.contains("pinterest.")) return "https://www.pinterest.com/";
         return null;
     }
 

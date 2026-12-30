@@ -1,33 +1,33 @@
 {
-  "version": "1.7.9",
-  "build": 26,
-  "date": "2026-12-26",
-  "title": "تحديث 1.7.9: تحميل قوائم تشغيل يوتيوب، تقسيم ذكي للملفات الطويلة، ونسبة تحميل حقيقية",
-  "title_ar": "تحديث 1.7.9: تحميل قوائم تشغيل يوتيوب، تقسيم ذكي للملفات الطويلة، ونسبة تحميل حقيقية",
-  "title_en": "Update 1.7.9: YouTube Playlists, Resilient Chunked Downloads & True Progress",
+  "version": "1.8.0",
+  "build": 27,
+  "date": "2026-12-30",
+  "title": "تحديث 1.8.0: دعم Pinterest ومعاينة وتحديد الصور، إعدادات التحميل المتزامن وبيانات الهاتف، وتنبيه التكرار",
+  "title_ar": "تحديث 1.8.0: دعم Pinterest ومعاينة وتحديد الصور، إعدادات التحميل المتزامن وبيانات الهاتف، وتنبيه التكرار",
+  "title_en": "Update 1.8.0: Pinterest Support, Multi-Image Preview & Selection, Concurrent Downloads & Mobile Data Settings",
   "features": [
-    "إضافة تحميل قوائم تشغيل يوتيوب بالكامل مع البحث وتحديد الفيديوهات المطلوبة أو تحديد الكل واختيار صيغة فيديو أو صوت وجودتها",
-    "إظهار شريط تنبيه لفتح قائمة التشغيل مباشرة عند لصق رابط فيديو مرتبط بقائمة تشغيل يوتيوب",
-    "تطوير محرك التحميل المُجزّأ للفيديوهات والملفات الصوتية الطويلة بأجزاء آمنة (2–4 ميجابايت) لمنع تلف البيانات وتقليل أخطاء التحميل",
-    "إضافة 6 محاولات إعادة اتصال تلقائية بتدرّج زمني مع حفظ الأجزاء المحمّلة للاستكمال بدلاً من حذفها عند الانقطاع",
-    "تحسين تحميل الخادم عبر خيارات التجزئة وإعادة المحاولة التلقائية للملفات الكبيرة وتدفقات الوسائط",
-    "إصلاح شريط التحميل والنسبة المئوية لتبدأ دائماً من 0% وتعبر بدقة عن حجم البيانات المحمّلة فعلياً بدون قفزات وهمية"
+    "إضافة دعم تحميل صور ومقاطع Pinterest (بما في ذلك روابط pin.it والمنشورات متعددة الصور وStory/Idea Pins) بأعلى دقة متاحة على الويب والأندرويد",
+    "إضافة معاينة كاملة للصور والوسائط المتعددة مع التنقل بالسابق والتالي وإمكانية تحديد صور معينة أو تحديد الكل قبل التحميل في تبويب التحميل والنافذة المنبثقة",
+    "إضافة تنبيه فوري عند لصق رابط فيديو أو صوت سبق تحميله داخل النافذة المنبثقة وتبويب التحميل وقوائم تشغيل يوتيوب مع زر للانتقال السريع إلى السجل",
+    "إضافة قسم «إعدادات التحميل» لاختيار عدد التحميلات المتزامنة (من 1 إلى 4 في نفس الوقت) وتفعيل أو إيقاف التحميل عبر بيانات الهاتف (Wi-Fi فقط)",
+    "تطوير عرض الوقت المتبقي للتحميل ليظهر بالثواني والدقائق والساعات بدلاً من الثواني فقط في تبويب التحميل والسجل",
+    "تحسين استقرار الاتصال بـ Firebase Firestore عبر التبديل التلقائي إلى long polling والتعامل الهادئ مع حالات ضعف أو انقطاع الإنترنت"
   ],
   "features_ar": [
-    "إضافة تحميل قوائم تشغيل يوتيوب بالكامل مع البحث وتحديد الفيديوهات المطلوبة أو تحديد الكل واختيار صيغة فيديو أو صوت وجودتها",
-    "إظهار شريط تنبيه لفتح قائمة التشغيل مباشرة عند لصق رابط فيديو مرتبط بقائمة تشغيل يوتيوب",
-    "تطوير محرك التحميل المُجزّأ للفيديوهات والملفات الصوتية الطويلة بأجزاء آمنة (2–4 ميجابايت) لمنع تلف البيانات وتقليل أخطاء التحميل",
-    "إضافة 6 محاولات إعادة اتصال تلقائية بتدرّج زمني مع حفظ الأجزاء المحمّلة للاستكمال بدلاً من حذفها عند الانقطاع",
-    "تحسين تحميل الخادم عبر خيارات التجزئة وإعادة المحاولة التلقائية للملفات الكبيرة وتدفقات الوسائط",
-    "إصلاح شريط التحميل والنسبة المئوية لتبدأ دائماً من 0% وتعبر بدقة عن حجم البيانات المحمّلة فعلياً بدون قفزات وهمية"
+    "إضافة دعم تحميل صور ومقاطع Pinterest (بما في ذلك روابط pin.it والمنشورات متعددة الصور وStory/Idea Pins) بأعلى دقة متاحة على الويب والأندرويد",
+    "إضافة معاينة كاملة للصور والوسائط المتعددة مع التنقل بالسابق والتالي وإمكانية تحديد صور معينة أو تحديد الكل قبل التحميل في تبويب التحميل والنافذة المنبثقة",
+    "إضافة تنبيه فوري عند لصق رابط فيديو أو صوت سبق تحميله داخل النافذة المنبثقة وتبويب التحميل وقوائم تشغيل يوتيوب مع زر للانتقال السريع إلى السجل",
+    "إضافة قسم «إعدادات التحميل» لاختيار عدد التحميلات المتزامنة (من 1 إلى 4 في نفس الوقت) وتفعيل أو إيقاف التحميل عبر بيانات الهاتف (Wi-Fi فقط)",
+    "تطوير عرض الوقت المتبقي للتحميل ليظهر بالثواني والدقائق والساعات بدلاً من الثواني فقط في تبويب التحميل والسجل",
+    "تحسين استقرار الاتصال بـ Firebase Firestore عبر التبديل التلقائي إلى long polling والتعامل الهادئ مع حالات ضعف أو انقطاع الإنترنت"
   ],
   "features_en": [
-    "Added full YouTube playlist downloading with search, individual video checkboxes, Select All / Deselect All, and Video/Audio quality selection",
-    "Added a one-tap banner to open the full playlist whenever a YouTube watch URL belongs to a playlist",
-    "Upgraded chunked downloading for long videos and audio (2-4 MB atomic chunks) to prevent corrupt bytes and reduce download failures",
-    "Added 6x exponential backoff retries with partial-file preservation so interrupted downloads resume instead of restarting from scratch",
-    "Hardened server yt-dlp downloads with chunk-size, retry, backoff, and concurrent fragment flags",
-    "Fixed download progress bars and percentages to start strictly at 0% and reflect real downloaded bytes with no artificial jumps"
+    "Added Pinterest image, video, carousel, Story/Idea Pin, and pin.it short-link downloading at original resolution on web and Android",
+    "Added a full-size multi-image preview lightbox with slide navigation, individual checkboxes, and Select All / Deselect All in both the Download tab and popup modal",
+    "Added an instant already-downloaded alert banner inside the Download tab, popup modal, and YouTube playlist rows with a shortcut to History",
+    "Added a new Downloads settings page with simultaneous download count selector (1 to 4 at a time) and Mobile Data toggle (Wi-Fi only mode)",
+    "Upgraded remaining download time (ETA) formatting to show seconds, minutes, and hours across Download and History cards",
+    "Improved Firebase Firestore resilience with experimentalAutoDetectLongPolling and graceful offline/unavailable handling"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

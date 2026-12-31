@@ -49,6 +49,7 @@ interface FormatOption {
   directUrl?: string;
   audioUrl?: string;
   userAgent?: string;
+  audioUserAgent?: string;
   isImage?: boolean;
 }
 
@@ -738,6 +739,52 @@ async function getInvidiousCandidateHosts(): Promise<string[]> {
   return list;
 }
 
+async function readProbeChunk(res: Response, minBytes = 1): Promise<boolean> {
+  if (!res.body) return false;
+  const reader = res.body.getReader();
+  let got = 0;
+  try {
+    while (got < minBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) got += value.byteLength;
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  return got >= minBytes;
+}
+
+async function verifyRangeReadable(
+  streamUrl: string,
+  ua: string,
+  start: number,
+  end: number,
+  timeoutMs = 4500
+): Promise<{ ok: boolean; total: number }> {
+  try {
+    const res = await fetch(streamUrl, {
+      headers: { Range: `bytes=${start}-${end}`, 'User-Agent': ua },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if ((res.status !== 206 && !res.ok) || ct.includes('text/html') || ct.includes('application/json')) {
+      res.body?.cancel().catch(() => {});
+      return { ok: false, total: 0 };
+    }
+    const cr = res.headers.get('content-range') || '';
+    const m = cr.match(/\/(\d+)$/);
+    const total = m ? Number(m[1]) : Number(res.headers.get('content-length')) || 0;
+    const hasBytes = await readProbeChunk(res, 1);
+    if (!hasBytes) return { ok: false, total: 0 };
+    return { ok: true, total };
+  } catch {
+    return { ok: false, total: 0 };
+  }
+}
+
 async function verifyStreamReachable(
   streamUrl: string,
   declaredBytes?: number,
@@ -746,49 +793,47 @@ async function verifyStreamReachable(
 ): Promise<{ ok: boolean; size?: number; ua?: string }> {
   const uas = Array.from(
     new Set(
-      [preferredUa, INNERTUBE_IOS_UA, INNERTUBE_ANDROID_UA, DESKTOP_CHROME_UA, MOBILE_CHROME_UA].filter(
-        Boolean
-      ) as string[]
+      [
+        preferredUa,
+        INNERTUBE_VR_UA,
+        INNERTUBE_IOS_UA,
+        INNERTUBE_ANDROID_UA,
+        INNERTUBE_ANDROID_MUSIC_UA,
+        DESKTOP_CHROME_UA,
+        MOBILE_CHROME_UA,
+      ].filter(Boolean) as string[]
     )
   );
   let workingUa: string | undefined;
   let total = declaredBytes && declaredBytes > 0 ? declaredBytes : 0;
 
   for (const ua of uas) {
-    try {
-      const getRes = await fetch(streamUrl, {
-        headers: { Range: 'bytes=0-1023', 'User-Agent': ua },
-        signal: AbortSignal.timeout(4500),
-      });
-      const ct = (getRes.headers.get('content-type') || '').toLowerCase();
-      getRes.body?.cancel().catch(() => {});
-      if ((getRes.ok || getRes.status === 206) && !ct.includes('text/html')) {
-        const cr = getRes.headers.get('content-range') || '';
-        const m = cr.match(/\/(\d+)$/);
-        const cl = m ? Number(m[1]) : Number(getRes.headers.get('content-length')) || 0;
-        if (cl > total) total = cl;
-        workingUa = ua;
-        break;
-      }
-    } catch {}
+    const first = await verifyRangeReadable(streamUrl, ua, 0, 1023, 4500);
+    if (first.ok) {
+      if (first.total > total) total = first.total;
+      workingUa = ua;
+      break;
+    }
   }
 
   if (!workingUa) return { ok: false };
 
   if (streamUrl.toLowerCase().includes('googlevideo.com')) {
+    const checks: Array<Promise<{ ok: boolean; total: number }>> = [];
     const likelyOver1Mb = total > 1_150_000 || (total <= 0 && durSec > 25);
     if (likelyOver1Mb) {
-      try {
-        const res2 = await fetch(streamUrl, {
-          headers: { Range: 'bytes=1050000-1051023', 'User-Agent': workingUa },
-          signal: AbortSignal.timeout(4500),
-        });
-        const ct2 = (res2.headers.get('content-type') || '').toLowerCase();
-        res2.body?.cancel().catch(() => {});
-        if (!((res2.status === 206 || res2.ok || res2.status === 416) && !ct2.includes('text/html'))) {
-          return { ok: false };
-        }
-      } catch {
+      checks.push(verifyRangeReadable(streamUrl, workingUa, 1_050_000, 1_051_023, 4500));
+    }
+    if (total > 4_000_000) {
+      const mid = Math.floor(total / 2);
+      checks.push(verifyRangeReadable(streamUrl, workingUa, mid, Math.min(total - 1, mid + 1023), 4500));
+    }
+    if (total > 2_500_000) {
+      checks.push(verifyRangeReadable(streamUrl, workingUa, Math.max(0, total - 2048), total - 1, 4500));
+    }
+    if (checks.length > 0) {
+      const results = await Promise.all(checks);
+      if (results.some((r) => !r.ok)) {
         return { ok: false };
       }
     }
@@ -1447,8 +1492,10 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
   };
 
   const targetHeights = heights.length
-    ? [1080, 720, 480, 360].filter((th) => heights.some((h) => h >= th - 60))
-    : [720, 480, 360];
+    ? [2160, 1440, 1080, 720, 480, 360, 240, 144].filter((th) =>
+        heights.some((h) => Math.abs(h - th) <= 60)
+      )
+    : [];
 
   const bestEst = estimateForHeight(heights[0] || 1080);
 
@@ -1464,12 +1511,12 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
           sizeBytes: bestEst.sizeBytes,
           height: heights[0] || 1080,
         },
-        ...(targetHeights.length ? targetHeights : [720, 480, 360]).map((h) => {
+        ...targetHeights.map((h) => {
           const est = estimateForHeight(h);
           return {
             key: String(h),
-            labelAr: h >= 1080 ? '1080p (Full HD)' : h === 720 ? '720p (HD)' : `${h}p`,
-            labelEn: h >= 1080 ? '1080p (Full HD)' : h === 720 ? '720p (HD)' : `${h}p`,
+            labelAr: h >= 1080 ? `${h}p (Full HD)` : h === 720 ? '720p (HD)' : `${h}p`,
+            labelEn: h >= 1080 ? `${h}p (Full HD)` : h === 720 ? '720p (HD)' : `${h}p`,
             descAr: h >= 720 ? 'MP4 · عالي الوضوح' : 'MP4 · موفر للبيانات',
             descEn: h >= 720 ? 'MP4 · High Definition' : 'MP4 · Data Saver',
             sizeText: est.sizeText,
@@ -1807,6 +1854,18 @@ async function resolveYouTubeViaInnerTube(
       },
     },
     {
+      ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+      client: {
+        clientName: 'TVHTML5',
+        clientVersion: '7.20250101.18.00',
+        osName: 'Linux',
+        osVersion: '',
+        hl: 'en',
+        gl: 'US',
+        ...(visitorData ? { visitorData } : {}),
+      },
+    },
+    {
       ua: INNERTUBE_ANDROID_MUSIC_UA,
       client: {
         clientName: 'ANDROID_MUSIC',
@@ -1926,6 +1985,7 @@ async function resolveYouTubeViaInnerTube(
 
       // Verify candidate audio & progressive streams in parallel
       let bestMp4AudioSize = Number(bestMp4Audio?.contentLength) || 0;
+      let bestMp4AudioUa = usedUa;
       let bestOtherAudioSize = Number(bestOtherAudio?.contentLength) || 0;
       let bestProgSize = Number(bestProg?.contentLength) || 0;
       let bestProgUa = usedUa;
@@ -1934,7 +1994,10 @@ async function resolveYouTubeViaInnerTube(
           if (bestMp4Audio) {
             const chk = await verifyStreamReachable(bestMp4Audio.resolvedUrl, bestMp4AudioSize, durSec, usedUa);
             if (!chk.ok) bestMp4Audio = null;
-            else if (chk.size && chk.size > bestMp4AudioSize) bestMp4AudioSize = chk.size;
+            else {
+              if (chk.size && chk.size > bestMp4AudioSize) bestMp4AudioSize = chk.size;
+              if (chk.ua) bestMp4AudioUa = chk.ua;
+            }
           }
         })(),
         (async () => {
@@ -2028,6 +2091,7 @@ async function resolveYouTubeViaInnerTube(
             directUrl: item.format.resolvedUrl,
             audioUrl: bestMp4Audio.resolvedUrl,
             userAgent: item.ua,
+            audioUserAgent: bestMp4AudioUa,
           });
         }
       }
@@ -2071,7 +2135,8 @@ async function resolveYouTubeViaInnerTube(
               height: top.height,
               directUrl: top.directUrl,
               audioUrl: top.audioUrl,
-              userAgent: usedUa,
+              userAgent: top.userAgent || usedUa,
+              audioUserAgent: top.audioUserAgent,
             },
             ...videoOptions,
           ]
@@ -5214,7 +5279,7 @@ async function processDownloadJob(
               job.completedParts.add('video');
             }
             if (!job.completedParts.has('audio') || !fs.existsSync(aTmp)) {
-              await downloadStreamToFile(chosen.audioUrl, aTmp, job, 70, 90, ua);
+              await downloadStreamToFile(chosen.audioUrl, aTmp, job, 70, 90, chosen.audioUserAgent || ua);
               job.completedParts.add('audio');
             }
             job.status = 'extracting';

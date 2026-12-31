@@ -1,30 +1,27 @@
 {
-  "version": "1.8.1",
-  "build": 28,
+  "version": "1.8.2",
+  "build": 29,
   "date": "2026-12-31",
-  "title": "تحديث 1.8.1: فحص جودة يوتيوب (480p/720p/1080p)، إصلاح Reddit وVimeo وPinterest وInstagram وSoundCloud، وعرض حجم التحديث بدقة",
-  "title_ar": "تحديث 1.8.1: فحص جودة يوتيوب (480p/720p/1080p)، إصلاح Reddit وVimeo وPinterest وInstagram وSoundCloud، وعرض حجم التحديث بدقة",
-  "title_en": "Update 1.8.1: YouTube Per-Resolution Health Check, Reddit/Vimeo/Pinterest/Instagram/SoundCloud Fixes & Exact Update Size",
+  "title": "تحديث 1.8.2: فحص أعمق لروابط يوتيوب متعددة النقاط، إزالة الجودات غير المتوفرة، وتحديث عميل TVHTML5",
+  "title_ar": "تحديث 1.8.2: فحص أعمق لروابط يوتيوب متعددة النقاط، إزالة الجودات غير المتوفرة، وتحديث عميل TVHTML5",
+  "title_en": "Update 1.8.2: Deeper 4-Point YouTube Stream Verification, Strict Quality Filtering & TVHTML5 Client",
   "features": [
-    "إضافة فحص مسبق متوازٍ لروابط جودات يوتيوب المنفصلة (480p و720p و1080p وغيرها) بعد أول ميجابايت مع تجربة بديل ثانٍ لكل دقة لتجنب ظهور الجودات المعطلة وتفادي خطأ تعذر التحميل",
-    "عرض الحجم الحقيقي لملف التحديث (APK) قبل التحميل بدقة منزلتين عشريتين مباشرةً من GitHub Releases وفي إشعار التحميل على أندرويد",
-    "إضافة دعم كامل لتحميل فيديوهات وصور Reddit (مع الصوت والجودات المختلفة) ودعم Vimeo عبر مشغل Vimeo الرسمي مع منع حفظ صفحات HTML كملفات فيديو",
-    "إصلاح مشاكل Pinterest بإضافة الترويسات المطلوبة وإصلاح Instagram Reels والفيديوهات الصامتة وعناوينها وإخفاء خيارات الفيديو الوهمية من SoundCloud",
-    "منع جلب صور عشوائية غير مرتبطة عند تحليل منشورات فيديو Facebook على الويب والأندرويد"
+    "ترقية فحص روابط يوتيوب لقراءة بايتات فعلية عند 4 نقاط (البداية، بعد 1 ميجابايت، المنتصف، والنهاية) مع تجربة عدة وكلاء مستخدم (User-Agents) ورفض الردود الفارغة أو 416 قبل إظهار أي جودة",
+    "منع إضافة جودة 480p أو أي جودات غير موجودة فعلياً في نتائج yt-dlp، وإيقاف الترجيع المبكر من InnerTube عند توفر أقل من 3 جودات متحققة",
+    "استبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف (خطأ 403) بعميل TVHTML5 الحديث على الويب والأندرويد وإلغاء التجاوز السطحي للروابط غير الصالحة",
+    "الاحتفاظ بـ User-Agent مستقل لمسار الصوت (audioUserAgent) وتقوية إعادة المحاولة بتصغير حجم المقاطع تدريجياً (2MB ثم 1MB ثم 512KB) وإعادة ضبط روابط CDN القديمة"
   ],
   "features_ar": [
-    "إضافة فحص مسبق متوازٍ لروابط جودات يوتيوب المنفصلة (480p و720p و1080p وغيرها) بعد أول ميجابايت مع تجربة بديل ثانٍ لكل دقة لتجنب ظهور الجودات المعطلة وتفادي خطأ تعذر التحميل",
-    "عرض الحجم الحقيقي لملف التحديث (APK) قبل التحميل بدقة منزلتين عشريتين مباشرةً من GitHub Releases وفي إشعار التحميل على أندرويد",
-    "إضافة دعم كامل لتحميل فيديوهات وصور Reddit (مع الصوت والجودات المختلفة) ودعم Vimeo عبر مشغل Vimeo الرسمي مع منع حفظ صفحات HTML كملفات فيديو",
-    "إصلاح مشاكل Pinterest بإضافة الترويسات المطلوبة وإصلاح Instagram Reels والفيديوهات الصامتة وعناوينها وإخفاء خيارات الفيديو الوهمية من SoundCloud",
-    "منع جلب صور عشوائية غير مرتبطة عند تحليل منشورات فيديو Facebook على الويب والأندرويد"
+    "ترقية فحص روابط يوتيوب لقراءة بايتات فعلية عند 4 نقاط (البداية، بعد 1 ميجابايت، المنتصف، والنهاية) مع تجربة عدة وكلاء مستخدم (User-Agents) ورفض الردود الفارغة أو 416 قبل إظهار أي جودة",
+    "منع إضافة جودة 480p أو أي جودات غير موجودة فعلياً في نتائج yt-dlp، وإيقاف الترجيع المبكر من InnerTube عند توفر أقل من 3 جودات متحققة",
+    "استبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف (خطأ 403) بعميل TVHTML5 الحديث على الويب والأندرويد وإلغاء التجاوز السطحي للروابط غير الصالحة",
+    "الاحتفاظ بـ User-Agent مستقل لمسار الصوت (audioUserAgent) وتقوية إعادة المحاولة بتصغير حجم المقاطع تدريجياً (2MB ثم 1MB ثم 512KB) وإعادة ضبط روابط CDN القديمة"
   ],
   "features_en": [
-    "Added parallel per-resolution health checks past 1 MB (with up to 2 candidates per height) for YouTube adaptive video streams (480p/720p/1080p+) on web and Android to filter broken formats before download",
-    "Displayed the real APK update size from GitHub Releases before download and formatted progress sizes to 2 decimal places on web and Android notifications",
-    "Added Reddit (audio+video, silent GIFs, legacy DASH, and image posts) and Vimeo player config resolvers while rejecting HTML error pages from being saved as MP4",
-    "Fixed Pinterest PinResource 403 errors with required headers, fixed Instagram Reels video/title/silent-audio handling, and hid fake video options on SoundCloud",
-    "Stopped Facebook video posts from scraping unrelated page images on both web and Android"
+    "Upgraded YouTube stream health checks to actually read bytes at 4 points (start, 1.05 MB, midpoint, and tail) across multiple User-Agents while rejecting empty, HTML/JSON, and 416 responses",
+    "Removed fabricated 480p/fallback quality options when missing from yt-dlp results and stopped early-returning from InnerTube when fewer than 3 verified qualities are found",
+    "Replaced deprecated TVHTML5_SIMPLY_EMBEDDED_PLAYER (HTTP 403) with TVHTML5 on web and Android and removed the shallow progressive fallback bypass",
+    "Preserved separate audioUserAgent tracking for adaptive audio downloads and hardened chunked retries by shrinking chunk sizes (2 MB -> 1 MB -> 512 KB) and resetting stale CDN redirects"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

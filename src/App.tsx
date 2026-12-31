@@ -393,8 +393,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.8.0';
-const APP_BUILD = 27;
+const APP_VERSION = '1.8.1';
+const APP_BUILD = 28;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -426,6 +426,7 @@ interface RawManifest {
     en?: { title?: string; features?: string[] };
   };
   apkUrl?: string;
+  apkSizeBytes?: number;
   releaseUrl?: string;
 }
 
@@ -438,6 +439,7 @@ interface UpdateInfo {
   featuresAr: string[];
   featuresEn: string[];
   apkUrl?: string;
+  apkSizeBytes?: number;
   releaseUrl?: string;
   commitSha?: string;
 }
@@ -2432,6 +2434,12 @@ export default function App() {
               remoteManifest.apkUrl ||
               latestRelease?.html_url ||
               `https://github.com/${GITHUB_REPO}/releases/latest`,
+            apkSizeBytes:
+              typeof apkAsset?.size === 'number' && apkAsset.size > 0
+                ? apkAsset.size
+                : typeof remoteManifest.apkSizeBytes === 'number' && remoteManifest.apkSizeBytes > 0
+                  ? remoteManifest.apkSizeBytes
+                  : undefined,
             releaseUrl:
               remoteManifest.releaseUrl ||
               latestRelease?.html_url ||
@@ -2470,6 +2478,10 @@ export default function App() {
             featuresAr: bilingualNotes.ar,
             featuresEn: bilingualNotes.en,
             apkUrl: apkAsset?.browser_download_url || latestRelease.html_url,
+            apkSizeBytes:
+              typeof apkAsset?.size === 'number' && apkAsset.size > 0
+                ? apkAsset.size
+                : undefined,
             releaseUrl: latestRelease.html_url,
             commitSha: latestCommit?.sha,
           };
@@ -2520,6 +2532,10 @@ export default function App() {
               apkAsset?.browser_download_url ||
               latestRelease?.html_url ||
               `https://github.com/${GITHUB_REPO}/actions`,
+            apkSizeBytes:
+              typeof apkAsset?.size === 'number' && apkAsset.size > 0
+                ? apkAsset.size
+                : undefined,
             releaseUrl: `https://github.com/${GITHUB_REPO}/commits/main`,
             commitSha: latestCommit.sha,
           };
@@ -2554,8 +2570,8 @@ export default function App() {
   };
 
   const formatUpdateMB = (bytes: number) => {
-    if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0.00 MB';
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
   const getDirectApkUrl = (info: UpdateInfo | null) => {
@@ -2640,7 +2656,7 @@ export default function App() {
     setUpdateStatus('updating');
     setUpdateProgress(0);
     setUpdateDlBytes(0);
-    setUpdateTotalBytes(0);
+    setUpdateTotalBytes(updateInfo.apkSizeBytes && updateInfo.apkSizeBytes > 0 ? updateInfo.apkSizeBytes : 0);
     setUpdateSpeedMBs('');
     cleanupUpdateListener();
 
@@ -2651,7 +2667,7 @@ export default function App() {
           if (ev.phase === 'downloading') {
             setUpdateProgress(Math.max(0, Math.min(100, Number(ev.progress) || 0)));
             if (typeof ev.downloadedBytes === 'number') setUpdateDlBytes(ev.downloadedBytes);
-            if (typeof ev.totalBytes === 'number') setUpdateTotalBytes(ev.totalBytes);
+            if (typeof ev.totalBytes === 'number' && ev.totalBytes > 0) setUpdateTotalBytes(ev.totalBytes);
             if (typeof ev.speedMBs === 'string') setUpdateSpeedMBs(ev.speedMBs);
           } else if (ev.phase === 'installing') {
             setUpdateProgress(100);
@@ -10872,6 +10888,12 @@ export default function App() {
                         <>
                           {' • '}
                           <span dir="ltr">{formattedUpdateDate}</span>
+                        </>
+                      ) : null}
+                      {updateInfo.apkSizeBytes && updateInfo.apkSizeBytes > 0 ? (
+                        <>
+                          {' • '}
+                          <span dir="ltr">{formatUpdateMB(updateInfo.apkSizeBytes)}</span>
                         </>
                       ) : null}
                     </div>

@@ -806,8 +806,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                             emitUpdateDownloadProgress("downloading", pct, downloaded, Math.max(0L, totalBytes), speedStr, null);
 
                             String progText = totalBytes > 0
-                                ? (formatBytes(downloaded) + " / " + formatBytes(totalBytes) + " · " + speedStr + " MB/s")
-                                : (formatBytes(downloaded) + " · " + speedStr + " MB/s");
+                                ? (formatUpdateBytes(downloaded) + " / " + formatUpdateBytes(totalBytes) + " · " + speedStr + " MB/s")
+                                : (formatUpdateBytes(downloaded) + " · " + speedStr + " MB/s");
                             safeNotify(appCtx, UPD_APK_NOTIF_ID, new NotificationCompat.Builder(appCtx, UPD_CHANNEL_ID)
                                 .setSmallIcon(android.R.drawable.stat_sys_download)
                                 .setContentTitle(notifTitle)
@@ -3640,6 +3640,18 @@ public class TanzeelatiMediaPlugin extends Plugin {
             if (pin != null) return pin;
         }
 
+        // 4d. Reddit (reddit.com / redd.it) via embed.reddit.com + v.redd.it DASHPlaylist.mpd
+        if (lower.contains("reddit.com") || lower.contains("redd.it")) {
+            JSObject rd = resolveReddit(targetUrl);
+            if (rd != null) return rd;
+        }
+
+        // 4e. Vimeo (vimeo.com) via player.vimeo.com/video/<id>/config
+        if (lower.contains("vimeo.com")) {
+            JSObject vm = resolveVimeo(targetUrl);
+            if (vm != null) return vm;
+        }
+
         // 5. YouTube Community Posts & Videos
         if (isYouTubePostUrl(targetUrl)) {
             JSObject ytPost = resolveYouTubePost(targetUrl);
@@ -4261,16 +4273,30 @@ public class TanzeelatiMediaPlugin extends Plugin {
             String rawWebmAudioBackup = fallbackWebmAudioUrl;
             String rawProgBackup = progUrl;
 
-            if (!bestMp4AudioUrl.isEmpty() && !isYouTubeStreamHealthyPast1Mb(bestMp4AudioUrl, usedUA, bestMp4AudioSize, durSec)) {
+            StreamHealthResult mp4AudioHealth = !bestMp4AudioUrl.isEmpty()
+                ? probeYouTubeStreamHealthyPast1Mb(bestMp4AudioUrl, usedUA, bestMp4AudioSize, durSec)
+                : null;
+            if (mp4AudioHealth == null) {
                 bestMp4AudioUrl = "";
                 bestMp4AudioSize = 0L;
+            } else if (mp4AudioHealth.totalBytes > bestMp4AudioSize) {
+                bestMp4AudioSize = mp4AudioHealth.totalBytes;
             }
-            if (!fallbackWebmAudioUrl.isEmpty() && !isYouTubeStreamHealthyPast1Mb(fallbackWebmAudioUrl, usedUA, fallbackWebmAudioSize, durSec)) {
+
+            StreamHealthResult webmAudioHealth = !fallbackWebmAudioUrl.isEmpty()
+                ? probeYouTubeStreamHealthyPast1Mb(fallbackWebmAudioUrl, usedUA, fallbackWebmAudioSize, durSec)
+                : null;
+            if (webmAudioHealth == null) {
                 fallbackWebmAudioUrl = "";
                 fallbackWebmAudioSize = 0L;
+            } else if (webmAudioHealth.totalBytes > fallbackWebmAudioSize) {
+                fallbackWebmAudioSize = webmAudioHealth.totalBytes;
             }
+
+            String progWorkingUa = usedUA;
             if (bestMp4AudioUrl.isEmpty() && fallbackWebmAudioUrl.isEmpty() && !progUrl.isEmpty()) {
-                if (!isYouTubeStreamHealthyPast1Mb(progUrl, usedUA, progSize, durSec)) {
+                StreamHealthResult progHealth = probeYouTubeStreamHealthyPast1Mb(progUrl, usedUA, progSize, durSec);
+                if (progHealth == null) {
                     if (isStreamProbeReachable(rawProgBackup, usedUA)) {
                         JSArray sfVOpts = new JSArray();
                         JSObject sfBest = new JSObject();
@@ -4362,7 +4388,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 return Long.compare(b.optLong("bitrate", 0L), a.optLong("bitrate", 0L));
             });
 
-            JSArray videoOptions = new JSArray();
+            List<JSObject> verifiedVideoOpts = new ArrayList<>();
             Set<Integer> seenH = new HashSet<>();
 
             if (!bestMp4AudioUrl.isEmpty()) {
@@ -4370,52 +4396,106 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     bestMp4AudioSize = probeContentLength(bestMp4AudioUrl, usedUA);
                     bestAudioSize = bestMp4AudioSize;
                 }
+                Map<Integer, List<JSONObject>> candidatesByHeight = new LinkedHashMap<>();
                 for (JSONObject f : h264Adaptive) {
                     int w = f.optInt("width", 0);
                     int rawH = f.optInt("height", 0);
                     int h = (w > 0 && rawH > 0) ? Math.min(w, rawH) : rawH;
-                    if (h < 144 || seenH.contains(h)) continue;
                     if (h != 2160 && h != 1440 && h != 1080 && h != 720 && h != 480 && h != 360 && h != 240 && h != 144) continue;
-                    seenH.add(h);
-                    String vUrl = extractFormatStreamUrl(f, videoId);
-                    if (vUrl.isEmpty()) continue;
-                    long vBytes = parseLongSafe(f.optString("contentLength", "0"));
-                    if (vBytes <= 0) {
-                        vBytes = probeContentLength(vUrl, usedUA);
+                    String candUrl = extractFormatStreamUrl(f, videoId);
+                    if (candUrl.isEmpty()) continue;
+                    List<JSONObject> list = candidatesByHeight.get(h);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        candidatesByHeight.put(h, list);
                     }
-                    long totalBytes = (vBytes > 0 && bestMp4AudioSize > 0) ? (vBytes + bestMp4AudioSize) : vBytes;
-                    JSObject opt = new JSObject();
-                    opt.put("key", String.valueOf(h));
-                    opt.put("labelAr", h >= 1080 ? h + "p (Full HD)" : h == 720 ? "720p (HD)" : h + "p");
-                    opt.put("labelEn", h >= 1080 ? h + "p (Full HD)" : h == 720 ? "720p (HD)" : h + "p");
-                    opt.put("descAr", h >= 720 ? "MP4 · عالي الوضوح" : "MP4 · موفر للبيانات");
-                    opt.put("descEn", h >= 720 ? "MP4 · High Definition" : "MP4 · Data Saver");
-                    opt.put("sizeText", totalBytes > 0 ? formatBytes(totalBytes, true) : "—");
-                    if (totalBytes > 0) opt.put("sizeBytes", totalBytes);
-                    opt.put("height", h);
-                    opt.put("directUrl", vUrl);
-                    opt.put("audioUrl", bestMp4AudioUrl);
-                    opt.put("userAgent", usedUA);
-                    videoOptions.put(opt);
+                    if (list.size() < 2) {
+                        list.add(f);
+                    }
+                }
+
+                if (!candidatesByHeight.isEmpty()) {
+                    final long audioBytesFinal = bestMp4AudioSize;
+                    final String baseUaFinal = usedUA;
+                    final int durSecFinal = durSec;
+                    final String vidIdFinal = videoId;
+                    final String audioUrlFinal = bestMp4AudioUrl;
+                    ExecutorService probePool = Executors.newFixedThreadPool(Math.min(6, candidatesByHeight.size()));
+                    List<Future<JSObject>> probeFutures = new ArrayList<>();
+                    try {
+                        for (Integer targetH : candidatesByHeight.keySet()) {
+                            final int hVal = targetH;
+                            final List<JSONObject> cands = candidatesByHeight.get(targetH);
+                            probeFutures.add(probePool.submit(() -> {
+                                if (cands == null) return null;
+                                for (JSONObject f : cands) {
+                                    String vUrl = extractFormatStreamUrl(f, vidIdFinal);
+                                    if (vUrl.isEmpty()) continue;
+                                    long declaredVBytes = parseLongSafe(f.optString("contentLength", "0"));
+                                    StreamHealthResult vh = probeYouTubeStreamHealthyPast1Mb(vUrl, baseUaFinal, declaredVBytes, durSecFinal);
+                                    if (vh == null) continue;
+                                    long vBytes = vh.totalBytes > 0L ? vh.totalBytes : declaredVBytes;
+                                    long totalBytes = (vBytes > 0 && audioBytesFinal > 0) ? (vBytes + audioBytesFinal) : vBytes;
+                                    JSObject opt = new JSObject();
+                                    opt.put("key", String.valueOf(hVal));
+                                    opt.put("labelAr", hVal >= 1080 ? hVal + "p (Full HD)" : hVal == 720 ? "720p (HD)" : hVal + "p");
+                                    opt.put("labelEn", hVal >= 1080 ? hVal + "p (Full HD)" : hVal == 720 ? "720p (HD)" : hVal + "p");
+                                    opt.put("descAr", hVal >= 720 ? "MP4 · عالي الوضوح" : "MP4 · موفر للبيانات");
+                                    opt.put("descEn", hVal >= 720 ? "MP4 · High Definition" : "MP4 · Data Saver");
+                                    opt.put("sizeText", totalBytes > 0 ? formatBytes(totalBytes, true) : "—");
+                                    if (totalBytes > 0) opt.put("sizeBytes", totalBytes);
+                                    opt.put("height", hVal);
+                                    opt.put("directUrl", vUrl);
+                                    opt.put("audioUrl", audioUrlFinal);
+                                    opt.put("userAgent", vh.workingUa != null && !vh.workingUa.isEmpty() ? vh.workingUa : baseUaFinal);
+                                    return opt;
+                                }
+                                return null;
+                            }));
+                        }
+                        for (Future<JSObject> fut : probeFutures) {
+                            try {
+                                JSObject opt = fut.get();
+                                if (opt != null) {
+                                    verifiedVideoOpts.add(opt);
+                                    seenH.add(opt.optInt("height", 0));
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    } finally {
+                        probePool.shutdownNow();
+                    }
                 }
             }
 
             if (!progUrl.isEmpty() && !seenH.contains(progHeight)) {
-                if (progSize <= 0) {
-                    progSize = probeContentLength(progUrl, usedUA);
+                StreamHealthResult progHealth = probeYouTubeStreamHealthyPast1Mb(progUrl, progWorkingUa, progSize, durSec);
+                if (progHealth != null) {
+                    if (progHealth.totalBytes > progSize) {
+                        progSize = progHealth.totalBytes;
+                    }
+                    if (progSize <= 0) {
+                        progSize = probeContentLength(progUrl, progHealth.workingUa);
+                    }
+                    JSObject opt = new JSObject();
+                    opt.put("key", String.valueOf(progHeight));
+                    opt.put("labelAr", progHeight + "p (MP4 مباشر)");
+                    opt.put("labelEn", progHeight + "p (Direct MP4)");
+                    opt.put("descAr", "MP4 · صوت وصورة مدمجين");
+                    opt.put("descEn", "MP4 · Video + Audio");
+                    opt.put("sizeText", progSize > 0 ? formatBytes(progSize, true) : "—");
+                    if (progSize > 0) opt.put("sizeBytes", progSize);
+                    opt.put("height", progHeight);
+                    opt.put("directUrl", progUrl);
+                    opt.put("userAgent", progHealth.workingUa != null && !progHealth.workingUa.isEmpty() ? progHealth.workingUa : usedUA);
+                    verifiedVideoOpts.add(opt);
                 }
-                JSObject opt = new JSObject();
-                opt.put("key", String.valueOf(progHeight));
-                opt.put("labelAr", progHeight + "p (MP4 مباشر)");
-                opt.put("labelEn", progHeight + "p (Direct MP4)");
-                opt.put("descAr", "MP4 · صوت وصورة مدمجين");
-                opt.put("descEn", "MP4 · Video + Audio");
-                opt.put("sizeText", progSize > 0 ? formatBytes(progSize, true) : "—");
-                if (progSize > 0) opt.put("sizeBytes", progSize);
-                opt.put("height", progHeight);
-                opt.put("directUrl", progUrl);
-                opt.put("userAgent", usedUA);
-                videoOptions.put(opt);
+            }
+
+            Collections.sort(verifiedVideoOpts, (a, b) -> Integer.compare(b.optInt("height", 0), a.optInt("height", 0)));
+            JSArray videoOptions = new JSArray();
+            for (JSObject vo : verifiedVideoOpts) {
+                videoOptions.put(vo);
             }
 
             if (videoOptions.length() == 0 && bestAudioUrl.isEmpty()) {
@@ -4640,11 +4720,20 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
     }
 
-    private boolean isYouTubeStreamHealthyPast1Mb(String urlStr, String ua, long declaredBytes, int durSec) {
-        if (urlStr == null || urlStr.isEmpty()) return false;
+    private static class StreamHealthResult {
+        final String workingUa;
+        final long totalBytes;
+
+        StreamHealthResult(String workingUa, long totalBytes) {
+            this.workingUa = workingUa;
+            this.totalBytes = totalBytes;
+        }
+    }
+
+    private StreamHealthResult probeYouTubeStreamHealthyPast1Mb(String urlStr, String ua, long declaredBytes, int durSec) {
+        if (urlStr == null || urlStr.isEmpty()) return null;
         String[] probeUas = new String[] { ua, IOS_YT_UA, ANDROID_YT_UA, DESKTOP_CHROME_UA };
-        String workingUa = ua;
-        boolean headOk = false;
+        String workingUa = null;
         long total = declaredBytes;
 
         for (String tryUa : probeUas) {
@@ -4655,7 +4744,6 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 int code = c.getResponseCode();
                 String ct = c.getContentType() != null ? c.getContentType().toLowerCase(Locale.US) : "";
                 if ((code == 206 || (code >= 200 && code < 300)) && !ct.contains("text/html")) {
-                    headOk = true;
                     workingUa = tryUa;
                     if (total <= 0L) {
                         long crTotal = parseContentRangeTotal(c.getHeaderField("Content-Range"));
@@ -4668,14 +4756,14 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 if (c != null) c.disconnect();
             }
         }
-        if (!headOk) return false;
+        if (workingUa == null) return null;
 
         if (!urlStr.toLowerCase(Locale.US).contains("googlevideo.com")) {
-            return true;
+            return new StreamHealthResult(workingUa, total);
         }
         boolean likelyOver1Mb = total > 1_150_000L || (total <= 0L && durSec > 25);
         if (!likelyOver1Mb) {
-            return true;
+            return new StreamHealthResult(workingUa, total);
         }
 
         HttpURLConnection c2 = null;
@@ -4683,12 +4771,17 @@ public class TanzeelatiMediaPlugin extends Plugin {
             c2 = openConnectionFollowingRedirects(urlStr, workingUa, 6500, "GET", false, "bytes=1050000-1051023");
             int code2 = c2.getResponseCode();
             String ct2 = c2.getContentType() != null ? c2.getContentType().toLowerCase(Locale.US) : "";
-            return (code2 == 206 || code2 == 200 || code2 == 416) && !ct2.contains("text/html");
+            boolean ok2 = (code2 == 206 || code2 == 200 || code2 == 416) && !ct2.contains("text/html");
+            return ok2 ? new StreamHealthResult(workingUa, total) : null;
         } catch (Exception ignored) {
-            return false;
+            return null;
         } finally {
             if (c2 != null) c2.disconnect();
         }
+    }
+
+    private boolean isYouTubeStreamHealthyPast1Mb(String urlStr, String ua, long declaredBytes, int durSec) {
+        return probeYouTubeStreamHealthyPast1Mb(urlStr, ua, declaredBytes, durSec) != null;
     }
 
     private JSObject resolveYouTubePiped(String videoId, String originalUrl) {
@@ -6355,11 +6448,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
             }
         }
 
-        for (int i = 0; i < fbImages.size(); i++) {
-            String imgU = fbImages.get(i);
-            long iBytes = (vOpts.length() == 0 && i == 0) ? probeContentLength(imgU, DESKTOP_CHROME_UA) : 0L;
-            imageOptions.put(buildImageOption(i, fbImages.size(), imgU, DESKTOP_CHROME_UA, iBytes));
-            mediaItems.put(buildMediaItem(mediaItems.length(), "image", imgU, imgU, DESKTOP_CHROME_UA, iBytes));
+        if (vOpts.length() == 0) {
+            for (int i = 0; i < fbImages.size(); i++) {
+                String imgU = fbImages.get(i);
+                long iBytes = i == 0 ? probeContentLength(imgU, DESKTOP_CHROME_UA) : 0L;
+                imageOptions.put(buildImageOption(i, fbImages.size(), imgU, DESKTOP_CHROME_UA, iBytes));
+                mediaItems.put(buildMediaItem(mediaItems.length(), "image", imgU, imgU, DESKTOP_CHROME_UA, iBytes));
+            }
         }
 
         String effAudio = !audioUrl.isEmpty() ? audioUrl : ((!hdUrl.isEmpty() || !sdUrl.isEmpty()) ? sdStream : "");
@@ -7359,6 +7454,9 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
                     conn.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01");
                     conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
+                    conn.setRequestProperty("X-Pinterest-AppState", "active");
+                    conn.setRequestProperty("X-Pinterest-Source-Url", "/pin/" + pinId + "/");
+                    conn.setRequestProperty("X-Pinterest-PWS-Handler", "www/pin/[id].js");
                     conn.setRequestProperty("Referer", "https://www.pinterest.com/pin/" + pinId + "/");
                     if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
                         String body = readStreamAsString(conn.getInputStream());
@@ -7555,6 +7653,311 @@ public class TanzeelatiMediaPlugin extends Plugin {
         return null;
     }
 
+    private JSObject resolveReddit(String rawUrl) {
+        try {
+            String targetUrl = rawUrl;
+            if (targetUrl.toLowerCase(Locale.US).contains("redd.it/") || targetUrl.toLowerCase(Locale.US).contains("/s/")) {
+                String hopped = expandShortRedirect(targetUrl);
+                if (hopped != null && hopped.toLowerCase(Locale.US).contains("reddit.com/")) {
+                    targetUrl = hopped;
+                }
+            }
+            String noQ = targetUrl.split("\\?")[0];
+            String embedUrl = noQ.replaceFirst("(?i)^https?://(?:www\\.|old\\.|new\\.|np\\.|m\\.)?reddit\\.com/", "https://embed.reddit.com/");
+            if (!embedUrl.contains("embed.reddit.com/")) return null;
+
+            HttpURLConnection conn = null;
+            String html = "";
+            try {
+                conn = openConnectionFollowingRedirects(embedUrl, DESKTOP_CHROME_UA, 12000, "GET", true);
+                if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+                html = readStreamAsString(conn.getInputStream());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+            if (html == null || html.isEmpty()) return null;
+
+            String titleRaw = firstMatch(
+                html,
+                "<shreddit-title[^>]+title=\"([^\"]+)\"",
+                "<h1[^>]*>([\\s\\S]*?)</h1>",
+                "<a[^>]+slot=\"title\"[^>]*>([\\s\\S]*?)</a>",
+                "<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']"
+            );
+            String cleanTitle = titleRaw != null
+                ? unescapeHtmlAndJson(titleRaw.replaceAll("<[^>]+>", "")).replaceAll("\\s+", " ").replaceAll("\\s*[-–|]\\s*Reddit\\s*$", "").trim()
+                : "Reddit Post";
+            if (cleanTitle.isEmpty()) cleanTitle = "Reddit Post";
+            if (cleanTitle.length() > 90) cleanTitle = cleanTitle.substring(0, 90);
+
+            String sub = firstMatch(html, "r/([A-Za-z0-9_]{2,})");
+            String author = (sub != null && !sub.isEmpty()) ? ("r/" + sub) : "Reddit";
+            String thumbRaw = firstMatch(
+                html,
+                "poster=\"([^\"]+)\"",
+                "(https://external-preview\\.redd\\.it/[^\"'\\s<>]+)",
+                "(https://preview\\.redd\\.it/[^\"'\\s<>]+)"
+            );
+            String thumb = thumbRaw != null ? unescapeHtmlAndJson(thumbRaw) : "";
+
+            String vidId = firstMatch(html, "https://v\\.redd\\.it/([A-Za-z0-9]+)");
+            if (vidId != null && !vidId.isEmpty()) {
+                HttpURLConnection mpdConn = null;
+                String mpd = "";
+                try {
+                    mpdConn = openConnectionFollowingRedirects("https://v.redd.it/" + vidId + "/DASHPlaylist.mpd", DESKTOP_CHROME_UA, 10000, "GET", true);
+                    if (mpdConn.getResponseCode() >= 200 && mpdConn.getResponseCode() < 300) {
+                        mpd = readStreamAsString(mpdConn.getInputStream());
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (mpdConn != null) mpdConn.disconnect();
+                }
+
+                if (mpd != null && !mpd.isEmpty()) {
+                    int durSec = 0;
+                    Matcher dm = Pattern.compile("mediaPresentationDuration=\"PT(?:(\\d+)H)?(?:(\\d+)M)?(?:([\\d.]+)S)?\"", Pattern.CASE_INSENSITIVE).matcher(mpd);
+                    if (dm.find()) {
+                        double hh = dm.group(1) != null ? Double.parseDouble(dm.group(1)) : 0;
+                        double mm = dm.group(2) != null ? Double.parseDouble(dm.group(2)) : 0;
+                        double ss = dm.group(3) != null ? Double.parseDouble(dm.group(3)) : 0;
+                        durSec = (int) Math.round(hh * 3600 + mm * 60 + ss);
+                    }
+                    List<String> bases = new ArrayList<>();
+                    Set<String> seenB = new HashSet<>();
+                    Matcher bm = Pattern.compile("<BaseURL>([^<]+)</BaseURL>", Pattern.CASE_INSENSITIVE).matcher(mpd);
+                    while (bm.find()) {
+                        String b = bm.group(1).trim();
+                        if (!b.isEmpty() && seenB.add(b)) bases.add(b);
+                    }
+
+                    String audioUrl = "";
+                    int bestAudBit = -1;
+                    for (String b : bases) {
+                        if (b.toUpperCase(Locale.US).contains("AUDIO")) {
+                            String numStr = firstMatch(b, "(\\d+)");
+                            int num = 0;
+                            try { num = numStr != null ? Integer.parseInt(numStr) : 0; } catch (Exception ignored) {}
+                            if (num > bestAudBit) {
+                                bestAudBit = num;
+                                audioUrl = "https://v.redd.it/" + vidId + "/" + b;
+                            }
+                        }
+                    }
+                    if (audioUrl.isEmpty()) {
+                        for (String leg : new String[] { "DASH_audio.mp4", "audio" }) {
+                            HttpURLConnection ac = null;
+                            try {
+                                String cand = "https://v.redd.it/" + vidId + "/" + leg;
+                                ac = openConnectionFollowingRedirects(cand, DESKTOP_CHROME_UA, 4000, "HEAD", true);
+                                if (ac.getResponseCode() >= 200 && ac.getResponseCode() < 300) {
+                                    audioUrl = cand;
+                                    break;
+                                }
+                            } catch (Exception ignored) {
+                            } finally {
+                                if (ac != null) ac.disconnect();
+                            }
+                        }
+                    }
+
+                    List<String[]> tracks = new ArrayList<>();
+                    for (String b : bases) {
+                        if (b.toUpperCase(Locale.US).contains("AUDIO")) continue;
+                        String hStr = firstMatch(b, "^DASH_(\\d{3,4})\\.mp4$");
+                        if (hStr != null) {
+                            tracks.add(new String[] { b, hStr });
+                            continue;
+                        }
+                        String lStr = firstMatch(b, "^DASH_(\\d+_\\d+_[MK]|\\d+_[MK])$");
+                        if (lStr != null) {
+                            String k = lStr.toUpperCase(Locale.US);
+                            String mappedH = "480";
+                            if ("9_6_M".equals(k)) mappedH = "1080";
+                            else if ("4_8_M".equals(k)) mappedH = "720";
+                            else if ("2_4_M".equals(k)) mappedH = "480";
+                            else if ("1_2_M".equals(k)) mappedH = "360";
+                            else if ("600_K".equals(k)) mappedH = "240";
+                            tracks.add(new String[] { b, mappedH });
+                        }
+                    }
+                    if (!tracks.isEmpty()) {
+                        tracks.sort((a, b) -> Integer.compare(Integer.parseInt(b[1]), Integer.parseInt(a[1])));
+                        long audioBytes = !audioUrl.isEmpty() ? probeContentLength(audioUrl, DESKTOP_CHROME_UA) : 0L;
+                        JSArray vOpts = new JSArray();
+                        Set<Integer> pickedH = new HashSet<>();
+                        String firstVUrl = "";
+                        for (int i = 0; i < tracks.size() && vOpts.length() < 4; i++) {
+                            String file = tracks.get(i)[0];
+                            int h = Integer.parseInt(tracks.get(i)[1]);
+                            if (i > 0 && pickedH.contains(h)) continue;
+                            pickedH.add(h);
+                            String vUrl = "https://v.redd.it/" + vidId + "/" + file;
+                            if (firstVUrl.isEmpty()) firstVUrl = vUrl;
+                            long vBytes = probeContentLength(vUrl, DESKTOP_CHROME_UA);
+                            long tot = vBytes > 0 ? (vBytes + audioBytes) : 0L;
+                            JSObject opt = new JSObject();
+                            opt.put("key", i == 0 ? "best" : String.valueOf(h));
+                            opt.put("labelAr", i == 0 ? ("أفضل جودة متاحة (" + h + "p)") : (h + "p"));
+                            opt.put("labelEn", i == 0 ? ("Best Available Quality (" + h + "p)") : (h + "p"));
+                            opt.put("descAr", !audioUrl.isEmpty() ? "MP4 · فيديو + صوت" : "MP4 · صامت");
+                            opt.put("descEn", !audioUrl.isEmpty() ? "MP4 · Video + Audio" : "MP4 · Silent");
+                            opt.put("sizeText", tot > 0 ? formatBytes(tot, true) : "—");
+                            if (tot > 0) opt.put("sizeBytes", tot);
+                            opt.put("height", h);
+                            opt.put("directUrl", vUrl);
+                            if (!audioUrl.isEmpty()) opt.put("audioUrl", audioUrl);
+                            opt.put("userAgent", DESKTOP_CHROME_UA);
+                            vOpts.put(opt);
+                        }
+                        JSObject out = new JSObject();
+                        out.put("url", targetUrl);
+                        out.put("title", cleanTitle);
+                        out.put("author", author);
+                        out.put("duration", formatDuration(durSec));
+                        out.put("durationSec", durSec);
+                        out.put("thumbnail", thumb);
+                        out.put("platformAr", "ريديت");
+                        out.put("platformEn", "Reddit");
+                        out.put("engine", "direct");
+                        out.put("videoOptions", vOpts);
+                        out.put("audioOptions", !audioUrl.isEmpty() ? buildAudioOptions(durSec, audioUrl, DESKTOP_CHROME_UA, audioBytes) : new JSArray());
+                        out.put("fallbackStreamUrl", firstVUrl);
+                        out.put("fallbackAudioUrl", audioUrl);
+                        out.put("previewUrl", firstVUrl);
+                        return out;
+                    }
+                }
+            }
+
+            List<String> imgs = new ArrayList<>();
+            Set<String> seenImg = new HashSet<>();
+            Matcher im = Pattern.compile("https://i\\.redd\\.it/[A-Za-z0-9_-]+\\.(?:jpg|jpeg|png|webp|gif)", Pattern.CASE_INSENSITIVE).matcher(html);
+            while (im.find() && imgs.size() < 12) {
+                String u = im.group(0);
+                if (seenImg.add(u)) imgs.add(u);
+            }
+            if (!imgs.isEmpty()) {
+                JSArray imageOptions = new JSArray();
+                JSArray mediaItems = new JSArray();
+                for (int i = 0; i < imgs.size(); i++) {
+                    String u = imgs.get(i);
+                    long ib = i < 6 ? probeContentLength(u, DESKTOP_CHROME_UA) : 0L;
+                    imageOptions.put(buildImageOption(i, imgs.size(), u, DESKTOP_CHROME_UA, ib));
+                    mediaItems.put(buildMediaItem(i, "image", u, u, DESKTOP_CHROME_UA, ib));
+                }
+                JSObject out = new JSObject();
+                out.put("url", targetUrl);
+                out.put("title", cleanTitle);
+                out.put("author", author);
+                out.put("duration", imgs.size() > 1 ? (imgs.size() + " صور") : "—");
+                out.put("durationSec", 0);
+                out.put("thumbnail", imgs.get(0));
+                out.put("platformAr", "ريديت");
+                out.put("platformEn", "Reddit");
+                out.put("engine", "direct-image");
+                out.put("isPhotoPost", true);
+                out.put("videoOptions", new JSArray());
+                out.put("audioOptions", new JSArray());
+                out.put("imageOptions", imageOptions);
+                out.put("mediaItems", mediaItems);
+                out.put("fallbackStreamUrl", imgs.get(0));
+                return out;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private JSObject resolveVimeo(String rawUrl) {
+        HttpURLConnection conn = null;
+        try {
+            String vidId = firstMatch(rawUrl, "vimeo\\.com/(?:video/|channels/[^/]+/|groups/[^/]+/videos/|album/\\d+/video/)?(\\d{5,})");
+            if (vidId == null || vidId.isEmpty()) return null;
+            String cfgUrl = "https://player.vimeo.com/video/" + vidId + "/config";
+            conn = (HttpURLConnection) new URL(cfgUrl).openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
+            conn.setRequestProperty("Referer", "https://vimeo.com/");
+            conn.setRequestProperty("Accept", "application/json");
+            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+            String body = readStreamAsString(conn.getInputStream());
+            JSONObject cfg = new JSONObject(body);
+            JSONObject req = cfg.optJSONObject("request");
+            JSONObject files = req != null ? req.optJSONObject("files") : null;
+            JSONArray prog = files != null ? files.optJSONArray("progressive") : null;
+            if (prog == null || prog.length() == 0) return null;
+
+            JSONObject vidObj = cfg.optJSONObject("video");
+            int durSec = vidObj != null ? vidObj.optInt("duration", 0) : 0;
+            String title = vidObj != null ? vidObj.optString("title", "Vimeo Video").trim() : "Vimeo Video";
+            if (title.length() > 90) title = title.substring(0, 90);
+            JSONObject owner = vidObj != null ? vidObj.optJSONObject("owner") : null;
+            String author = owner != null ? owner.optString("name", "Vimeo").trim() : "Vimeo";
+            JSONObject thumbs = vidObj != null ? vidObj.optJSONObject("thumbs") : null;
+            String thumb = "";
+            if (thumbs != null) {
+                thumb = thumbs.optString("1280", thumbs.optString("960", thumbs.optString("640", thumbs.optString("base", ""))));
+            }
+
+            List<JSONObject> sorted = new ArrayList<>();
+            for (int i = 0; i < prog.length(); i++) {
+                JSONObject p = prog.optJSONObject(i);
+                if (p != null && !p.optString("url", "").isEmpty()) sorted.add(p);
+            }
+            if (sorted.isEmpty()) return null;
+            sorted.sort((a, b) -> Integer.compare(b.optInt("height", 0), a.optInt("height", 0)));
+
+            JSArray vOpts = new JSArray();
+            Set<Integer> seenH = new HashSet<>();
+            String firstUrl = "";
+            for (int i = 0; i < sorted.size(); i++) {
+                JSONObject p = sorted.get(i);
+                String u = p.optString("url", "");
+                int h = p.optInt("height", 0);
+                if (i > 0 && h > 0 && seenH.contains(h)) continue;
+                if (h > 0) seenH.add(h);
+                if (firstUrl.isEmpty()) firstUrl = u;
+                long sb = probeContentLength(u, DESKTOP_CHROME_UA);
+                JSObject opt = new JSObject();
+                opt.put("key", i == 0 ? "best" : String.valueOf(h > 0 ? h : i));
+                opt.put("labelAr", i == 0 ? ("أفضل جودة متاحة" + (h > 0 ? " (" + h + "p)" : "")) : (h + "p"));
+                opt.put("labelEn", i == 0 ? ("Best Available Quality" + (h > 0 ? " (" + h + "p)" : "")) : (h + "p"));
+                opt.put("descAr", "MP4 · فيميو مباشر");
+                opt.put("descEn", "MP4 · Vimeo Direct");
+                opt.put("sizeText", sb > 0 ? formatBytes(sb, true) : "—");
+                if (sb > 0) opt.put("sizeBytes", sb);
+                if (h > 0) opt.put("height", h);
+                opt.put("directUrl", u);
+                opt.put("userAgent", DESKTOP_CHROME_UA);
+                vOpts.put(opt);
+            }
+            if (vOpts.length() == 0) return null;
+
+            JSObject out = new JSObject();
+            out.put("url", rawUrl);
+            out.put("title", title);
+            out.put("author", author);
+            out.put("duration", formatDuration(durSec));
+            out.put("durationSec", durSec);
+            out.put("thumbnail", thumb);
+            out.put("platformAr", "فيميو");
+            out.put("platformEn", "Vimeo");
+            out.put("engine", "direct");
+            out.put("videoOptions", vOpts);
+            out.put("audioOptions", buildAudioOptions(durSec, firstUrl, DESKTOP_CHROME_UA, 0L));
+            out.put("fallbackStreamUrl", firstUrl);
+            out.put("fallbackAudioUrl", firstUrl);
+            out.put("previewUrl", firstUrl);
+            return out;
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
     private JSObject resolveSocialPageHtml(String targetUrl) {
         try {
             PageFetchResult fetched = fetchHtmlWithCookies(targetUrl, MOBILE_CHROME_UA, null);
@@ -7595,7 +7998,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
             if (videoUrl != null && !videoUrl.isEmpty()) {
                 videoUrl = unescapeHtmlAndJson(videoUrl);
-                if (!videoUrl.startsWith("http")) videoUrl = null;
+                String vLow = videoUrl.toLowerCase(Locale.US);
+                boolean looksHtmlPlayer = vLow.matches(".*player\\.vimeo\\.com/video/\\d+/?(?:\\?.*|$)")
+                    || vLow.matches(".*/embed/[^/]*/?(?:\\?.*|$)")
+                    || vLow.matches(".*\\.(?:html?|php)(?:\\?.*|$)");
+                if (!videoUrl.startsWith("http") || looksHtmlPlayer) videoUrl = null;
             }
 
             if (videoUrl == null || videoUrl.isEmpty()) {
@@ -11172,6 +11579,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
         if (lower.contains("tiktok") || lower.contains("muscdn") || lower.contains("byteoversea")) return "https://www.tiktok.com/";
         if (lower.contains("twimg.com") || lower.contains("twitter.com") || lower.contains("x.com")) return "https://x.com/";
         if (lower.contains("pinimg.com") || lower.contains("pinterest.")) return "https://www.pinterest.com/";
+        if (lower.contains("vimeo.com") || lower.contains("vimeocdn.com")) return "https://vimeo.com/";
+        if (lower.contains("redd.it") || lower.contains("reddit.com")) return "https://www.reddit.com/";
         return null;
     }
 
@@ -11454,6 +11863,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
             return String.format(Locale.US, mb >= 100.0 ? "%s%.0f MB" : "%s%.1f MB", prefix, mb);
         }
         return String.format(Locale.US, "%s%d KB", prefix, Math.max(1, Math.round(bytes / 1024.0)));
+    }
+
+    private static String formatUpdateBytes(long bytes) {
+        if (bytes <= 0) return "—";
+        double mb = bytes / (1024.0 * 1024.0);
+        if (mb >= 1.0) {
+            return String.format(Locale.US, "%.2f MB", mb);
+        }
+        return String.format(Locale.US, "%d KB", Math.max(1, Math.round(bytes / 1024.0)));
     }
 
     // ==================== WhatsApp Statuses Reader & Saver (SAF + Legacy) ====================

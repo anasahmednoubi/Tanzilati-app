@@ -301,6 +301,8 @@ function inferCdnReferer(streamUrl?: string): string | undefined {
   if (lower.includes('tiktok') || lower.includes('muscdn') || lower.includes('byteoversea')) return 'https://www.tiktok.com/';
   if (lower.includes('twimg.com') || lower.includes('twitter.com') || lower.includes('x.com')) return 'https://x.com/';
   if (lower.includes('pinimg.com') || lower.includes('pinterest.')) return 'https://www.pinterest.com/';
+  if (lower.includes('vimeo.com') || lower.includes('vimeocdn.com')) return 'https://vimeo.com/';
+  if (lower.includes('redd.it') || lower.includes('reddit.com')) return 'https://www.reddit.com/';
   return undefined;
 }
 
@@ -618,6 +620,8 @@ function scoreYtDlpAudioFormat(f: any, preferArabic: boolean): number {
 
 function runYtDlpJson(bin: string, targetUrl: string): Promise<any | null> {
   const isYt = /(?:youtube\.com|youtu\.be)/i.test(targetUrl);
+  const isVimeo = /vimeo\.com/i.test(targetUrl);
+  const isReddit = /(?:reddit\.com|redd\.it)/i.test(targetUrl);
   const execAttempt = (extraArgs: string[]) =>
     new Promise<any | null>((resolve) => {
       const args = [
@@ -630,6 +634,8 @@ function runYtDlpJson(bin: string, targetUrl: string): Promise<any | null> {
         '--user-agent',
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
         ...(isYt ? [] : ['--add-header', 'Accept-Language:en-US,en;q=0.9']),
+        ...(isVimeo ? ['--referer', 'https://vimeo.com/'] : []),
+        ...(isReddit ? ['--referer', 'https://www.reddit.com/'] : []),
         ...extraArgs,
         targetUrl,
       ];
@@ -755,6 +761,7 @@ async function verifyStreamReachable(
         signal: AbortSignal.timeout(4500),
       });
       const ct = (getRes.headers.get('content-type') || '').toLowerCase();
+      getRes.body?.cancel().catch(() => {});
       if ((getRes.ok || getRes.status === 206) && !ct.includes('text/html')) {
         const cr = getRes.headers.get('content-range') || '';
         const m = cr.match(/\/(\d+)$/);
@@ -777,6 +784,7 @@ async function verifyStreamReachable(
           signal: AbortSignal.timeout(4500),
         });
         const ct2 = (res2.headers.get('content-type') || '').toLowerCase();
+        res2.body?.cancel().catch(() => {});
         if (!((res2.status === 206 || res2.ok || res2.status === 416) && !ct2.includes('text/html'))) {
           return { ok: false };
         }
@@ -1383,13 +1391,25 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
         ? Math.round((Number(bestAudioFmt.tbr) * 1000 * dur) / 8)
         : 0;
 
-  const heights = Array.from(
-    new Set(
-      formats
-        .filter((f) => f.vcodec && f.vcodec !== 'none' && typeof f.height === 'number' && f.height >= 240)
-        .map((f) => Number(f.height))
-    )
-  ).sort((a, b) => b - a);
+  const audioOnlyExtractors = /^(soundcloud|bandcamp|mixcloud|spotify|audiomack|hearthisat|jamendo)/i;
+  const hasRealVideoStream =
+    !audioOnlyExtractors.test(extractor) &&
+    formats.some(
+      (f) =>
+        f.vcodec &&
+        f.vcodec !== 'none' &&
+        !/^(none|mjpeg|png|webp)$/i.test(String(f.vcodec))
+    );
+
+  const heights = hasRealVideoStream
+    ? Array.from(
+        new Set(
+          formats
+            .filter((f) => f.vcodec && f.vcodec !== 'none' && typeof f.height === 'number' && f.height >= 240)
+            .map((f) => Number(f.height))
+        )
+      ).sort((a, b) => b - a)
+    : [];
 
   const isH264 = (f: any) => /^(avc1|h264)/i.test(String(f.vcodec || ''));
   const pickNearest = (maxH: number) =>
@@ -1432,31 +1452,33 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
 
   const bestEst = estimateForHeight(heights[0] || 1080);
 
-  const videoOptions: FormatOption[] = [
-    {
-      key: 'best',
-      labelAr: `أفضل جودة متاحة${heights[0] ? ` (${heights[0]}p)` : ''}`,
-      labelEn: `Best Available Quality${heights[0] ? ` (${heights[0]}p)` : ''}`,
-      descAr: 'MP4 · أعلى جودة صوت وصورة',
-      descEn: 'MP4 · Highest Audio & Video',
-      sizeText: bestEst.sizeText,
-      sizeBytes: bestEst.sizeBytes,
-      height: heights[0] || 1080,
-    },
-    ...(targetHeights.length ? targetHeights : [720, 480, 360]).map((h) => {
-      const est = estimateForHeight(h);
-      return {
-        key: String(h),
-        labelAr: h >= 1080 ? '1080p (Full HD)' : h === 720 ? '720p (HD)' : `${h}p`,
-        labelEn: h >= 1080 ? '1080p (Full HD)' : h === 720 ? '720p (HD)' : `${h}p`,
-        descAr: h >= 720 ? 'MP4 · عالي الوضوح' : 'MP4 · موفر للبيانات',
-        descEn: h >= 720 ? 'MP4 · High Definition' : 'MP4 · Data Saver',
-        sizeText: est.sizeText,
-        sizeBytes: est.sizeBytes,
-        height: h,
-      };
-    }),
-  ];
+  const videoOptions: FormatOption[] = hasRealVideoStream
+    ? [
+        {
+          key: 'best',
+          labelAr: `أفضل جودة متاحة${heights[0] ? ` (${heights[0]}p)` : ''}`,
+          labelEn: `Best Available Quality${heights[0] ? ` (${heights[0]}p)` : ''}`,
+          descAr: 'MP4 · أعلى جودة صوت وصورة',
+          descEn: 'MP4 · Highest Audio & Video',
+          sizeText: bestEst.sizeText,
+          sizeBytes: bestEst.sizeBytes,
+          height: heights[0] || 1080,
+        },
+        ...(targetHeights.length ? targetHeights : [720, 480, 360]).map((h) => {
+          const est = estimateForHeight(h);
+          return {
+            key: String(h),
+            labelAr: h >= 1080 ? '1080p (Full HD)' : h === 720 ? '720p (HD)' : `${h}p`,
+            labelEn: h >= 1080 ? '1080p (Full HD)' : h === 720 ? '720p (HD)' : `${h}p`,
+            descAr: h >= 720 ? 'MP4 · عالي الوضوح' : 'MP4 · موفر للبيانات',
+            descEn: h >= 720 ? 'MP4 · High Definition' : 'MP4 · Data Saver',
+            sizeText: est.sizeText,
+            sizeBytes: est.sizeBytes,
+            height: h,
+          };
+        }),
+      ]
+    : [];
 
   const progressivePreview = formats
     .filter(
@@ -1469,6 +1491,21 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
         (f.ext === 'mp4' || String(f.protocol || '').startsWith('http'))
     )
     .sort((a, b) => (b.height || 0) - (a.height || 0))[0];
+
+  const hasRealAudioStream =
+    audioOnlyExtractors.test(extractor) ||
+    formats.some(
+      (f) =>
+        f.acodec &&
+        f.acodec !== 'none' &&
+        !/^(none|unknown)$/i.test(String(f.acodec))
+    ) ||
+    formats.some(
+      (f) =>
+        (!f.vcodec || f.vcodec === 'none') &&
+        f.acodec !== 'none' &&
+        String(f.resolution || '').toLowerCase().includes('audio')
+    );
 
   const isArabicPlatform: Record<string, string> = {
     Youtube: 'يوتيوب',
@@ -1486,7 +1523,7 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
 
   return {
     url: targetUrl,
-    title: String(raw.title || 'Media'),
+    title: unescapeSocialUrl(String(raw.title || 'Media')).replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim() || 'Media',
     author: String(raw.uploader || raw.channel || extractor),
     duration: formatDuration(dur),
     durationSec: dur,
@@ -1495,7 +1532,9 @@ function buildYtDlpMediaInfo(targetUrl: string, raw: any): MediaInfoResult {
     platformEn: extractor,
     engine: 'yt-dlp',
     videoOptions,
-    audioOptions: defaultAudioOptions(dur, exactAudioBytes > 0 ? exactAudioBytes : approxAudioBytes || undefined),
+    audioOptions: hasRealAudioStream
+      ? defaultAudioOptions(dur, exactAudioBytes > 0 ? exactAudioBytes : approxAudioBytes || undefined)
+      : [],
     previewUrl: progressivePreview?.url,
     embedUrl: ytId ? `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&playsinline=1` : undefined,
     userAgent: progressivePreview?.http_headers?.['User-Agent'],
@@ -1885,24 +1924,34 @@ async function resolveYouTubeViaInnerTube(
         )[0] || null;
       const usedUa = cfg.ua;
 
-      // Verify candidate streams in parallel & skip unnecessary HEAD when declared bytes are already provided on non-googlevideo or verify fast
+      // Verify candidate audio & progressive streams in parallel
+      let bestMp4AudioSize = Number(bestMp4Audio?.contentLength) || 0;
+      let bestOtherAudioSize = Number(bestOtherAudio?.contentLength) || 0;
+      let bestProgSize = Number(bestProg?.contentLength) || 0;
+      let bestProgUa = usedUa;
       await Promise.all([
         (async () => {
           if (bestMp4Audio) {
-            const chk = await verifyStreamReachable(bestMp4Audio.resolvedUrl, Number(bestMp4Audio.contentLength) || 0, durSec, usedUa);
+            const chk = await verifyStreamReachable(bestMp4Audio.resolvedUrl, bestMp4AudioSize, durSec, usedUa);
             if (!chk.ok) bestMp4Audio = null;
+            else if (chk.size && chk.size > bestMp4AudioSize) bestMp4AudioSize = chk.size;
           }
         })(),
         (async () => {
           if (bestOtherAudio) {
-            const chk = await verifyStreamReachable(bestOtherAudio.resolvedUrl, Number(bestOtherAudio.contentLength) || 0, durSec, usedUa);
+            const chk = await verifyStreamReachable(bestOtherAudio.resolvedUrl, bestOtherAudioSize, durSec, usedUa);
             if (!chk.ok) bestOtherAudio = null;
+            else if (chk.size && chk.size > bestOtherAudioSize) bestOtherAudioSize = chk.size;
           }
         })(),
         (async () => {
           if (bestProg) {
-            const chk = await verifyStreamReachable(bestProg.resolvedUrl, Number(bestProg.contentLength) || 0, durSec, usedUa);
+            const chk = await verifyStreamReachable(bestProg.resolvedUrl, bestProgSize, durSec, usedUa);
             if (!chk.ok) bestProg = null;
+            else {
+              if (chk.size && chk.size > bestProgSize) bestProgSize = chk.size;
+              if (chk.ua) bestProgUa = chk.ua;
+            }
           }
         })(),
       ]);
@@ -1928,26 +1977,57 @@ async function resolveYouTubeViaInnerTube(
             );
           });
 
+        // Group up to 2 best H.264 adaptive candidates per target height and verify health past 1 MB in parallel
+        const allowedHeights = [2160, 1440, 1080, 720, 480, 360, 240, 144];
+        const candidatesByHeight = new Map<number, any[]>();
         for (const f of h264Adaptive) {
           const w = Number(f.width) || 0;
           const rawH = Number(f.height) || 0;
           const h = w > 0 && rawH > 0 ? Math.min(w, rawH) : rawH;
-          if (![2160, 1440, 1080, 720, 480, 360, 240, 144].includes(h) || seenHeights.has(h)) continue;
+          if (!allowedHeights.includes(h) || !f.resolvedUrl) continue;
+          const list = candidatesByHeight.get(h) || [];
+          if (list.length < 2) {
+            list.push(f);
+            candidatesByHeight.set(h, list);
+          }
+        }
+
+        const verifiedByHeight = await Promise.all(
+          Array.from(candidatesByHeight.entries()).map(async ([h, list]) => {
+            for (const cand of list) {
+              const declaredBytes = Number(cand.contentLength) || 0;
+              const chk = await verifyStreamReachable(cand.resolvedUrl, declaredBytes, durSec, usedUa);
+              if (chk.ok) {
+                const vBytes = chk.size && chk.size > 0 ? chk.size : declaredBytes;
+                const totalBytes = vBytes > 0 ? vBytes + bestMp4AudioSize : 0;
+                return {
+                  height: h,
+                  format: cand,
+                  totalBytes,
+                  ua: chk.ua || usedUa,
+                };
+              }
+            }
+            return null;
+          })
+        );
+
+        for (const item of verifiedByHeight) {
+          if (!item) continue;
+          const h = item.height;
           seenHeights.add(h);
-          const totalBytes =
-            (Number(f.contentLength) || 0) + (Number(bestMp4Audio.contentLength) || 0);
           videoOptions.push({
             key: String(h),
             labelAr: h >= 1080 ? `${h}p (Full HD)` : h === 720 ? `${h}p (HD)` : `${h}p`,
             labelEn: h >= 1080 ? `${h}p (Full HD)` : h === 720 ? `${h}p (HD)` : `${h}p`,
             descAr: h >= 720 ? 'MP4 · عالي الوضوح' : 'MP4 · موفر للبيانات',
             descEn: h >= 720 ? 'MP4 · High Definition' : 'MP4 · Data Saver',
-            sizeText: totalBytes > 0 ? formatBytes(totalBytes, true) : '—',
-            sizeBytes: totalBytes > 0 ? totalBytes : undefined,
+            sizeText: item.totalBytes > 0 ? formatBytes(item.totalBytes, true) : '—',
+            sizeBytes: item.totalBytes > 0 ? item.totalBytes : undefined,
             height: h,
-            directUrl: f.resolvedUrl,
+            directUrl: item.format.resolvedUrl,
             audioUrl: bestMp4Audio.resolvedUrl,
-            userAgent: usedUa,
+            userAgent: item.ua,
           });
         }
       }
@@ -1956,7 +2036,7 @@ async function resolveYouTubeViaInnerTube(
         const pw = Number(bestProg.width) || 0;
         const pRawH = Number(bestProg.height) || 360;
         const ph = pw > 0 && pRawH > 0 ? Math.min(pw, pRawH) : pRawH;
-        const progBytes = Number(bestProg.contentLength) || 0;
+        const progBytes = bestProgSize;
         if (!seenHeights.has(ph)) {
           seenHeights.add(ph);
           videoOptions.push({
@@ -1969,7 +2049,7 @@ async function resolveYouTubeViaInnerTube(
             sizeBytes: progBytes > 0 ? progBytes : undefined,
             height: ph,
             directUrl: bestProg.resolvedUrl,
-            userAgent: usedUa,
+            userAgent: bestProgUa,
           });
         }
       }
@@ -2581,7 +2661,7 @@ function extractFacebookMediaFromHtml(html: string): {
     '';
   const cleanThumb = unescapeSocialUrl(decodeHtmlEntities(ogThumb));
 
-  // Extract Facebook photo posts / multi-photo albums
+  // Extract Facebook photo posts / multi-photo albums ONLY when no video was found
   const images: string[] = [];
   const pushFbImage = (raw?: string) => {
     if (!raw) return;
@@ -2606,20 +2686,22 @@ function extractFacebookMediaFromHtml(html: string): {
     }
   };
 
-  const fbImgPatterns = [
-    /"photo_image"\s*:\s*\{[^}]*"uri"\s*:\s*"([^"]+)"/gi,
-    /"viewer_image"\s*:\s*\{[^}]*"uri"\s*:\s*"([^"]+)"/gi,
-    /"full_size_image"\s*:\s*\{[^}]*"uri"\s*:\s*"([^"]+)"/gi,
-    /"image"\s*:\s*\{\s*"uri"\s*:\s*"(https:[^"]*fbcdn[^"]+)"/gi,
-  ];
-  for (const re of fbImgPatterns) {
-    let im: RegExpExecArray | null;
-    while ((im = re.exec(html)) !== null && images.length < 12) {
-      pushFbImage(im[1]);
+  if (!hdUrl && !sdUrl) {
+    const fbImgPatterns = [
+      /"photo_image"\s*:\s*\{[^}]*"uri"\s*:\s*"([^"]+)"/gi,
+      /"viewer_image"\s*:\s*\{[^}]*"uri"\s*:\s*"([^"]+)"/gi,
+      /"full_size_image"\s*:\s*\{[^}]*"uri"\s*:\s*"([^"]+)"/gi,
+      /"image"\s*:\s*\{\s*"uri"\s*:\s*"(https:[^"]*fbcdn[^"]+)"/gi,
+    ];
+    for (const re of fbImgPatterns) {
+      let im: RegExpExecArray | null;
+      while ((im = re.exec(html)) !== null && images.length < 12) {
+        pushFbImage(im[1]);
+      }
     }
-  }
-  if (images.length === 0 && !hdUrl && !sdUrl && cleanThumb.startsWith('http') && cleanThumb.includes('fbcdn')) {
-    pushFbImage(cleanThumb);
+    if (images.length === 0 && cleanThumb.startsWith('http') && cleanThumb.includes('fbcdn')) {
+      pushFbImage(cleanThumb);
+    }
   }
 
   return {
@@ -3081,12 +3163,14 @@ async function resolveInstagram(targetUrl: string): Promise<MediaInfoResult | nu
       const size = cleanStream ? await probeContentLength(cleanStream, DESKTOP_CHROME_UA) : undefined;
       const titleMatch = normalized.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']|<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']|<title>([^<]+)<\/title>/i);
       const jsonText = extractJsonStringValueByKey(normalized, ['text', 'caption']);
-      const rawTitle = decodeHtmlEntities(titleMatch?.[1] || titleMatch?.[2] || titleMatch?.[3] || jsonText || '');
+      const rawTitle = unescapeSocialUrl(
+        decodeHtmlEntities(titleMatch?.[1] || titleMatch?.[2] || titleMatch?.[3] || jsonText || '')
+      ).replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim();
       const cleanTitle =
         rawTitle && !/^instagram$/i.test(rawTitle.trim()) && !/log in|sign up/i.test(rawTitle)
           ? rawTitle.replace(/\s*•\s*Instagram.*$/i, '').trim().slice(0, 85)
           : jsonText
-            ? jsonText.slice(0, 85)
+            ? unescapeSocialUrl(jsonText).replace(/\\n/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 85)
             : (cleanStream ? 'Instagram Video' : 'Instagram Photo');
 
       const jsonAuthor = extractJsonStringValueByKey(normalized, ['username']);
@@ -3563,7 +3647,25 @@ async function resolveSocialHtmlFallback(targetUrl: string): Promise<MediaInfoRe
     const cleanStream = unescapeSocialUrl(decodeHtmlEntities(rawStream));
     if (!cleanStream.startsWith('http')) return null;
 
+    // Reject HTML embed/player pages mistakenly advertised in og:video (e.g. player.vimeo.com/video/123)
+    const isLikelyHtmlPage =
+      /player\.vimeo\.com\/video\/\d+\/?(?:\?|$)/i.test(cleanStream) ||
+      /\/embed\/[^/]*\/?(?:\?|$)/i.test(cleanStream) ||
+      /\.(?:html?|php)(?:\?|$)/i.test(cleanStream);
+    if (isLikelyHtmlPage) return null;
+
     const probedSize = await probeContentLength(cleanStream, MOBILE_CHROME_UA);
+    try {
+      const checkHead = await fetch(cleanStream, {
+        method: 'HEAD',
+        headers: { 'User-Agent': MOBILE_CHROME_UA, ...(inferCdnReferer(cleanStream) ? { Referer: inferCdnReferer(cleanStream)! } : {}) },
+        signal: AbortSignal.timeout(3000),
+      });
+      const ct = (checkHead.headers.get('content-type') || '').toLowerCase();
+      if (ct.startsWith('text/html') || ct.startsWith('application/xhtml') || ct.startsWith('application/json')) {
+        return null;
+      }
+    } catch {}
 
     return {
       url: targetUrl,
@@ -3810,6 +3912,9 @@ async function resolvePinterest(rawUrl: string): Promise<MediaInfoResult | null>
               'User-Agent': DESKTOP_CHROME_UA,
               Accept: 'application/json, text/javascript, */*; q=0.01',
               'X-Requested-With': 'XMLHttpRequest',
+              'X-Pinterest-AppState': 'active',
+              'X-Pinterest-Source-Url': `/pin/${pinId}/`,
+              'X-Pinterest-PWS-Handler': 'www/pin/[id].js',
               Referer: `https://www.pinterest.com/pin/${pinId}/`,
             },
             signal: ctrl.signal,
@@ -3990,6 +4095,325 @@ async function resolvePinterest(rawUrl: string): Promise<MediaInfoResult | null>
   }
 }
 
+async function resolveReddit(rawUrl: string): Promise<MediaInfoResult | null> {
+  try {
+    let targetUrl = rawUrl;
+    if (/redd\.it\//i.test(targetUrl) || /\/s\/[A-Za-z0-9]+/i.test(targetUrl)) {
+      try {
+        const hopped = await fetchHtmlWithCookies(targetUrl, DESKTOP_CHROME_UA, 'https://www.reddit.com/');
+        if (hopped?.finalUrl && /reddit\.com\//i.test(hopped.finalUrl)) {
+          targetUrl = hopped.finalUrl;
+        }
+      } catch {}
+    }
+
+    const embedUrl = targetUrl
+      .replace(/^https?:\/\/(?:www\.|old\.|new\.|np\.|m\.)?reddit\.com\//i, 'https://embed.reddit.com/')
+      .split('?')[0];
+    if (!embedUrl.includes('embed.reddit.com/')) return null;
+
+    const r = await fetch(embedUrl, {
+      headers: {
+        'User-Agent': DESKTOP_CHROME_UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) return null;
+    const html = await r.text();
+    if (!html) return null;
+
+    const titleRaw =
+      html.match(/<shreddit-title[^>]+title="([^"]+)"/i)?.[1] ||
+      html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ||
+      html.match(/<a[^>]+slot="title"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ||
+      html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+      '';
+    const cleanTitle =
+      decodeHtmlEntities(titleRaw.replace(/<[^>]+>/g, ''))
+        .replace(/\s+/g, ' ')
+        .replace(/\s*[-–|]\s*Reddit\s*$/i, '')
+        .trim()
+        .slice(0, 90) || 'Reddit Post';
+    const subMatch = html.match(/r\/([A-Za-z0-9_]{2,})/)?.[1];
+    const author = subMatch ? `r/${subMatch}` : 'Reddit';
+    const thumbRaw =
+      html.match(/poster="([^"]+)"/i)?.[1] ||
+      html.match(/https:\/\/external-preview\.redd\.it\/[^"'\s<>]+/i)?.[0] ||
+      html.match(/https:\/\/preview\.redd\.it\/[^"'\s<>]+/i)?.[0] ||
+      '';
+    const thumb = decodeHtmlEntities(thumbRaw);
+
+    const vidId = html.match(/https:\/\/v\.redd\.it\/([A-Za-z0-9]+)/i)?.[1];
+    if (vidId) {
+      const mpdRes = await fetch(`https://v.redd.it/${vidId}/DASHPlaylist.mpd`, {
+        headers: { 'User-Agent': DESKTOP_CHROME_UA, Referer: 'https://www.reddit.com/' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (mpdRes.ok) {
+        const mpd = await mpdRes.text();
+        const durIso = mpd.match(/mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?"/i);
+        const durSec = durIso
+          ? Math.round((Number(durIso[1] || 0) * 3600) + (Number(durIso[2] || 0) * 60) + Number(durIso[3] || 0))
+          : 0;
+        const bases = Array.from(
+          new Set(
+            Array.from(mpd.matchAll(/<BaseURL>([^<]+)<\/BaseURL>/gi))
+              .map((m) => m[1].trim())
+              .filter(Boolean)
+          )
+        );
+
+        const audioCandidates: string[] = bases.filter((b) => /AUDIO/i.test(b));
+        let audioUrl = '';
+        if (audioCandidates.length > 0) {
+          audioCandidates.sort((a, b) => {
+            const na = parseInt(a.match(/(\d+)/)?.[1] || '0', 10);
+            const nb = parseInt(b.match(/(\d+)/)?.[1] || '0', 10);
+            return nb - na;
+          });
+          audioUrl = `https://v.redd.it/${vidId}/${audioCandidates[0]}`;
+        } else {
+          // Probe legacy audio filenames for older v.redd.it posts
+          for (const legacyAud of ['DASH_audio.mp4', 'audio']) {
+            try {
+              const ah = await fetch(`https://v.redd.it/${vidId}/${legacyAud}`, {
+                method: 'HEAD',
+                headers: { 'User-Agent': DESKTOP_CHROME_UA },
+                signal: AbortSignal.timeout(3000),
+              });
+              if (ah.ok) {
+                audioUrl = `https://v.redd.it/${vidId}/${legacyAud}`;
+                break;
+              }
+            } catch {}
+          }
+        }
+
+        const videoTracks: Array<{ file: string; height: number; score: number }> = [];
+        const legacyBitrateToHeight: Record<string, number> = {
+          '9_6_M': 1080,
+          '4_8_M': 720,
+          '2_4_M': 480,
+          '1_2_M': 360,
+          '600_K': 240,
+        };
+        for (const b of bases) {
+          if (/AUDIO/i.test(b)) continue;
+          const hMatch = b.match(/^DASH_(\d{3,4})\.mp4$/i);
+          if (hMatch) {
+            const h = Number(hMatch[1]);
+            videoTracks.push({ file: b, height: h, score: h });
+            continue;
+          }
+          const lMatch = b.match(/^DASH_(\d+_\d+_[MK]|\d+_[MK])$/i);
+          if (lMatch) {
+            const key = lMatch[1].toUpperCase();
+            const h = legacyBitrateToHeight[key] || 480;
+            videoTracks.push({ file: b, height: h, score: h });
+          }
+        }
+
+        if (videoTracks.length > 0) {
+          videoTracks.sort((a, b) => b.score - a.score);
+          const audioBytes = audioUrl ? await probeContentLength(audioUrl, DESKTOP_CHROME_UA) : undefined;
+          const videoOptions: FormatOption[] = [];
+          const pickedHeights = new Set<number>();
+
+          const addOpt = async (
+            key: string,
+            track: { file: string; height: number },
+            labelAr: string,
+            labelEn: string,
+            descAr: string,
+            descEn: string
+          ) => {
+            const vUrl = `https://v.redd.it/${vidId}/${track.file}`;
+            const vBytes = await probeContentLength(vUrl, DESKTOP_CHROME_UA);
+            const total = vBytes ? vBytes + (audioBytes || 0) : undefined;
+            videoOptions.push({
+              key,
+              labelAr,
+              labelEn,
+              descAr,
+              descEn,
+              sizeText: total ? formatBytes(total, true) : '—',
+              sizeBytes: total,
+              height: track.height,
+              directUrl: vUrl,
+              ...(audioUrl ? { audioUrl } : {}),
+              userAgent: DESKTOP_CHROME_UA,
+            });
+          };
+
+          const best = videoTracks[0];
+          await addOpt(
+            'best',
+            best,
+            `أفضل جودة متاحة (${best.height}p)`,
+            `Best Available Quality (${best.height}p)`,
+            audioUrl ? 'MP4 · فيديو + صوت' : 'MP4 · صامت',
+            audioUrl ? 'MP4 · Video + Audio' : 'MP4 · Silent'
+          );
+          pickedHeights.add(best.height);
+
+          for (const th of [1080, 720, 480, 360]) {
+            const cand = videoTracks.find((t) => t.height <= th && !pickedHeights.has(t.height));
+            if (cand && cand.file !== best.file && videoOptions.length < 4) {
+              pickedHeights.add(cand.height);
+              await addOpt(
+                String(cand.height),
+                cand,
+                `${cand.height}p`,
+                `${cand.height}p`,
+                audioUrl ? 'MP4 · فيديو + صوت' : 'MP4 · صامت',
+                audioUrl ? 'MP4 · Video + Audio' : 'MP4 · Silent'
+              );
+            }
+          }
+
+          return {
+            url: targetUrl,
+            title: cleanTitle,
+            author,
+            duration: formatDuration(durSec),
+            durationSec: durSec,
+            thumbnail: thumb,
+            platformAr: 'ريديت',
+            platformEn: 'Reddit',
+            engine: 'direct',
+            videoOptions,
+            audioOptions: audioUrl ? defaultAudioOptions(durSec, audioBytes) : [],
+            fallbackStreamUrl: videoOptions[0].directUrl,
+            fallbackAudioUrl: audioUrl || undefined,
+            previewUrl: videoOptions[0].directUrl,
+            userAgent: DESKTOP_CHROME_UA,
+          };
+        }
+      }
+    }
+
+    // Image post fallback from embed.reddit.com
+    const imgMatches = Array.from(
+      new Set(
+        Array.from(html.matchAll(/https:\/\/i\.redd\.it\/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp|gif)/gi))
+          .map((m) => m[0])
+      )
+    ).slice(0, 12);
+    if (imgMatches.length > 0) {
+      const sizes = await Promise.all(imgMatches.slice(0, 6).map((u) => probeContentLength(u, DESKTOP_CHROME_UA)));
+      const imageOptions = imgMatches.map((u, idx) => buildImageOption(idx, imgMatches.length, u, DESKTOP_CHROME_UA, sizes[idx]));
+      const mediaItems = imgMatches.map((u, idx) => buildMediaItem(idx, 'image', u, u, DESKTOP_CHROME_UA, sizes[idx]));
+      return {
+        url: targetUrl,
+        title: cleanTitle,
+        author,
+        duration: imgMatches.length > 1 ? `${imgMatches.length} صور` : '—',
+        durationSec: 0,
+        thumbnail: imgMatches[0],
+        platformAr: 'ريديت',
+        platformEn: 'Reddit',
+        engine: 'direct-image',
+        isPhotoPost: true,
+        videoOptions: [],
+        audioOptions: [],
+        imageOptions,
+        mediaItems,
+        fallbackStreamUrl: imgMatches[0],
+        userAgent: DESKTOP_CHROME_UA,
+      };
+    }
+  } catch {}
+  return null;
+}
+
+async function resolveVimeo(rawUrl: string): Promise<MediaInfoResult | null> {
+  try {
+    const idMatch = rawUrl.match(/vimeo\.com\/(?:video\/|channels\/[^/]+\/|groups\/[^/]+\/videos\/|album\/\d+\/video\/)?(\d{5,})/i);
+    const vimeoId = idMatch?.[1];
+    if (!vimeoId) return null;
+
+    const playerUrl = `https://player.vimeo.com/video/${vimeoId}`;
+    const configUrl = `${playerUrl}/config`;
+    try {
+      const cfgRes = await fetch(configUrl, {
+        headers: {
+          'User-Agent': DESKTOP_CHROME_UA,
+          Referer: 'https://vimeo.com/',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (cfgRes.ok) {
+        const cfg: any = await cfgRes.json();
+        const prog: any[] = Array.isArray(cfg?.request?.files?.progressive) ? cfg.request.files.progressive : [];
+        const durSec = Number(cfg?.video?.duration) || 0;
+        const title = String(cfg?.video?.title || 'Vimeo Video').trim();
+        const author = String(cfg?.video?.owner?.name || 'Vimeo').trim();
+        const thumbs = cfg?.video?.thumbs || {};
+        const thumb = String(thumbs['1280'] || thumbs['960'] || thumbs['640'] || thumbs.base || Object.values(thumbs)[0] || '');
+
+        if (prog.length > 0) {
+          prog.sort((a, b) => (Number(b.height) || 0) - (Number(a.height) || 0));
+          const videoOptions: FormatOption[] = [];
+          const seenH = new Set<number>();
+          for (let i = 0; i < prog.length; i++) {
+            const p = prog[i];
+            if (!p?.url) continue;
+            const h = Number(p.height) || 0;
+            if (i > 0 && h && seenH.has(h)) continue;
+            if (h) seenH.add(h);
+            const sizeBytes = await probeContentLength(p.url, DESKTOP_CHROME_UA);
+            videoOptions.push({
+              key: i === 0 ? 'best' : String(h || i),
+              labelAr: i === 0 ? `أفضل جودة متاحة${h ? ` (${h}p)` : ''}` : `${h}p`,
+              labelEn: i === 0 ? `Best Available Quality${h ? ` (${h}p)` : ''}` : `${h}p`,
+              descAr: 'MP4 · فيميو مباشر',
+              descEn: 'MP4 · Vimeo Direct',
+              sizeText: sizeBytes ? formatBytes(sizeBytes, true) : '—',
+              sizeBytes,
+              height: h || undefined,
+              directUrl: p.url,
+              userAgent: DESKTOP_CHROME_UA,
+            });
+          }
+          if (videoOptions.length > 0) {
+            return {
+              url: rawUrl,
+              title: title.slice(0, 90),
+              author,
+              duration: formatDuration(durSec),
+              durationSec: durSec,
+              thumbnail: thumb,
+              platformAr: 'فيميو',
+              platformEn: 'Vimeo',
+              engine: 'direct',
+              videoOptions,
+              audioOptions: defaultAudioOptions(durSec),
+              fallbackStreamUrl: videoOptions[0].directUrl,
+              fallbackAudioUrl: videoOptions[0].directUrl,
+              previewUrl: videoOptions[0].directUrl,
+              userAgent: DESKTOP_CHROME_UA,
+            };
+          }
+        }
+      }
+    } catch {}
+
+    // HLS-only Vimeo videos: use player.vimeo.com/video/<id> with Referer via yt-dlp (no login required!)
+    const ytDlpBin = await ensureYtDlp();
+    if (ytDlpBin) {
+      const raw = await runYtDlpJson(ytDlpBin, playerUrl);
+      if (raw) {
+        return buildYtDlpMediaInfo(playerUrl, raw);
+      }
+    }
+  } catch {}
+  return null;
+}
+
 async function resolveMediaInfo(rawUrl: string): Promise<MediaInfoResult> {
   let targetUrl = normalizeUrl(rawUrl);
   if (!targetUrl) throw new Error('EMPTY_URL');
@@ -4030,8 +4454,20 @@ async function resolveMediaInfo(rawUrl: string): Promise<MediaInfoResult> {
   }
 
   // 4. Instagram multi-tier extractor (reels, carousels, photos)
+  // If HTML extractor returns photo-only on a Reel/Post/TV link, prefer yt-dlp when it finds real video!
   if (lower.includes('instagram.com') || lower.includes('instagr.am')) {
     const ig = await resolveInstagram(targetUrl);
+    if (ig && ig.videoOptions.length > 0) return ig;
+    if (/\/(?:reel|reels|tv|p)\//i.test(targetUrl)) {
+      const ytDlpBinIg = await ensureYtDlp();
+      if (ytDlpBinIg) {
+        const rawIg = await runYtDlpJson(ytDlpBinIg, targetUrl);
+        if (rawIg) {
+          const builtIg = buildYtDlpMediaInfo(targetUrl, rawIg);
+          if (builtIg.videoOptions.length > 0) return builtIg;
+        }
+      }
+    }
     if (ig) return ig;
   }
 
@@ -4047,7 +4483,19 @@ async function resolveMediaInfo(rawUrl: string): Promise<MediaInfoResult> {
     if (pin) return pin;
   }
 
-  // 4d. YouTube Community Posts (/post/, /community, /posts, ?lb=)
+  // 4d. Reddit videos & images (embed.reddit.com + v.redd.it DASHPlaylist.mpd bypasses 403/auth wall)
+  if (lower.includes('reddit.com') || lower.includes('redd.it')) {
+    const rd = await resolveReddit(targetUrl);
+    if (rd) return rd;
+  }
+
+  // 4e. Vimeo videos (player.vimeo.com config + embed yt-dlp bypasses login-only web client)
+  if (lower.includes('vimeo.com')) {
+    const vm = await resolveVimeo(targetUrl);
+    if (vm) return vm;
+  }
+
+  // 4f. YouTube Community Posts (/post/, /community, /posts, ?lb=)
   if (isYouTubePostUrl(targetUrl)) {
     const ytPost = await resolveYouTubePost(targetUrl);
     if (ytPost) return ytPost;
@@ -4396,6 +4844,10 @@ async function downloadStreamToFile(
       return;
     }
     if (firstRes && firstRes.status === 206 && firstRes.body) {
+      const ct206 = (firstRes.headers.get('content-type') || '').toLowerCase();
+      if (ct206.startsWith('text/html') || ct206.startsWith('application/xhtml') || ct206.startsWith('application/json')) {
+        throw new Error('INVALID_MEDIA_CONTENT_TYPE');
+      }
       const cr = firstRes.headers.get('content-range') || '';
       const totalMatch = cr.match(/\/(\d+)$/);
       const totalBytes = totalMatch ? Number(totalMatch[1]) : 0;
@@ -4538,6 +4990,10 @@ async function downloadStreamToFile(
     }
     if (firstRes && firstRes.ok && firstRes.body && firstRes.status === 200) {
       // Server returned full body even with Range header — stream it directly
+      const ct200 = (firstRes.headers.get('content-type') || '').toLowerCase();
+      if (ct200.startsWith('text/html') || ct200.startsWith('application/xhtml') || ct200.startsWith('application/json')) {
+        throw new Error('INVALID_MEDIA_CONTENT_TYPE');
+      }
       const totalBytes = Number(firstRes.headers.get('content-length')) || 0;
       let downloaded = 0;
       let lastTick = Date.now();
@@ -4606,6 +5062,10 @@ async function downloadStreamToFile(
 
   if ((!res.ok && res.status !== 206) || !res.body) {
     throw new Error(`HTTP ${res.status}`);
+  }
+  const ctFinal = (res.headers.get('content-type') || '').toLowerCase();
+  if (ctFinal.startsWith('text/html') || ctFinal.startsWith('application/xhtml') || ctFinal.startsWith('application/json')) {
+    throw new Error('INVALID_MEDIA_CONTENT_TYPE');
   }
 
   const isAppend = res.status === 206 && existingBytes > 0;
@@ -4970,6 +5430,8 @@ async function processDownloadJob(
         '--user-agent',
         DESKTOP_CHROME_UA,
         ...(isYtUrl ? [] : ['--add-header', 'Accept-Language:en-US,en;q=0.9']),
+        ...(/vimeo\.com/i.test(info.url) ? ['--referer', 'https://vimeo.com/'] : []),
+        ...(/(?:reddit\.com|redd\.it)/i.test(info.url) ? ['--referer', 'https://www.reddit.com/'] : []),
         ...extraArgs,
         '-o',
         outTemplate,

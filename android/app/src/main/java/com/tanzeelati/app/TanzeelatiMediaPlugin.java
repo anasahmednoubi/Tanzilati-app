@@ -3896,13 +3896,17 @@ public class TanzeelatiMediaPlugin extends Plugin {
     }
 
     private JSObject resolveYouTubeInnerTube(String videoId, String originalUrl) {
-        final String vrUa162 = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+        final String vrUa171 = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+        final String vrUa165 = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+        final String visionOsUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
         final String visitorData = fetchYouTubeVisitorData(videoId);
         final String[][] clients = new String[][] {
-            { "ANDROID_VR", "1.62.27", vrUa162, "32", "Android", "12L" },
+            { "ANDROID_VR", "1.71.26", vrUa171, "32", "Android", "12L" },
+            { "ANDROID_VR", "1.65.10", vrUa165, "32", "Android", "12L" },
             { "ANDROID_VR", "1.60.19", ANDROID_VR_UA, "32", "Android", "12L" },
             { "ANDROID", "20.10.38", ANDROID_YT_UA, "34", "Android", "14" },
             { "IOS", "20.10.4", IOS_YT_UA, "", "iOS", "18.3.2.22D82" },
+            { "VISIONOS", "0.1", visionOsUa, "", "visionOS", "1.3.21O771" },
             { "TVHTML5", "7.20250101.18.00", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", "", "Linux", "" },
             { "ANDROID_MUSIC", "7.29.52", ANDROID_MUSIC_UA, "34", "Android", "14" }
         };
@@ -3915,8 +3919,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
             ecs.submit(() -> querySingleInnerTubeClient(clientIdx, clientCfg, videoId, originalUrl, visitorData));
         }
 
-        JSObject bestPrimary = null;
-        int bestPrimaryIdx = Integer.MAX_VALUE;
+        List<InnerTubeAttempt> primaryAttempts = new ArrayList<>();
         JSObject softFallback = null;
         String fallbackHlsAudioUrl = "";
         String fallbackHlsTitle = "YouTube Video";
@@ -3940,13 +3943,19 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     if (att.softFallback != null && softFallback == null) {
                         softFallback = att.softFallback;
                     }
-                    if (att.primary != null && att.idx < bestPrimaryIdx) {
-                        bestPrimary = att.primary;
-                        bestPrimaryIdx = att.idx;
-                        JSONArray pvo = bestPrimary.optJSONArray("videoOptions");
-                        // Only early-return if one of the fast top-3 clients returned multiple verified qualities
-                        if (att.idx <= 2 && pvo != null && pvo.length() >= 3) {
-                            return bestPrimary;
+                    if (att.primary != null) {
+                        primaryAttempts.add(att);
+                        JSONArray pvo = att.primary.optJSONArray("videoOptions");
+                        if (pvo != null && pvo.length() >= 5) {
+                            int maxH = 0;
+                            for (int k = 0; k < pvo.length(); k++) {
+                                JSONObject vo = pvo.optJSONObject(k);
+                                if (vo != null) maxH = Math.max(maxH, vo.optInt("height", 0));
+                            }
+                            if (maxH >= 720) {
+                                // Fast path: a single client already gave >= 4 distinct real heights including >= 720p
+                                return att.primary;
+                            }
                         }
                     }
                 } catch (Exception ignored) {}
@@ -3955,7 +3964,78 @@ public class TanzeelatiMediaPlugin extends Plugin {
             pool.shutdownNow();
         }
 
-        if (bestPrimary != null) return bestPrimary;
+        if (!primaryAttempts.isEmpty()) {
+            // Rank clients with the most verified video heights first; use client index as tie-breaker
+            Collections.sort(primaryAttempts, (a, b) -> {
+                int ca = countRealVideoHeights(a.primary);
+                int cb = countRealVideoHeights(b.primary);
+                int cmp = Integer.compare(cb, ca);
+                if (cmp != 0) return cmp;
+                return Integer.compare(a.idx, b.idx);
+            });
+
+            JSObject base = primaryAttempts.get(0).primary;
+            Map<Integer, JSONObject> mergedByHeight = new LinkedHashMap<>();
+            Map<Integer, Boolean> isAdaptiveByHeight = new HashMap<>();
+
+            for (InnerTubeAttempt att : primaryAttempts) {
+                JSONArray arr = att.primary.optJSONArray("videoOptions");
+                if (arr == null) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject vo = arr.optJSONObject(i);
+                    if (vo == null) continue;
+                    String key = vo.optString("key", "");
+                    if ("best".equalsIgnoreCase(key)) continue;
+                    int h = vo.optInt("height", 0);
+                    if (h <= 0) continue;
+                    boolean hasAudioTrack = vo.has("audioUrl") && !vo.optString("audioUrl", "").isEmpty();
+                    if (!mergedByHeight.containsKey(h)) {
+                        mergedByHeight.put(h, vo);
+                        isAdaptiveByHeight.put(h, hasAudioTrack);
+                    } else if (hasAudioTrack && Boolean.FALSE.equals(isAdaptiveByHeight.get(h))) {
+                        // Prefer adaptive video+audio over progressive only when same height didn't already have adaptive
+                        mergedByHeight.put(h, vo);
+                        isAdaptiveByHeight.put(h, true);
+                    }
+                }
+            }
+
+            if (!mergedByHeight.isEmpty()) {
+                List<JSONObject> sortedOpts = new ArrayList<>(mergedByHeight.values());
+                Collections.sort(sortedOpts, (a, b) -> Integer.compare(b.optInt("height", 0), a.optInt("height", 0)));
+                JSONObject top = sortedOpts.get(0);
+                JSArray mergedFinal = new JSArray();
+                try {
+                    JSObject bestOpt = new JSObject();
+                    bestOpt.put("key", "best");
+                    bestOpt.put("labelAr", "أفضل جودة متاحة (" + top.optInt("height", 360) + "p)");
+                    bestOpt.put("labelEn", "Best Available (" + top.optInt("height", 360) + "p)");
+                    bestOpt.put("descAr", top.optString("descAr", "MP4 · أعلى دقة صوت وصورة"));
+                    bestOpt.put("descEn", top.optString("descEn", "MP4 · Highest Audio & Video"));
+                    bestOpt.put("sizeText", top.optString("sizeText", "—"));
+                    if (top.has("sizeBytes")) bestOpt.put("sizeBytes", top.optLong("sizeBytes"));
+                    bestOpt.put("height", top.optInt("height", 360));
+                    bestOpt.put("directUrl", top.optString("directUrl", ""));
+                    if (top.has("audioUrl") && !top.optString("audioUrl", "").isEmpty()) {
+                        bestOpt.put("audioUrl", top.optString("audioUrl"));
+                    }
+                    if (top.has("userAgent")) bestOpt.put("userAgent", top.optString("userAgent"));
+                    if (top.has("audioUserAgent")) bestOpt.put("audioUserAgent", top.optString("audioUserAgent"));
+                    mergedFinal.put(bestOpt);
+                    for (JSONObject vo : sortedOpts) {
+                        mergedFinal.put(vo);
+                    }
+                    base.put("videoOptions", mergedFinal);
+                    if (base.optString("fallbackStreamUrl", "").isEmpty()) {
+                        base.put("fallbackStreamUrl", top.optString("directUrl", ""));
+                    }
+                    if (base.optString("previewUrl", "").isEmpty()) {
+                        base.put("previewUrl", top.optString("directUrl", ""));
+                    }
+                } catch (Exception ignored) {}
+            }
+            return base;
+        }
 
         if (softFallback != null) {
             JSONArray sfVid = softFallback.optJSONArray("videoOptions");
@@ -4157,11 +4237,18 @@ public class TanzeelatiMediaPlugin extends Plugin {
             JSONObject clientObj = new JSONObject();
             clientObj.put("clientName", clientCfg[0]);
             clientObj.put("clientVersion", clientCfg[1]);
+            if ("ANDROID_VR".equals(clientCfg[0])) {
+                clientObj.put("deviceMake", "Oculus");
+                clientObj.put("deviceModel", "Quest 3");
+            }
             if (!clientCfg[3].isEmpty()) {
                 clientObj.put("androidSdkVersion", Integer.parseInt(clientCfg[3]));
             } else if ("iOS".equals(clientCfg[4])) {
                 clientObj.put("deviceMake", "Apple");
                 clientObj.put("deviceModel", "iPhone16,2");
+            } else if ("VISIONOS".equals(clientCfg[0])) {
+                clientObj.put("deviceMake", "Apple");
+                clientObj.put("deviceModel", "RealityDevice14,1");
             }
             clientObj.put("osName", clientCfg[4]);
             clientObj.put("osVersion", clientCfg[5]);
@@ -4225,9 +4312,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         if (pScore > bestProgScore) {
                             bestProgScore = pScore;
                             progUrl = uStr;
-                            int pw = f.optInt("width", 0);
-                            int ph = f.optInt("height", 360);
-                            progHeight = (pw > 0 && ph > 0) ? Math.min(pw, ph) : ph;
+                            progHeight = extractYouTubeFormatHeight(f, 360);
                             progSize = parseLongSafe(f.optString("contentLength", "0"));
                         }
                     }
@@ -4337,12 +4422,8 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 }
             }
             Collections.sort(h264Adaptive, (a, b) -> {
-                int aw = a.optInt("width", 0);
-                int ah = a.optInt("height", 0);
-                int bw = b.optInt("width", 0);
-                int bh = b.optInt("height", 0);
-                int ta = (aw > 0 && ah > 0) ? Math.min(aw, ah) : ah;
-                int tb = (bw > 0 && bh > 0) ? Math.min(bw, bh) : bh;
+                int ta = extractYouTubeFormatHeight(a, 0);
+                int tb = extractYouTubeFormatHeight(b, 0);
                 int cmpH = Integer.compare(tb, ta);
                 if (cmpH != 0) return cmpH;
                 int afps = a.optInt("fps", 0);
@@ -4362,9 +4443,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                 }
                 Map<Integer, List<JSONObject>> candidatesByHeight = new LinkedHashMap<>();
                 for (JSONObject f : h264Adaptive) {
-                    int w = f.optInt("width", 0);
-                    int rawH = f.optInt("height", 0);
-                    int h = (w > 0 && rawH > 0) ? Math.min(w, rawH) : rawH;
+                    int h = extractYouTubeFormatHeight(f, 0);
                     if (h != 2160 && h != 1440 && h != 1080 && h != 720 && h != 480 && h != 360 && h != 240 && h != 144) continue;
                     String candUrl = extractFormatStreamUrl(f, videoId);
                     if (candUrl.isEmpty()) continue;
@@ -4373,7 +4452,7 @@ public class TanzeelatiMediaPlugin extends Plugin {
                         list = new ArrayList<>();
                         candidatesByHeight.put(h, list);
                     }
-                    if (list.size() < 2) {
+                    if (list.size() < 3) {
                         list.add(f);
                     }
                 }
@@ -4699,12 +4778,60 @@ public class TanzeelatiMediaPlugin extends Plugin {
         }
     }
 
+    private static int countRealVideoHeights(JSObject res) {
+        if (res == null) return 0;
+        JSONArray vo = res.optJSONArray("videoOptions");
+        if (vo == null) return 0;
+        Set<Integer> heights = new HashSet<>();
+        for (int i = 0; i < vo.length(); i++) {
+            JSONObject item = vo.optJSONObject(i);
+            if (item == null) continue;
+            if ("best".equalsIgnoreCase(item.optString("key", ""))) continue;
+            int h = item.optInt("height", 0);
+            if (h > 0) heights.add(h);
+        }
+        return heights.size();
+    }
+
+    private static int extractYouTubeFormatHeight(JSONObject f, int fallbackHeight) {
+        if (f == null) return fallbackHeight;
+        final int[] standard = new int[] { 2160, 1440, 1080, 720, 480, 360, 240, 144 };
+        String qLabel = f.optString("qualityLabel", "");
+        if (!qLabel.isEmpty()) {
+            Matcher m = Pattern.compile("(\\d{3,4})p").matcher(qLabel);
+            if (m.find()) {
+                int parsed = parseIntSafe(m.group(1), 0);
+                for (int sh : standard) {
+                    if (Math.abs(parsed - sh) <= 10) return sh;
+                }
+            }
+        }
+        int w = f.optInt("width", 0);
+        int rawH = f.optInt("height", 0);
+        int base = (w > 0 && rawH > 0) ? Math.min(w, rawH) : (rawH > 0 ? rawH : fallbackHeight);
+        for (int sh : standard) {
+            if (Math.abs(base - sh) <= 24) return sh;
+        }
+        return base;
+    }
+
+    private static int parseIntSafe(String s, int def) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception ignored) {
+            return def;
+        }
+    }
+
     private long probeRangeReadable(String urlStr, String ua, long start, long end, int timeoutMs) {
         HttpURLConnection c = null;
         try {
             c = openConnectionFollowingRedirects(urlStr, ua, timeoutMs, "GET", false, "bytes=" + start + "-" + end);
             int code = c.getResponseCode();
             String ct = c.getContentType() != null ? c.getContentType().toLowerCase(Locale.US) : "";
+            if (code == 403 || code == 404 || code == 410 || code == 416) {
+                return -2L; // Definitive HTTP rejection (do not retry same UA)
+            }
             if ((code != 206 && (code < 200 || code >= 300)) || ct.contains("text/html") || ct.contains("application/json")) {
                 return -1L;
             }
@@ -4718,11 +4845,11 @@ public class TanzeelatiMediaPlugin extends Plugin {
             try (InputStream in = c.getInputStream()) {
                 byte[] buf = new byte[512];
                 int n = in.read(buf);
-                if (n <= 0) return -1L;
+                if (n <= 0) return -2L;
             }
             return total > 0L ? total : 0L;
         } catch (Exception ignored) {
-            return -1L;
+            return -1L; // Retryable network/timeout error
         } finally {
             if (c != null) c.disconnect();
         }
@@ -4731,39 +4858,74 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private StreamHealthResult probeYouTubeStreamHealthyPast1Mb(String urlStr, String ua, long declaredBytes, int durSec) {
         if (urlStr == null || urlStr.isEmpty()) return null;
         String[] rawUas = new String[] { ua, ANDROID_VR_UA, IOS_YT_UA, ANDROID_YT_UA, ANDROID_MUSIC_UA, DESKTOP_CHROME_UA };
+        List<String> uas = new ArrayList<>();
         Set<String> seenUas = new HashSet<>();
-        String workingUa = null;
-        long total = declaredBytes;
-
         for (String tryUa : rawUas) {
-            if (tryUa == null || tryUa.isEmpty() || !seenUas.add(tryUa)) continue;
-            long resTotal = probeRangeReadable(urlStr, tryUa, 0L, 1023L, 5500);
-            if (resTotal >= 0L) {
-                workingUa = tryUa;
-                if (resTotal > total) total = resTotal;
-                break;
+            if (tryUa != null && !tryUa.isEmpty() && seenUas.add(tryUa)) {
+                uas.add(tryUa);
             }
         }
-        if (workingUa == null) return null;
+        if (uas.isEmpty()) return null;
 
-        if (!urlStr.toLowerCase(Locale.US).contains("googlevideo.com")) {
-            return new StreamHealthResult(workingUa, total);
-        }
+        boolean isGoogleVideo = urlStr.toLowerCase(Locale.US).contains("googlevideo.com");
+        long total = declaredBytes;
+        boolean likelyOver1Mb = isGoogleVideo && (total > 1_150_000L || (total <= 0L && durSec > 25));
 
-        boolean likelyOver1Mb = total > 1_150_000L || (total <= 0L && durSec > 25);
+        String workingUa = null;
         if (likelyOver1Mb) {
-            long r1m = probeRangeReadable(urlStr, workingUa, 1_050_000L, 1_051_023L, 5500);
-            if (r1m < 0L) return null;
-            if (r1m > total) total = r1m;
+            // Probe past 1 MB FIRST across UAs so we immediately find a UA that works past YouTube's 1 MB gate
+            for (String tryUa : uas) {
+                long r1m = probeRangeReadable(urlStr, tryUa, 1_050_000L, 1_051_023L, 6500);
+                if (r1m == -1L) {
+                    // Single quick retry on transient network timeout
+                    r1m = probeRangeReadable(urlStr, tryUa, 1_050_000L, 1_051_023L, 7500);
+                }
+                if (r1m >= 0L) {
+                    workingUa = tryUa;
+                    if (r1m > total) total = r1m;
+                    break;
+                }
+            }
+            if (workingUa == null) return null;
+            // Confirm header/start bytes are also readable with the winning UA
+            long r0 = probeRangeReadable(urlStr, workingUa, 0L, 1023L, 6500);
+            if (r0 == -1L) {
+                r0 = probeRangeReadable(urlStr, workingUa, 0L, 1023L, 7500);
+            }
+            if (r0 < 0L) return null;
+            if (r0 > total) total = r0;
+        } else {
+            for (String tryUa : uas) {
+                long r0 = probeRangeReadable(urlStr, tryUa, 0L, 1023L, 6000);
+                if (r0 == -1L) {
+                    r0 = probeRangeReadable(urlStr, tryUa, 0L, 1023L, 7000);
+                }
+                if (r0 >= 0L) {
+                    workingUa = tryUa;
+                    if (r0 > total) total = r0;
+                    break;
+                }
+            }
+            if (workingUa == null) return null;
         }
-        if (total > 4_000_000L) {
+
+        // For large googlevideo streams (>8 MB), verify midpoint with UA fallback & 1 retry so flaky mobile connections don't drop 720p/1080p
+        if (isGoogleVideo && total > 8_000_000L) {
             long mid = total / 2L;
-            long rMid = probeRangeReadable(urlStr, workingUa, mid, Math.min(total - 1L, mid + 1023L), 5500);
+            long midEnd = Math.min(total - 1L, mid + 1023L);
+            long rMid = probeRangeReadable(urlStr, workingUa, mid, midEnd, 7000);
+            if (rMid < 0L) {
+                for (String altUa : uas) {
+                    if (altUa.equals(workingUa)) continue;
+                    long altMid = probeRangeReadable(urlStr, altUa, mid, midEnd, 7500);
+                    if (altMid >= 0L) {
+                        rMid = altMid;
+                        workingUa = altUa;
+                        break;
+                    }
+                }
+            }
             if (rMid < 0L) return null;
-        }
-        if (total > 2_500_000L) {
-            long rTail = probeRangeReadable(urlStr, workingUa, Math.max(0L, total - 2048L), total - 1L, 5500);
-            if (rTail < 0L) return null;
         }
         return new StreamHealthResult(workingUa, total);
     }
@@ -5179,13 +5341,13 @@ public class TanzeelatiMediaPlugin extends Plugin {
     private List<AudioCandidate> collectExtraAudioCandidates(String sourcePageUrl, String preferContainer, String ytVideoId) {
         List<AudioCandidate> list = new ArrayList<>();
         if (ytVideoId != null && !ytVideoId.isEmpty()) {
-            String vrUa162 = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+            String vrUa171 = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
             String[][] clients = new String[][] {
-                { "ANDROID_VR", "1.62.27", vrUa162, "32", "Android", "12L" },
+                { "ANDROID_VR", "1.71.26", vrUa171, "32", "Android", "12L" },
                 { "ANDROID_VR", "1.60.19", ANDROID_VR_UA, "32", "Android", "12L" },
                 { "ANDROID", "20.10.38", ANDROID_YT_UA, "34", "Android", "14" },
                 { "IOS", "20.10.4", IOS_YT_UA, "", "iOS", "18.3.2.22D82" },
-                { "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", DESKTOP_CHROME_UA, "", "Linux", "x86_64" },
+                { "TVHTML5", "7.20250101.18.00", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version", "", "Linux", "" },
                 { "ANDROID_MUSIC", "7.29.52", ANDROID_MUSIC_UA, "34", "Android", "14" }
             };
             String visitorData = fetchYouTubeVisitorData(ytVideoId);
@@ -5212,13 +5374,15 @@ public class TanzeelatiMediaPlugin extends Plugin {
                     JSONObject clientObj = new JSONObject();
                     clientObj.put("clientName", clientCfg[0]);
                     clientObj.put("clientVersion", clientCfg[1]);
+                    if ("ANDROID_VR".equals(clientCfg[0])) {
+                        clientObj.put("deviceMake", "Oculus");
+                        clientObj.put("deviceModel", "Quest 3");
+                    }
                     if (!clientCfg[3].isEmpty()) {
                         clientObj.put("androidSdkVersion", Integer.parseInt(clientCfg[3]));
                     } else if ("iOS".equals(clientCfg[4])) {
                         clientObj.put("deviceMake", "Apple");
                         clientObj.put("deviceModel", "iPhone16,2");
-                    } else if ("TVHTML5_SIMPLY_EMBEDDED_PLAYER".equals(clientCfg[0])) {
-                        clientObj.put("clientScreen", "EMBED");
                     }
                     clientObj.put("osName", clientCfg[4]);
                     clientObj.put("osVersion", clientCfg[5]);
@@ -5228,11 +5392,6 @@ public class TanzeelatiMediaPlugin extends Plugin {
 
                     JSONObject contextObj = new JSONObject();
                     contextObj.put("client", clientObj);
-                    if ("TVHTML5_SIMPLY_EMBEDDED_PLAYER".equals(clientCfg[0])) {
-                        JSONObject tp = new JSONObject();
-                        tp.put("embedUrl", "https://www.youtube.com/embed/" + ytVideoId);
-                        contextObj.put("thirdParty", tp);
-                    }
                     JSONObject body = new JSONObject();
                     body.put("videoId", ytVideoId);
                     body.put("contentCheckOk", true);

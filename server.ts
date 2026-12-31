@@ -762,26 +762,30 @@ async function verifyRangeReadable(
   ua: string,
   start: number,
   end: number,
-  timeoutMs = 4500
-): Promise<{ ok: boolean; total: number }> {
+  timeoutMs = 6000
+): Promise<{ ok: boolean; definitive: boolean; total: number }> {
   try {
     const res = await fetch(streamUrl, {
       headers: { Range: `bytes=${start}-${end}`, 'User-Agent': ua },
       signal: AbortSignal.timeout(timeoutMs),
     });
     const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.status === 403 || res.status === 404 || res.status === 410 || res.status === 416) {
+      res.body?.cancel().catch(() => {});
+      return { ok: false, definitive: true, total: 0 };
+    }
     if ((res.status !== 206 && !res.ok) || ct.includes('text/html') || ct.includes('application/json')) {
       res.body?.cancel().catch(() => {});
-      return { ok: false, total: 0 };
+      return { ok: false, definitive: false, total: 0 };
     }
     const cr = res.headers.get('content-range') || '';
     const m = cr.match(/\/(\d+)$/);
     const total = m ? Number(m[1]) : Number(res.headers.get('content-length')) || 0;
     const hasBytes = await readProbeChunk(res, 1);
-    if (!hasBytes) return { ok: false, total: 0 };
-    return { ok: true, total };
+    if (!hasBytes) return { ok: false, definitive: true, total: 0 };
+    return { ok: true, definitive: false, total };
   } catch {
-    return { ok: false, total: 0 };
+    return { ok: false, definitive: false, total: 0 };
   }
 }
 
@@ -804,39 +808,63 @@ async function verifyStreamReachable(
       ].filter(Boolean) as string[]
     )
   );
+  const isGoogleVideo = streamUrl.toLowerCase().includes('googlevideo.com');
   let workingUa: string | undefined;
   let total = declaredBytes && declaredBytes > 0 ? declaredBytes : 0;
+  const likelyOver1Mb = isGoogleVideo && (total > 1_150_000 || (total <= 0 && durSec > 25));
 
-  for (const ua of uas) {
-    const first = await verifyRangeReadable(streamUrl, ua, 0, 1023, 4500);
-    if (first.ok) {
-      if (first.total > total) total = first.total;
-      workingUa = ua;
-      break;
-    }
-  }
-
-  if (!workingUa) return { ok: false };
-
-  if (streamUrl.toLowerCase().includes('googlevideo.com')) {
-    const checks: Array<Promise<{ ok: boolean; total: number }>> = [];
-    const likelyOver1Mb = total > 1_150_000 || (total <= 0 && durSec > 25);
-    if (likelyOver1Mb) {
-      checks.push(verifyRangeReadable(streamUrl, workingUa, 1_050_000, 1_051_023, 4500));
-    }
-    if (total > 4_000_000) {
-      const mid = Math.floor(total / 2);
-      checks.push(verifyRangeReadable(streamUrl, workingUa, mid, Math.min(total - 1, mid + 1023), 4500));
-    }
-    if (total > 2_500_000) {
-      checks.push(verifyRangeReadable(streamUrl, workingUa, Math.max(0, total - 2048), total - 1, 4500));
-    }
-    if (checks.length > 0) {
-      const results = await Promise.all(checks);
-      if (results.some((r) => !r.ok)) {
-        return { ok: false };
+  if (likelyOver1Mb) {
+    // Probe past 1 MB FIRST across UAs to immediately find one that clears YouTube's 1 MB gate
+    for (const ua of uas) {
+      let res1m = await verifyRangeReadable(streamUrl, ua, 1_050_000, 1_051_023, 6000);
+      if (!res1m.ok && !res1m.definitive) {
+        res1m = await verifyRangeReadable(streamUrl, ua, 1_050_000, 1_051_023, 7000);
+      }
+      if (res1m.ok) {
+        if (res1m.total > total) total = res1m.total;
+        workingUa = ua;
+        break;
       }
     }
+    if (!workingUa) return { ok: false };
+    let first = await verifyRangeReadable(streamUrl, workingUa, 0, 1023, 6000);
+    if (!first.ok && !first.definitive) {
+      first = await verifyRangeReadable(streamUrl, workingUa, 0, 1023, 7000);
+    }
+    if (!first.ok) return { ok: false };
+    if (first.total > total) total = first.total;
+  } else {
+    for (const ua of uas) {
+      let first = await verifyRangeReadable(streamUrl, ua, 0, 1023, 5500);
+      if (!first.ok && !first.definitive) {
+        first = await verifyRangeReadable(streamUrl, ua, 0, 1023, 6500);
+      }
+      if (first.ok) {
+        if (first.total > total) total = first.total;
+        workingUa = ua;
+        break;
+      }
+    }
+    if (!workingUa) return { ok: false };
+  }
+
+  // For large googlevideo streams (>8 MB), check midpoint with UA fallback instead of dropping on a single flaky tail check
+  if (isGoogleVideo && total > 8_000_000) {
+    const mid = Math.floor(total / 2);
+    const midEnd = Math.min(total - 1, mid + 1023);
+    let midRes = await verifyRangeReadable(streamUrl, workingUa, mid, midEnd, 6500);
+    if (!midRes.ok) {
+      for (const altUa of uas) {
+        if (altUa === workingUa) continue;
+        const altRes = await verifyRangeReadable(streamUrl, altUa, mid, midEnd, 7000);
+        if (altRes.ok) {
+          midRes = altRes;
+          workingUa = altUa;
+          break;
+        }
+      }
+    }
+    if (!midRes.ok) return { ok: false };
   }
   return { ok: true, size: total > 0 ? total : undefined, ua: workingUa };
 }
@@ -1796,6 +1824,22 @@ function extractFormatStreamUrl(fmt: any, cipherOps: CipherOp[]): string {
   }
 }
 
+function extractYouTubeFormatHeight(f: any, fallbackHeight = 0): number {
+  const standard = [2160, 1440, 1080, 720, 480, 360, 240, 144];
+  const qLabel = String(f?.qualityLabel || '');
+  const m = qLabel.match(/(\d{3,4})p/i);
+  if (m) {
+    const parsed = Number(m[1]) || 0;
+    const hit = standard.find((sh) => Math.abs(parsed - sh) <= 10);
+    if (hit) return hit;
+  }
+  const w = Number(f?.width) || 0;
+  const rawH = Number(f?.height) || 0;
+  const base = w > 0 && rawH > 0 ? Math.min(w, rawH) : rawH > 0 ? rawH : fallbackHeight;
+  const snapped = standard.find((sh) => Math.abs(base - sh) <= 24);
+  return snapped || base;
+}
+
 async function resolveYouTubeViaInnerTube(
   videoId: string,
   originalUrl: string
@@ -1803,12 +1847,45 @@ async function resolveYouTubeViaInnerTube(
   const visitorData = await fetchYouTubeVisitorData(videoId);
   const clientConfigs = [
     {
-      ua: INNERTUBE_IOS_UA,
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
       client: {
-        clientName: 'IOS',
-        clientVersion: '20.10.4',
-        deviceModel: 'iPhone16,2',
-        osVersion: '18.3.2.22D82',
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.71.26',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        androidSdkVersion: 32,
+        osName: 'Android',
+        osVersion: '12L',
+        hl: 'en',
+        gl: 'US',
+        ...(visitorData ? { visitorData } : {}),
+      },
+    },
+    {
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.65.10',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        androidSdkVersion: 32,
+        osName: 'Android',
+        osVersion: '12L',
+        hl: 'en',
+        gl: 'US',
+        ...(visitorData ? { visitorData } : {}),
+      },
+    },
+    {
+      ua: INNERTUBE_VR_UA,
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.60.19',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        androidSdkVersion: 32,
+        osName: 'Android',
+        osVersion: '12L',
         hl: 'en',
         gl: 'US',
         ...(visitorData ? { visitorData } : {}),
@@ -1828,26 +1905,27 @@ async function resolveYouTubeViaInnerTube(
       },
     },
     {
-      ua: 'com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      ua: INNERTUBE_IOS_UA,
       client: {
-        clientName: 'ANDROID_VR',
-        clientVersion: '1.62.27',
-        androidSdkVersion: 32,
-        osName: 'Android',
-        osVersion: '12L',
+        clientName: 'IOS',
+        clientVersion: '20.10.4',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        osVersion: '18.3.2.22D82',
         hl: 'en',
         gl: 'US',
         ...(visitorData ? { visitorData } : {}),
       },
     },
     {
-      ua: INNERTUBE_VR_UA,
+      ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
       client: {
-        clientName: 'ANDROID_VR',
-        clientVersion: '1.60.19',
-        androidSdkVersion: 32,
-        osName: 'Android',
-        osVersion: '12L',
+        clientName: 'VISIONOS',
+        clientVersion: '0.1',
+        deviceMake: 'Apple',
+        deviceModel: 'RealityDevice14,1',
+        osName: 'visionOS',
+        osVersion: '1.3.21O771',
         hl: 'en',
         gl: 'US',
         ...(visitorData ? { visitorData } : {}),
@@ -1908,6 +1986,7 @@ async function resolveYouTubeViaInnerTube(
 
   let fallbackHlsInfo: MediaInfoResult | null = null;
   let cipherOps: CipherOp[] | null = null;
+  const collectedResults: MediaInfoResult[] = [];
 
   for (const r of probeResults) {
     if (r.status !== 'fulfilled' || !r.value) continue;
@@ -2031,8 +2110,8 @@ async function resolveYouTubeViaInnerTube(
               (String(f.mimeType).includes('avc1') || String(f.mimeType).includes('mp4v'))
           )
           .sort((a: any, b: any) => {
-            const ta = Number(a.width) > 0 && Number(a.height) > 0 ? Math.min(Number(a.width), Number(a.height)) : Number(a.height) || 0;
-            const tb = Number(b.width) > 0 && Number(b.height) > 0 ? Math.min(Number(b.width), Number(b.height)) : Number(b.height) || 0;
+            const ta = extractYouTubeFormatHeight(a, 0);
+            const tb = extractYouTubeFormatHeight(b, 0);
             return (
               tb - ta ||
               (Number(b.fps) || 0) - (Number(a.fps) || 0) ||
@@ -2040,16 +2119,14 @@ async function resolveYouTubeViaInnerTube(
             );
           });
 
-        // Group up to 2 best H.264 adaptive candidates per target height and verify health past 1 MB in parallel
+        // Group up to 3 best H.264 adaptive candidates per target height and verify health past 1 MB in parallel
         const allowedHeights = [2160, 1440, 1080, 720, 480, 360, 240, 144];
         const candidatesByHeight = new Map<number, any[]>();
         for (const f of h264Adaptive) {
-          const w = Number(f.width) || 0;
-          const rawH = Number(f.height) || 0;
-          const h = w > 0 && rawH > 0 ? Math.min(w, rawH) : rawH;
+          const h = extractYouTubeFormatHeight(f, 0);
           if (!allowedHeights.includes(h) || !f.resolvedUrl) continue;
           const list = candidatesByHeight.get(h) || [];
-          if (list.length < 2) {
+          if (list.length < 3) {
             list.push(f);
             candidatesByHeight.set(h, list);
           }
@@ -2097,9 +2174,7 @@ async function resolveYouTubeViaInnerTube(
       }
 
       if (bestProg) {
-        const pw = Number(bestProg.width) || 0;
-        const pRawH = Number(bestProg.height) || 360;
-        const ph = pw > 0 && pRawH > 0 ? Math.min(pw, pRawH) : pRawH;
+        const ph = extractYouTubeFormatHeight(bestProg, 360);
         const progBytes = bestProgSize;
         if (!seenHeights.has(ph)) {
           seenHeights.add(ph);
@@ -2143,8 +2218,7 @@ async function resolveYouTubeViaInnerTube(
         : [];
 
       const audioBytes = Number(bestAudio?.contentLength) || undefined;
-
-      return {
+      const result: MediaInfoResult = {
         url: originalUrl,
         title: String(details.title || 'YouTube Video'),
         author: String(details.author || 'YouTube'),
@@ -2162,7 +2236,55 @@ async function resolveYouTubeViaInnerTube(
         embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&playsinline=1`,
         userAgent: usedUa,
       };
+      collectedResults.push(result);
+      // Fast return only when a client already verified >= 4 distinct real heights including >= 720p
+      if (videoOptions.length >= 4 && (top?.height || 0) >= 720) {
+        return result;
+      }
     } catch {}
+  }
+
+  if (collectedResults.length > 0) {
+    collectedResults.sort((a, b) => {
+      const ca = a.videoOptions.filter((v) => v.key !== 'best').length;
+      const cb = b.videoOptions.filter((v) => v.key !== 'best').length;
+      return cb - ca;
+    });
+    const base = collectedResults[0];
+    const mergedByHeight = new Map<number, FormatOption>();
+    for (const res of collectedResults) {
+      for (const vo of res.videoOptions) {
+        if (vo.key === 'best' || !vo.height) continue;
+        const existing = mergedByHeight.get(vo.height);
+        if (!existing || (vo.audioUrl && !existing.audioUrl)) {
+          mergedByHeight.set(vo.height, vo);
+        }
+      }
+    }
+    if (mergedByHeight.size > 0) {
+      const sorted = Array.from(mergedByHeight.values()).sort((a, b) => (b.height || 0) - (a.height || 0));
+      const top = sorted[0];
+      base.videoOptions = [
+        {
+          key: 'best',
+          labelAr: `أفضل جودة متاحة (${top.height || 360}p)`,
+          labelEn: `Best Available (${top.height || 360}p)`,
+          descAr: top.descAr,
+          descEn: top.descEn,
+          sizeText: top.sizeText,
+          sizeBytes: top.sizeBytes,
+          height: top.height,
+          directUrl: top.directUrl,
+          audioUrl: top.audioUrl,
+          userAgent: top.userAgent || base.userAgent,
+          audioUserAgent: top.audioUserAgent,
+        },
+        ...sorted,
+      ];
+      if (!base.fallbackStreamUrl) base.fallbackStreamUrl = top.directUrl;
+      if (!base.previewUrl) base.previewUrl = top.directUrl;
+    }
+    return base;
   }
   return fallbackHlsInfo;
 }

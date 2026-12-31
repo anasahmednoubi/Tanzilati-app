@@ -1,27 +1,27 @@
 {
-  "version": "1.8.2",
-  "build": 29,
+  "version": "1.8.3",
+  "build": 30,
   "date": "2026-12-31",
-  "title": "تحديث 1.8.2: فحص أعمق لروابط يوتيوب متعددة النقاط، إزالة الجودات غير المتوفرة، وتحديث عميل TVHTML5",
-  "title_ar": "تحديث 1.8.2: فحص أعمق لروابط يوتيوب متعددة النقاط، إزالة الجودات غير المتوفرة، وتحديث عميل TVHTML5",
-  "title_en": "Update 1.8.2: Deeper 4-Point YouTube Stream Verification, Strict Quality Filtering & TVHTML5 Client",
+  "title": "تحديث 1.8.3: إصلاح اختفاء جودات الفيديو (ظهور الصوت فقط أو 144p فقط) ودمج عملاء يوتيوب الجدد",
+  "title_ar": "تحديث 1.8.3: إصلاح اختفاء جودات الفيديو (ظهور الصوت فقط أو 144p فقط) ودمج عملاء يوتيوب الجدد",
+  "title_en": "Update 1.8.3: Fix Missing YouTube Video Qualities (Audio-Only / 144p-Only) & Cross-Client Merging",
   "features": [
-    "ترقية فحص روابط يوتيوب لقراءة بايتات فعلية عند 4 نقاط (البداية، بعد 1 ميجابايت، المنتصف، والنهاية) مع تجربة عدة وكلاء مستخدم (User-Agents) ورفض الردود الفارغة أو 416 قبل إظهار أي جودة",
-    "منع إضافة جودة 480p أو أي جودات غير موجودة فعلياً في نتائج yt-dlp، وإيقاف الترجيع المبكر من InnerTube عند توفر أقل من 3 جودات متحققة",
-    "استبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف (خطأ 403) بعميل TVHTML5 الحديث على الويب والأندرويد وإلغاء التجاوز السطحي للروابط غير الصالحة",
-    "الاحتفاظ بـ User-Agent مستقل لمسار الصوت (audioUserAgent) وتقوية إعادة المحاولة بتصغير حجم المقاطع تدريجياً (2MB ثم 1MB ثم 512KB) وإعادة ضبط روابط CDN القديمة"
+    "تطوير فحص روابط يوتيوب ليختبر ما بعد أول 1 ميجابايت مباشرة مع تبديل User-Agent وإعادة محاولة سريعة عند التباطؤ لتفادي حذف جودات 240p–1080p بالخطأ",
+    "دمج الجودات الشغالة من جميع عملاء يوتيوب معاً بدلاً من الاكتفاء بأول عميل يرجع صوتاً فقط أو جودة 144p فقط",
+    "دعم قراءة qualityLabel وتقريب الأبعاد القياسية لفيديوهات Shorts الطولية لمنع سقوط الجودات غير القياسية",
+    "إضافة عملاء ANDROID_VR 1.71.26 / 1.65.10 (ببيانات Oculus Quest 3) وVISIONOS 0.1 واستبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف في مسار الصوت الاحتياطي"
   ],
   "features_ar": [
-    "ترقية فحص روابط يوتيوب لقراءة بايتات فعلية عند 4 نقاط (البداية، بعد 1 ميجابايت، المنتصف، والنهاية) مع تجربة عدة وكلاء مستخدم (User-Agents) ورفض الردود الفارغة أو 416 قبل إظهار أي جودة",
-    "منع إضافة جودة 480p أو أي جودات غير موجودة فعلياً في نتائج yt-dlp، وإيقاف الترجيع المبكر من InnerTube عند توفر أقل من 3 جودات متحققة",
-    "استبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف (خطأ 403) بعميل TVHTML5 الحديث على الويب والأندرويد وإلغاء التجاوز السطحي للروابط غير الصالحة",
-    "الاحتفاظ بـ User-Agent مستقل لمسار الصوت (audioUserAgent) وتقوية إعادة المحاولة بتصغير حجم المقاطع تدريجياً (2MB ثم 1MB ثم 512KB) وإعادة ضبط روابط CDN القديمة"
+    "تطوير فحص روابط يوتيوب ليختبر ما بعد أول 1 ميجابايت مباشرة مع تبديل User-Agent وإعادة محاولة سريعة عند التباطؤ لتفادي حذف جودات 240p–1080p بالخطأ",
+    "دمج الجودات الشغالة من جميع عملاء يوتيوب معاً بدلاً من الاكتفاء بأول عميل يرجع صوتاً فقط أو جودة 144p فقط",
+    "دعم قراءة qualityLabel وتقريب الأبعاد القياسية لفيديوهات Shorts الطولية لمنع سقوط الجودات غير القياسية",
+    "إضافة عملاء ANDROID_VR 1.71.26 / 1.65.10 (ببيانات Oculus Quest 3) وVISIONOS 0.1 واستبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف في مسار الصوت الاحتياطي"
   ],
   "features_en": [
-    "Upgraded YouTube stream health checks to actually read bytes at 4 points (start, 1.05 MB, midpoint, and tail) across multiple User-Agents while rejecting empty, HTML/JSON, and 416 responses",
-    "Removed fabricated 480p/fallback quality options when missing from yt-dlp results and stopped early-returning from InnerTube when fewer than 3 verified qualities are found",
-    "Replaced deprecated TVHTML5_SIMPLY_EMBEDDED_PLAYER (HTTP 403) with TVHTML5 on web and Android and removed the shallow progressive fallback bypass",
-    "Preserved separate audioUserAgent tracking for adaptive audio downloads and hardened chunked retries by shrinking chunk sizes (2 MB -> 1 MB -> 512 KB) and resetting stale CDN redirects"
+    "Updated YouTube health probing to verify past 1 MB first across User-Agents with one retry on transient network timeouts to prevent dropping 240p–1080p streams",
+    "Merged verified video qualities across all working YouTube InnerTube clients instead of stopping at the first audio-only or 144p-only client",
+    "Added qualityLabel parsing and standard height snapping for portrait Shorts with non-standard dimensions",
+    "Added ANDROID_VR 1.71.26 / 1.65.10 (Oculus Quest 3) and VISIONOS 0.1 clients and replaced deprecated TVHTML5_SIMPLY_EMBEDDED_PLAYER in audio fallback"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"

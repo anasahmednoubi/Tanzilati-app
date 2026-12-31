@@ -66,6 +66,8 @@ import {
   type CloudPreferences,
 } from './firebase';
 import { EmojiIcon } from './components/EmojiIcon';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OnboardingScreen } from './OnboardingScreen';
 import {
   AppLang,
@@ -393,8 +395,8 @@ const renderFileName = (rawName: string) => {
   );
 };
 
-const APP_VERSION = '1.8.3';
-const APP_BUILD = 30;
+const APP_VERSION = '1.8.4';
+const APP_BUILD = 31;
 const GITHUB_REPO = 'anasahmednoubi/Tanzilati-app';
 const DIRECT_APK_DOWNLOAD_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/tanzelati.apk`;
 
@@ -9949,6 +9951,7 @@ export default function App() {
                     <span>{t.checkUpdatesLabel}</span>
                   </button>
                 </div>
+                <PWAInstallButton lang={lang} />
                 {(updateStatus === 'available' ||
                   updateStatus === 'ready_install' ||
                   updateStatus === 'permission_needed' ||
@@ -11736,6 +11739,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <OfflineIndicator lang={lang} />
     </div>
   );
 }

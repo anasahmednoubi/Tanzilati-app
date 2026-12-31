@@ -6489,7 +6489,7 @@ async function startServer() {
       createViteServer({
         server: {
           middlewareMode: true,
-          hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+          hmr: false,
         },
         appType: 'spa',
       })

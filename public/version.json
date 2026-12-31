@@ -1,27 +1,27 @@
 {
-  "version": "1.8.3",
-  "build": 30,
+  "version": "1.8.4",
+  "build": 31,
   "date": "2026-12-31",
-  "title": "تحديث 1.8.3: إصلاح اختفاء جودات الفيديو (ظهور الصوت فقط أو 144p فقط) ودمج عملاء يوتيوب الجدد",
-  "title_ar": "تحديث 1.8.3: إصلاح اختفاء جودات الفيديو (ظهور الصوت فقط أو 144p فقط) ودمج عملاء يوتيوب الجدد",
-  "title_en": "Update 1.8.3: Fix Missing YouTube Video Qualities (Audio-Only / 144p-Only) & Cross-Client Merging",
+  "title": "تحديث 1.8.4: دعم نسخة الآيفون كتطبيق ويب (PWA) وإصلاح خطأ WebSocket في بيئة التشغيل",
+  "title_ar": "تحديث 1.8.4: دعم نسخة الآيفون كتطبيق ويب (PWA) وإصلاح خطأ WebSocket في بيئة التشغيل",
+  "title_en": "Update 1.8.4: iPhone/iOS PWA Support, Install Guide & Offline Indicator",
   "features": [
-    "تطوير فحص روابط يوتيوب ليختبر ما بعد أول 1 ميجابايت مباشرة مع تبديل User-Agent وإعادة محاولة سريعة عند التباطؤ لتفادي حذف جودات 240p–1080p بالخطأ",
-    "دمج الجودات الشغالة من جميع عملاء يوتيوب معاً بدلاً من الاكتفاء بأول عميل يرجع صوتاً فقط أو جودة 144p فقط",
-    "دعم قراءة qualityLabel وتقريب الأبعاد القياسية لفيديوهات Shorts الطولية لمنع سقوط الجودات غير القياسية",
-    "إضافة عملاء ANDROID_VR 1.71.26 / 1.65.10 (ببيانات Oculus Quest 3) وVISIONOS 0.1 واستبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف في مسار الصوت الاحتياطي"
+    "إضافة دعم تطبيق الويب التقدمي (PWA) المتكامل للآيفون (iOS Safari) عبر vite-plugin-pwa مع التخزين المؤقت للواجهة واستثناء مسارات /api من التخزين حتى لا تتأثر التحميلات",
+    "إضافة زر التثبيت داخل الإعدادات ودليل إرشادي خطوة بخطوة لتثبيت التطبيق على شاشة الآيفون الرئيسية (يُخفى تلقائياً داخل تطبيق أندرويد وعند التثبيت)",
+    "تجهيز أيقونة maskable مستقلة بدقة 512x512 وإضافة وسوم Apple Web App الكاملة وشريط تنبيه عند انقطاع الإنترنت",
+    "تعطيل اتصال HMR WebSocket غير المتاح في وضع Express middlewareMode لمنع ظهور خطأ اتصال Vite"
   ],
   "features_ar": [
-    "تطوير فحص روابط يوتيوب ليختبر ما بعد أول 1 ميجابايت مباشرة مع تبديل User-Agent وإعادة محاولة سريعة عند التباطؤ لتفادي حذف جودات 240p–1080p بالخطأ",
-    "دمج الجودات الشغالة من جميع عملاء يوتيوب معاً بدلاً من الاكتفاء بأول عميل يرجع صوتاً فقط أو جودة 144p فقط",
-    "دعم قراءة qualityLabel وتقريب الأبعاد القياسية لفيديوهات Shorts الطولية لمنع سقوط الجودات غير القياسية",
-    "إضافة عملاء ANDROID_VR 1.71.26 / 1.65.10 (ببيانات Oculus Quest 3) وVISIONOS 0.1 واستبدال عميل TVHTML5_SIMPLY_EMBEDDED_PLAYER المتوقف في مسار الصوت الاحتياطي"
+    "إضافة دعم تطبيق الويب التقدمي (PWA) المتكامل للآيفون (iOS Safari) عبر vite-plugin-pwa مع التخزين المؤقت للواجهة واستثناء مسارات /api من التخزين حتى لا تتأثر التحميلات",
+    "إضافة زر التثبيت داخل الإعدادات ودليل إرشادي خطوة بخطوة لتثبيت التطبيق على شاشة الآيفون الرئيسية (يُخفى تلقائياً داخل تطبيق أندرويد وعند التثبيت)",
+    "تجهيز أيقونة maskable مستقلة بدقة 512x512 وإضافة وسوم Apple Web App الكاملة وشريط تنبيه عند انقطاع الإنترنت",
+    "تعطيل اتصال HMR WebSocket غير المتاح في وضع Express middlewareMode لمنع ظهور خطأ اتصال Vite"
   ],
   "features_en": [
-    "Updated YouTube health probing to verify past 1 MB first across User-Agents with one retry on transient network timeouts to prevent dropping 240p–1080p streams",
-    "Merged verified video qualities across all working YouTube InnerTube clients instead of stopping at the first audio-only or 144p-only client",
-    "Added qualityLabel parsing and standard height snapping for portrait Shorts with non-standard dimensions",
-    "Added ANDROID_VR 1.71.26 / 1.65.10 (Oculus Quest 3) and VISIONOS 0.1 clients and replaced deprecated TVHTML5_SIMPLY_EMBEDDED_PLAYER in audio fallback"
+    "Added full iPhone/iOS Progressive Web App (PWA) support via vite-plugin-pwa with offline app-shell caching while excluding /api routes from caching",
+    "Added an in-app install button in Settings with a step-by-step iOS Safari Add to Home Screen guide (auto-hidden when installed or running inside the native Android app)",
+    "Added a dedicated 512x512 padded maskable icon, separated any/maskable manifest entries, Apple Web App meta tags, and an offline connectivity indicator",
+    "Disabled unused Vite HMR WebSocket in Express middlewareMode to prevent WebSocket closed errors"
   ],
   "apkUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest/download/tanzelati.apk",
   "releaseUrl": "https://github.com/anasahmednoubi/Tanzilati-app/releases/latest"
